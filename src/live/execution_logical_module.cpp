@@ -1,3 +1,4 @@
+#include <span>
 #include "../include/pal_native/storage/owner.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
@@ -20,7 +21,8 @@ using Visible = std::optional<std::set<std::string, std::less<>>>;
 class FileAuthority {
     std::string scope_;
     FileStore store_;
-    FilePort port_{lease::access::make_rw(store_)};
+    FilePort::Writer writer_{lease::access::make_rw(store_)};
+    FilePort port_{&writer_};
     lease::access::shared_access<FilePort> route_{lease::access::make_ro(port_)};
     std::map<unsigned, std::unique_ptr<FileJob<ReadReceipt>>> reads_;
     std::map<unsigned, std::unique_ptr<FileJob<MutationReceipt>>> changes_;
@@ -35,7 +37,7 @@ class FileAuthority {
         return reads_.size() + effects_.size() + (window_ && window_->ticket);
     }
     template <class Jobs, class Input>
-    FileTicket submit(Jobs* jobs, Input input, std::optional<SourceReceipt> joined = {}) noexcept {
+    FileTicket submit(Jobs* jobs, Input input, std::optional<SourceReceipt> joined) noexcept {
         if (pending() >= 32)
             return {logical::Code::full};
         if (serial_ == std::numeric_limits<unsigned>::max())
@@ -55,38 +57,38 @@ class FileAuthority {
     explicit FileAuthority(std::string scope) noexcept
         : scope_(::pal::native_v1::transfer::move(scope)) {}
     ContextResult begin(std::string input, Turn retention) noexcept {
-        if (port_.store_->retired())
+        if (writer_->retired())
             return {logical::Code::closed};
         if (window_ && window_->ticket)
             return {logical::Code::full};
-        return port_.store_->begin({scope_, ::pal::native_v1::transfer::move(input), retention});
+        return writer_->begin({scope_, ::pal::native_v1::transfer::move(input), retention});
     }
     ContextResult record(Evidence delivery) noexcept {
-        if (port_.store_->retired())
+        if (writer_->retired())
             return {logical::Code::closed};
-        return port_.store_->record({scope_, ::pal::native_v1::transfer::move(delivery)});
+        return writer_->record({scope_, ::pal::native_v1::transfer::move(delivery)});
     }
     GrantResult grant(std::string file, std::string digest, Visible visible) noexcept {
-        if (port_.store_->retired())
+        if (writer_->retired())
             return {logical::Code::closed};
-        return port_.store_->file_grant({{scope_, ::pal::native_v1::transfer::move(file),
-                                          ::pal::native_v1::transfer::move(digest)},
-                                         ::pal::native_v1::transfer::move(visible)});
+        return writer_->file_grant({{scope_, ::pal::native_v1::transfer::move(file),
+                                     ::pal::native_v1::transfer::move(digest)},
+                                    ::pal::native_v1::transfer::move(visible)});
     }
     SnapshotResult snapshot(std::string file, std::string digest) noexcept {
-        if (port_.store_->retired())
+        if (writer_->retired())
             return {logical::Code::closed};
-        return port_.store_->file_snapshot({scope_, ::pal::native_v1::transfer::move(file),
-                                            ::pal::native_v1::transfer::move(digest)});
+        return writer_->file_snapshot({scope_, ::pal::native_v1::transfer::move(file),
+                                       ::pal::native_v1::transfer::move(digest)});
     }
     unsigned set_snapshot(std::string file, std::string digest, Line lines, bool complete,
                           bool mutation) noexcept {
-        if (port_.store_->retired())
+        if (writer_->retired())
             return static_cast<unsigned>(logical::Code::closed);
         auto source =
             mutation ? logical::SnapshotSource::mutation : logical::SnapshotSource::delivery;
         return static_cast<unsigned>(
-            port_.store_
+            writer_
                 ->set_snapshot({{scope_, ::pal::native_v1::transfer::move(file),
                                  ::pal::native_v1::transfer::move(digest)},
                                 lines,
@@ -95,13 +97,13 @@ class FileAuthority {
                 .code);
     }
     unsigned invalidate(std::string file) noexcept {
-        if (port_.store_->retired())
+        if (writer_->retired())
             return static_cast<unsigned>(logical::Code::closed);
         return static_cast<unsigned>(
-            port_.store_->invalidate({scope_, ::pal::native_v1::transfer::move(file)}).code);
+            writer_->invalidate({scope_, ::pal::native_v1::transfer::move(file)}).code);
     }
     SourceTicket start_sources(std::string batch, unsigned index, SourceRequests inputs) noexcept {
-        if (port_.store_->retired())
+        if (writer_->retired())
             return {logical::Code::closed};
         if (pending())
             return {logical::Code::full};
@@ -151,7 +153,7 @@ class FileAuthority {
             return {logical::Code::missing};
         if (pending())
             return {logical::Code::full};
-        if (port_.store_->retired())
+        if (writer_->retired())
             return {logical::Code::closed};
         if (!input.defer || input.store.value != 1 || input.path.value != input.file_key ||
             !window_->matches(batch, index, &input))
@@ -162,7 +164,7 @@ class FileAuthority {
         if (result.code != logical::Code::ok)
             return {result.code};
         if (result.value.deferred_to_invoke)
-            return submit(&reads_, ::pal::native_v1::transfer::move(input));
+            return submit(&reads_, ::pal::native_v1::transfer::move(input), {});
         return submit(&reads_, ::pal::native_v1::transfer::move(input),
                       ::pal::native_v1::transfer::move(result));
     }
@@ -170,22 +172,22 @@ class FileAuthority {
         if (window_ && window_->ticket)
             return {logical::Code::full};
         window_.reset();
-        if (port_.store_->retired())
+        if (writer_->retired())
             return {logical::Code::closed};
         if (input.session != scope_ || input.store.value != 1 || input.path.value != input.file_key)
             return {logical::Code::invalid};
-        return submit(&reads_, ::pal::native_v1::transfer::move(input));
+        return submit(&reads_, ::pal::native_v1::transfer::move(input), {});
     }
     FileTicket start_change(Change input) noexcept {
         if (window_ && window_->ticket)
             return {logical::Code::full};
         window_.reset();
-        if (port_.store_->retired())
+        if (writer_->retired())
             return {logical::Code::closed};
         if (input.scope != scope_ || input.bucket >= 256 || input.edit == input.edits.empty() ||
             (input.edit && !input.content.value.empty()))
             return {logical::Code::invalid};
-        auto ticket = submit(&changes_, ::pal::native_v1::transfer::move(input));
+        auto ticket = submit(&changes_, ::pal::native_v1::transfer::move(input), {});
         if (ticket.id)
             effects_.try_emplace(ticket.id);
         return ticket;
@@ -266,7 +268,7 @@ class FileAuthority {
         if (pending())
             return static_cast<unsigned>(logical::Code::full);
         window_.reset();
-        return static_cast<unsigned>(port_.store_->close());
+        return static_cast<unsigned>(writer_->close());
     }
 };
 }
@@ -324,10 +326,9 @@ template <class T> struct Codec<std::vector<T>> {
     }
     static Object to(std::vector<T> values) noexcept {
         const auto count = values.size();
-        return sequence(count,
-                        [items = ::pal::native_v1::transfer::move(values)](std::size_t i) mutable {
-                            return Codec<T>::to(std::exchange(items[i], {}));
-                        });
+        return sequence(count, [items = std::span(values)](std::size_t i) {
+            return Codec<T>::to(std::exchange(items[i], {}));
+        });
     }
 };
 template <class T, class... Fields> struct Record {
@@ -412,11 +413,11 @@ template <class T> struct Codec<files::Receipt<T>> {
 #include "facet_read_codec.hpp"
 #include "facet_mutation_codec.hpp"
 namespace {
-portal::image::Module definition{"_pal_execution_logical", nullptr, 0};
+const portal::image::Module definition{"_pal_execution_logical", nullptr, 0};
 }
 PyMODINIT_FUNC PyInit__pal_execution_logical() {
     return portal::image::create<portal::exports::FileAuthority>(
-        definition.create(), [](PyObject* module) {
+        portal::image::instantiate<&definition>(), [](PyObject* module) {
             return PyModule_AddIntConstant(module, "EXECUTION_LOGICAL_VERSION", 4) == 0;
         });
 }

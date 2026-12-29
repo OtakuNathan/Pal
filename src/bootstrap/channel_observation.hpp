@@ -110,14 +110,8 @@ inline NativeToolSpec declaration(Query kind, Observe observe, std::string root)
                             : channel::HubObservation{channel::HubCode::invalid_snapshot};
             auto handler = observation_handler(
                 "channel", alias,
-                [kind, view = transfer::move(view), database](std::string timestamp) mutable {
-                    return summarize(kind, std::exchange(view, {}), std::exchange(database, {}),
-                                     transfer::move(timestamp));
-                });
-            return
-                [handler = transfer::move(handler), request = transfer::move(request)]() mutable {
-                    return handler(std::exchange(request, {}));
-                };
+                ff_static::bind_once(summarize, kind, transfer::move(view), database));
+            return prepared_inspection(transfer::move(handler), transfer::move(request));
         }};
     NativeToolSpec tool{
         ToolSchedule::parallel,

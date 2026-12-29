@@ -5,18 +5,21 @@
 #include <deque>
 
 namespace pal::native_v1::model {
-class ParentBook : public ContinuationPolicy {
+template <bool (*Stale)(ParentRejection) noexcept> class ParentBook final {
     std::deque<ParentRecord> records_;
 
   public:
-    std::vector<std::string> known(std::string scope) const noexcept override {
+    bool stale(ParentRejection failure) const noexcept {
+        return Stale(transfer::move(failure));
+    }
+    std::vector<std::string> known(std::string scope) const noexcept {
         std::vector<std::string> ids;
         for (auto record = records_.cbegin(); record != records_.cend(); ++record)
             if (record->scope == scope)
                 ids.push_back(record->coordinate.message_id);
         return ids;
     }
-    std::optional<ParentChoice> choose(ParentQuery query) const noexcept override {
+    std::optional<ParentChoice> choose(ParentQuery query) const noexcept {
         std::optional<ParentChoice> chosen;
         if (query.scope.empty())
             return chosen;
@@ -37,7 +40,7 @@ class ParentBook : public ContinuationPolicy {
         }
         return chosen;
     }
-    bool remember(ParentRecord record) noexcept override {
+    bool remember(ParentRecord record) noexcept {
         if (record.scope.empty() || record.root_digest.size() != 64 || record.provider_id.empty() ||
             record.coordinate.message_id.empty() || !record.coordinate.items ||
             record.coordinate.digest.size() != 64)
@@ -55,7 +58,7 @@ class ParentBook : public ContinuationPolicy {
             records_.pop_front();
         return true;
     }
-    void retire(std::string provider_id) noexcept override {
+    void retire(std::string provider_id) noexcept {
         auto removed = std::ranges::remove(records_, provider_id, &ParentRecord::provider_id);
         records_.erase(removed.begin(), removed.end());
     }

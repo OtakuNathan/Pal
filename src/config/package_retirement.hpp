@@ -6,10 +6,10 @@ namespace pal::native_v1::config::packages::removal {
 using Error = std::optional<Failure>;
 struct Transaction {
     publication::Fence fence;
-    persistence::Descriptor base, community, installed, archive;
-    std::string root, source, id, job, retired;
-    ir::Json previous, record;
-    std::optional<std::string> retained;
+    persistence::Descriptor base{}, community{}, installed{}, archive{};
+    std::string root, source, id, job, retired{};
+    ir::Json previous{}, record{};
+    std::optional<std::string> retained{};
     bool changed_preference{}, intent_visible{};
     [[nodiscard]] Receipt perform(Ticket, std::optional<Failure>, std::stop_token);
     [[nodiscard]] Error retire();

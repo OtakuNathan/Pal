@@ -67,7 +67,7 @@ inline bool window(ir::Replay const* source) {
 }
 inline ReplayRepairResult sequence(ir::Replay source, std::span<std::string const> ids,
                                    std::string_view key, std::string_view kind,
-                                   std::string_view id_key, bool supports_window = false) {
+                                   std::string_view id_key, bool supports_window) {
     if (!source.payload.is_object())
         return {};
     if (source.payload.contains("_pal_compaction")) {

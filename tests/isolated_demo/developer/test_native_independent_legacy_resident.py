@@ -8,6 +8,7 @@ root. The separate mixed fixture exercises only the transitional graph.
 from __future__ import annotations
 
 import asyncio
+from copy import deepcopy
 import json
 import re
 import os
@@ -579,11 +580,14 @@ def test_independent_installed_tool_round_boundary(legacy_root, mode):
                 else:
                     other = first if mode == "same_socket" else await connect()
                     followups = [await other.send("ORACLE_LATE"), await other.send("ORACLE_EXTRA")]
-                    queued = 2
                     if mode == "same_socket":
-                        barrier = await other.send("/status")
-                        after = await other.send("ORACLE_AFTER")
-                        queued += 1
+                        # A read-only control can overtake the in-flight request.
+                        # It does not divide pending interjections into two turns.
+                        status_id = await other.send("/status")
+                        followups.append(await other.send("ORACLE_AFTER"))
+                        status = await receive(other, status_id)
+                        assert "queued_messages" in str(status) and status[-1]["type"] == "done", status
+                    queued = len(followups)
                     # Join actual ingress on both implementations before releasing the model.
                     while True:
                         status = await receive(observer, await observer.send("/status"))
@@ -607,10 +611,6 @@ def test_independent_installed_tool_round_boundary(legacy_root, mode):
                         else:
                             assert "active conversation" in str(ack), ack
                         assert "fixture reply" not in str(ack)
-                    if mode == "same_socket":
-                        status = await receive(other, barrier)
-                        assert "queued_messages" in str(status) and status[-1]["type"] == "done", status
-                        assert "fixture reply 3" in str(await receive(other, after))
         finally:
             release.set()
             for peer in sessions:
@@ -631,7 +631,7 @@ def test_independent_installed_tool_round_boundary(legacy_root, mode):
                     declare(root, "proactive")
                 run_host(args, env, root, (), native=native, tag=mode, session=exercise)
                 restored, = run_host(args, env, root, ["ORACLE_RESTART"], native=native, tag="restart")
-                count = {"interrupt": 2, "interject": 3, "same_socket": 4}[mode]
+                count = 2 if mode == "interrupt" else 3
                 assert len(fixture.requests) == count and f"fixture reply {count}" in restored
                 for index, (path, body) in enumerate(fixture.requests):
                     assert path.endswith("/responses")
@@ -641,7 +641,7 @@ def test_independent_installed_tool_round_boundary(legacy_root, mode):
                     assert ("ORACLE_RESTART" in wire) == (index == count - 1)
                     if not index or mode == "interrupt":
                         assert "call_inventory" not in wire and "opaque-fixture-1" not in wire
-                        assert "ORACLE_LATE" not in wire
+                        assert not any(text in wire for text in ("ORACLE_LATE", "ORACLE_EXTRA", "ORACLE_AFTER"))
                         continue
                     assert wire.count("ORACLE_LATE") == wire.count("ORACLE_EXTRA") == 1
                     merged, = [item for item in items if "ORACLE_LATE" in json.dumps(item)]
@@ -649,7 +649,10 @@ def test_independent_installed_tool_round_boundary(legacy_root, mode):
                     assert wire.index("function_call_output") < wire.index("ORACLE_LATE") < wire.index("ORACLE_EXTRA")
                     assert "Message added to the active conversation" not in wire
                     assert "-interject-" not in wire and "/status" not in wire
-                    assert wire.count("ORACLE_AFTER") == int(mode == "same_socket" and index >= 2)
+                    assert wire.count("ORACLE_AFTER") == int(mode == "same_socket")
+                    if mode == "same_socket":
+                        merged_text = json.dumps(merged)
+                        assert merged_text.index("ORACLE_EXTRA") < merged_text.index("ORACLE_AFTER")
                 if native and mode == "interject":
                     run_host(args, env, root, ["/compact"], native=True, tag="archive")
                     rows = [
@@ -808,6 +811,43 @@ def run_discovery_queries(legacy_root, cli, queries):
         fixture.close()
 
 
+def _published_contract(frozen):
+    """Translate the pinned Python oracle. Compare the native result verbatim."""
+    expected = deepcopy(frozen)
+    alias = expected["alias"]
+    # The scheduler owns these access modes. Check the exact source mode
+    # and require the field to be absent from the published contract.
+    mode = {
+        "manage_channel_endpoint": "exclusive",
+        "rescan_plugins": "exclusive",
+        "inspect_package_status": "owner_managed",
+        "prepare_package": "owner_managed",
+        "install_package": "owner_managed",
+        "uninstall_plugin": "owner_managed",
+    }.get(alias, "shared")
+    assert expected["execution"].pop("lifecycle_access") == mode
+    if alias == "upsert_checklist":
+        expected["use_when"] = (
+            "Unless the user specifies otherwise, use before the first mutation in work with multiple "
+            "delivery phases, long execution, or resumption needs. Keep steps short, concrete and user-readable. "
+            "Update when phases materially change. Batch updates with independent useful calls. "
+            "Routine edits and Bunshin workflows need no extra checklist. Use actual results to verify "
+            "completion. Never perform work just to clear a checklist."
+        )
+    elif alias == "read_skill":
+        old = "The skill is already known to apply and its manual is needed for execution (use inject_skill directly)."
+        assert expected["do_not_use_when"].startswith(old)
+        expected["do_not_use_when"] = (
+            "When the skill applies and its manual is needed for execution, invoke inject_skill through call_tool."
+            + expected["do_not_use_when"].removeprefix(old)
+        )
+    return expected
+
+
+def _published_hits(result):
+    return [_published_contract(hit) for hit in result["hits"]]
+
+
 def test_independent_installed_discovery_results(legacy_root):
     prefix = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
     if not prefix:
@@ -832,20 +872,11 @@ def test_independent_installed_discovery_results(legacy_root):
     assert legacy[6]["omitted_weaker_count"] > 0
     assert legacy[7]["hits"][0]["alias"] == "observe_core"
     for query, before, after in zip(queries, legacy, resident, strict=True):
-        # Project the two intentional differences in this frozen oracle.
-        # Lifecycle access is scheduler-private. The checklist now owns its
-        # progress guidance. Keep every other result field under comparison.
-        before = json.loads(json.dumps(before))
-        for contract in [*before.get("hits", []), *(x["contract"] for x in before.get("suggestions", []))]:
-            assert contract["execution"].pop("lifecycle_access") == "shared"
-            if contract["alias"] == "upsert_checklist":
-                contract["use_when"] = (
-                    "Unless the user specifies otherwise, use before the first mutation in work with multiple "
-                    "delivery phases, long execution, or resumption needs. Keep steps short, concrete and user-readable. "
-                    "Update when phases materially change. Batch updates with independent useful calls. "
-                    "Routine edits and Bunshin workflows need no extra checklist. Use actual results to verify "
-                    "completion. Never perform work just to clear a checklist."
-                )
+        before = dict(before, hits=_published_hits(before))
+        if "suggestions" in before:
+            before["suggestions"] = [
+                dict(row, contract=_published_contract(row["contract"])) for row in before["suggestions"]
+            ]
         assert before.keys() == after.keys(), query
         for key in before:
             if key == "usage_hint":
@@ -867,7 +898,18 @@ def test_independent_installed_model_discovery(legacy_root):
     resident = run_discovery_queries(legacy_root, Path(prefix).resolve() / "bin/pal", queries)
     for before, after in zip(legacy, resident, strict=True):
         assert [item["alias"] for item in before["hits"]] == ["inspect_llm"]
-        assert before["hits"] == after["hits"]
+        # The frozen catalogue predates the active-only default and selectors.
+        expected, = _published_hits(before)
+        assert expected["input_contract"]["properties"] == {}
+        expected["input_contract"]["properties"] = {
+            "endpoint_id": {"type": "string", "minLength": 1}, "all_endpoints": {"type": "boolean"},
+        }
+        expected["purpose"] = (
+            "Inspect LLM capabilities, limits and usage for the active endpoint by default. Set endpoint_id for one endpoint "
+            "or all_endpoints=true to list all. Thinking and total usage are runtime-wide."
+        )
+        expected["use_when"] = expected["use_when"].replace("Takes no arguments and always returns the same snapshot. ", "")
+        assert [expected] == after["hits"]
         assert before["applied_filters"] == after["applied_filters"]
         assert before["total_count"] == after["total_count"]
 
@@ -882,7 +924,7 @@ def test_independent_installed_plugin_discovery(legacy_root):
     resident = run_discovery_queries(legacy_root, Path(prefix).resolve() / "bin/pal", queries)
     for name, before, after in zip(names, legacy, resident, strict=True):
         assert [item["alias"] for item in before["hits"]] == [name]
-        assert before["hits"] == after["hits"]
+        assert _published_hits(before) == after["hits"]
         assert before["applied_filters"] == after["applied_filters"]
         assert before["total_count"] == after["total_count"]
 
@@ -1004,7 +1046,7 @@ def test_independent_installed_failure_discovery(legacy_root):
     resident = run_discovery_queries(legacy_root, Path(prefix).resolve() / "bin/pal", queries)
     for before, after in zip(legacy, resident, strict=True):
         assert [item["alias"] for item in before["hits"]] == ["inspect_failure"]
-        assert before["hits"] == after["hits"]
+        assert _published_hits(before) == after["hits"]
         assert before["applied_filters"] == after["applied_filters"]
         assert before["total_count"] == after["total_count"]
 
@@ -1059,7 +1101,7 @@ def test_independent_installed_channel_inventory(legacy_root):
     after = run_discovery_queries(legacy_root, cli, queries)
     for name, left, right in zip(names, before, after, strict=True):
         assert [hit["alias"] for hit in left["hits"]] == [name]
-        assert left["hits"] == right["hits"]
+        assert _published_hits(left) == right["hits"]
 
 
 def test_independent_installed_channel_auth(legacy_root):
@@ -1206,7 +1248,7 @@ def test_independent_installed_memory_state(legacy_root, scenario):
     legacy, = run_discovery_queries(legacy_root, None, queries)
     native, = run_discovery_queries(legacy_root, cli, queries)
     assert [hit["alias"] for hit in legacy["hits"]] == [name]
-    assert legacy["hits"] == native["hits"]
+    assert _published_hits(legacy) == native["hits"]
 
 
 def test_independent_installed_memory_history(legacy_root):
@@ -1265,7 +1307,7 @@ def test_independent_installed_memory_history(legacy_root):
     legacy, = run_discovery_queries(legacy_root, None, queries)
     native, = run_discovery_queries(legacy_root, cli, queries)
     assert [hit["alias"] for hit in legacy["hits"]] == [name]
-    assert legacy["hits"] == native["hits"]
+    assert _published_hits(legacy) == native["hits"]
 
 
 def test_independent_installed_authorized_commit(legacy_root):
@@ -1316,7 +1358,7 @@ def test_independent_installed_dreaming_service(legacy_root):
     legacy, = run_discovery_queries(legacy_root, None, queries)
     native, = run_discovery_queries(legacy_root, cli, queries)
     assert [hit["alias"] for hit in legacy["hits"]] == [name]
-    assert legacy["hits"] == native["hits"]
+    assert _published_hits(legacy) == native["hits"]
     calls = tuple({"name": name, "args": args} for args in (
         {}, {"operation": "config"}, {"operation": "report", "run_id": "missing"},
         {"operation": "resume", "run_id": "missing"}, {"operation": "configure", "config": {"neighbors": 9}},

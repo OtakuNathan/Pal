@@ -61,7 +61,7 @@ class CurlHeaders {
         return true;
     }
 };
-inline bool valid_headers(std::span<http::Header const> headers, bool chunked = false) noexcept {
+inline bool valid_headers(std::span<http::Header const> headers, bool chunked) noexcept {
     for (auto it = headers.begin(); it != headers.end(); ++it) {
         if (!token(it->name) || !clean(it->value))
             return false;
@@ -70,7 +70,7 @@ inline bool valid_headers(std::span<http::Header const> headers, bool chunked = 
     }
     return true;
 }
-inline bool valid_url(std::string const* s, bool websocket = false) {
+inline bool valid_url(std::string const* s, bool websocket) {
     if (!clean(*s))
         return false;
     auto u = std::unique_ptr<CURLU, decltype(&curl_url_cleanup)>(curl_url(), curl_url_cleanup);
@@ -92,7 +92,7 @@ inline CURLcode curl_init_status() noexcept {
                 curl_global_cleanup();
         }
     };
-    static CurlGlobal global;
+    static const CurlGlobal global{};
     return global.status;
 }
 class Utf8Stream {

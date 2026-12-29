@@ -1,4 +1,5 @@
 #pragma once
+#include "pal_native/completion_port.hpp"
 #include "../include/pal_native/storage/owner.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "ollama_codec.hpp"
@@ -19,10 +20,7 @@ struct PullRefusal {
     http::NextAdmission reason;
 };
 using Outcome = std::variant<Vectors, Inventory, Failure, http::Failure, Cancelled, PullRefusal>;
-struct Completion {
-    virtual void finish(PoolAccess, Outcome) noexcept = 0;
-    virtual ~Completion() = default;
-};
+using Completion = port::Completion<PoolAccess, Outcome>;
 struct Batch {
     Endpoint endpoint;
     std::optional<std::string> digest;
@@ -32,7 +30,7 @@ struct Batch {
 namespace client {
 struct Job {
     PoolAccess pool;
-    std::unique_ptr<Completion> reply;
+    port::Owner<Completion> reply;
     Batch batch;
     std::size_t count;
 };
@@ -54,11 +52,11 @@ template <class Decode> struct Transfer {
         // the exact admission reason without borrowing a transferred receiver.
         struct Next final : http::Receiver {
             flux_foundry::inplace_t<Transfer> pending;
-            ~Next() override {
+            ~Next() {
                 if (pending)
                     finish(pending.steal().job, PullRefusal{http::NextAdmission::closed});
             }
-            void resume(http::Observation value) noexcept override {
+            void resume(http::Observation value) noexcept {
                 Transfer::accept(pending.steal(), transfer::move(value));
             }
         };
@@ -137,13 +135,13 @@ struct CheckDigest {
     }
 };
 }
-inline void health(PoolAccess pool, Endpoint endpoint, std::unique_ptr<Completion> reply) noexcept {
+inline void health(PoolAccess pool, Endpoint endpoint, port::Owner<Completion> reply) noexcept {
     auto wire = request(endpoint, {});
     client::send<client::Health>(
         {transfer::move(pool), transfer::move(reply), {transfer::move(endpoint), {}, {}, 0}, 0},
         transfer::move(wire));
 }
-inline void submit(PoolAccess pool, Batch batch, std::unique_ptr<Completion> reply) noexcept {
+inline void submit(PoolAccess pool, Batch batch, port::Owner<Completion> reply) noexcept {
     auto count = batch.texts.size();
     if (!count)
         return reply->finish(transfer::move(pool), Vectors{});

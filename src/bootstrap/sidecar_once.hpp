@@ -1,5 +1,5 @@
 #pragma once
-#include "../include/pal_native/transfer.hpp"
+#include "pal_native/completion_port.hpp"
 #include <memory>
 #include <type_traits>
 #include <utility>
@@ -8,25 +8,21 @@ namespace pal::native_v1::bootstrap::sidecar_host {
 // Single-owner continuation for FF jobs and physical replies. It can carry
 // a move-only delivery ticket. Consume before entering reentrant callbacks.
 template <class T> class Once {
-    struct Callable {
-        virtual void notify(T) noexcept = 0;
-        virtual ~Callable() = default;
-    };
-    template <class F> struct Model final : Callable {
+    using Callable = port::Completion<T>;
+    template <class F> struct Model {
         F function;
-        explicit Model(F f) : function(transfer::move(f)) {}
-        void notify(T result) noexcept override {
-            function(transfer::move(result));
+        void finish(T value) noexcept {
+            function(transfer::move(value));
         }
     };
-    std::unique_ptr<Callable> body_;
-    explicit Once(std::unique_ptr<Callable> task) noexcept : body_(transfer::move(task)) {}
+    port::Owner<Callable> body_;
+    explicit Once(port::Owner<Callable> task) noexcept : body_(transfer::move(task)) {}
 
   public:
     Once() = default;
     template <class F>
         requires requires(F fn, T arg) { fn(transfer::move(arg)); }
-    explicit Once(F f) : body_(std::make_unique<Model<F>>(transfer::move(f))) {}
+    explicit Once(F f) : body_(port::make<Callable, Model<F>>(transfer::move(f))) {}
     Once(Once const&) = delete;
     Once& operator=(Once const&) = delete;
     Once(Once&&) = default;
@@ -40,7 +36,7 @@ template <class T> class Once {
     void operator()(T result) noexcept {
         auto task = std::exchange(body_, {});
         if (task)
-            task->notify(transfer::move(result));
+            task->finish(transfer::move(result));
     }
 };
 }

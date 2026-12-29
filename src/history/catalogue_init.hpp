@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "catalogue_schema.hpp"
 #include "../persistence/io.hpp"
@@ -197,7 +198,7 @@ inline Receipt initialize(std::string root) {
         Receipt result;
         Descriptor base, memory;
         sqlite::Database db;
-        Receipt finish(Stage stage, int system = 0, int sqlite_code = 0, bool committing = false) {
+        Receipt finish(Stage stage, int system, int sqlite_code, bool committing) {
             result.stage = stage;
             result.system = system;
             result.sqlite = sqlite_code;
@@ -226,11 +227,19 @@ inline Receipt initialize(std::string root) {
                 result.stage = Stage::cleanup;
             return std::exchange(result, {});
         }
+        Receipt finish(Stage stage, int system) {
+            return finish(transfer::move(stage), system, 0, false);
+        }
+
+        Receipt finish(Stage stage, int system, int sqlite_code) {
+            return finish(transfer::move(stage), system, sqlite_code, false);
+        }
+
     } tx;
     if (root.empty() || root.find('\0') != root.npos)
         return tx.finish(Stage::root, EINVAL);
-    tx.base.reset(
-        Descriptor(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
+    tx.base.reset(Descriptor(::pal::native_v1::posix::open_file(
+        root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
     if (!tx.base.valid())
         return tx.finish(Stage::root, errno);
     auto directory = persistence::open_child(tx.base.get(), "memory", true);
@@ -270,6 +279,6 @@ inline Receipt initialize(std::string root) {
     auto generation = std::get<std::optional<std::string>>(transfer::move(head));
     if (generation)
         tx.result.head.emplace(*transfer::move(generation));
-    return tx.finish(Stage::complete);
+    return tx.finish(Stage::complete, 0, 0, false);
 }
 }

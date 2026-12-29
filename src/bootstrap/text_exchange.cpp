@@ -1,3 +1,5 @@
+#include "pal_native/loop_commands.hpp"
+#include "../include/pal_native/interop/posix/open/flags.hpp"
 #include "../include/pal_native/storage/owner.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "text_exchange.hpp"
@@ -50,13 +52,13 @@ struct Settle {
 };
 struct Job {
     uv_loop_t* loop;
-    std::unique_ptr<PluginTextPort> port;
+    port::Owner<PluginTextPort> port;
     std::optional<Settle> settlement;
 };
 struct Reply {
     using Value = std::variant<PluginTextRead, bool>;
     Value value;
-    std::unique_ptr<PluginTextPort> port;
+    port::Owner<PluginTextPort> port;
 };
 // The worker owns only the language port and detached values, never the
 // model binding or loop owner. Both calls return through the same FF join.
@@ -98,7 +100,7 @@ class Transfer final : public flux_foundry::fast_awaitable_base<Transfer, Reply,
         return job_.has_value();
     }
     int submit() noexcept {
-        work_.data = this;
+        uv_req_set_data(interop::uv_request(&work_), this);
         return uv_queue_work(job_.get().loop, &work_, work, joined);
     }
 };
@@ -106,17 +108,16 @@ class Transfer final : public flux_foundry::fast_awaitable_base<Transfer, Reply,
 // uv_close. Only one read or settlement is in flight. A stopped poll is
 // rearmed after the exact ticket has returned to the facet.
 struct Exchange {
-    mutable uv_poll_t watch{};
+    uv_poll_t watch{};
     persistence::Descriptor descriptor;
-    mutable std::unique_ptr<PluginTextPort> port;
-    mutable lease::access::exclusive_access<DialogueTextEffects> effects;
+    port::Owner<PluginTextPort> port;
+    lease::access::exclusive_access<DialogueTextEffects> effects;
     std::vector<PluginTextGrant> grants;
     TextExchangeDone done;
-    mutable TextExchangeJoin receipt{TextExchangeCode::joined};
-    mutable Phase phase{};
-    lease::access::shared_access<Exchange const> continuation =
-        lease::access::make_ro(std::as_const(*this));
-    Exchange(persistence::Descriptor fd, std::unique_ptr<PluginTextPort> language_port,
+    TextExchangeJoin receipt{TextExchangeCode::joined};
+    Phase phase{};
+    LoopCommands<Exchange> continuation{lease::access::make_rw(*this)};
+    Exchange(persistence::Descriptor fd, port::Owner<PluginTextPort> language_port,
              lease::access::exclusive_access<DialogueTextEffects> target,
              std::vector<PluginTextGrant> authorized, TextExchangeDone complete) noexcept
         : descriptor(transfer::move(fd)), port(transfer::move(language_port)),
@@ -132,7 +133,7 @@ struct Exchange {
         return {std::exchange(done, {}),
                 std::exchange(receipt, TextExchangeJoin{TextExchangeCode::joined})};
     }
-    void finish(TextExchangeCode code, int system = 0) const noexcept {
+    void finish(TextExchangeCode code, int system) noexcept {
         if (!(code == TextExchangeCode::joined ? phase.dispatch<E::End>()
                                                : phase.dispatch<E::Fail>())) {
             code = TextExchangeCode::worker;
@@ -153,36 +154,37 @@ struct Exchange {
     }
     struct Receiver {
         using value_type = Transfer::async_result_type;
-        lease::access::shared_access<Exchange const> sink;
+        LoopCommands<Exchange>::Route sink;
         void emplace(value_type reply) noexcept {
             if (!reply.has_value())
-                return sink->finish(TextExchangeCode::worker, reply.error().system);
-            sink->consume(transfer::move(reply).value());
+                return sink->call<&Exchange::finish>(TextExchangeCode::worker,
+                                                     reply.error().system);
+            sink->call<&Exchange::consume>(transfer::move(reply).value());
         }
     };
-    void transfer(std::optional<Settle> settlement = {}) const noexcept {
+    void transfer(std::optional<Settle> settlement) noexcept {
         static const auto bp = flux_foundry::make_blueprint<Job, TextWorkFailure>() |
                                ff_static::await_inline<Transfer>() | flux_foundry::end();
-        auto runner = flux_foundry::make_runner_view(bp, Receiver{continuation});
+        auto runner = flux_foundry::make_runner_view(bp, Receiver{continuation.port()});
         if (!runner(Job{watch.loop, std::exchange(port, {}), transfer::move(settlement)}))
             finish(TextExchangeCode::worker, UV_ENOMEM);
     }
-    void settle(TextRunResult result) const noexcept {
+    void settle(TextRunResult result) noexcept {
         if (!phase.dispatch<E::Reply>())
             return finish(TextExchangeCode::worker, UV_EPROTO);
         transfer(Settle{receipt.outstanding, transfer::move(result)});
     }
-    void refuse(FaultKind kind, std::string reason) const noexcept {
+    void refuse(FaultKind kind, std::string reason) noexcept {
         if (!phase.dispatch<E::Refuse>())
             return finish(TextExchangeCode::worker, UV_EPROTO);
         transfer(
             Settle{receipt.outstanding, Fault{kind, Extent::not_applied, transfer::move(reason)}});
     }
-    void consume(Reply reply) const noexcept {
+    void consume(Reply reply) noexcept {
         lease::access::make_rw(port).assign(std::exchange(reply.port, {}));
         if (auto* sent = std::get_if<bool>(&reply.value)) {
             if (!*sent)
-                return finish(TextExchangeCode::settle);
+                return finish(TextExchangeCode::settle, 0);
             if (!phase.dispatch<E::Ack>())
                 return finish(TextExchangeCode::worker, UV_EPROTO);
             receipt.outstanding.clear();
@@ -193,7 +195,7 @@ struct Exchange {
         }
         auto read = std::get<PluginTextRead>(transfer::move(reply).value);
         if (read.ticket.empty())
-            return finish(TextExchangeCode::take);
+            return finish(TextExchangeCode::take, 0);
         receipt.outstanding.assign(read.ticket);
         if (!read.request)
             return refuse(FaultKind::schema, "invalid text request");
@@ -209,10 +211,11 @@ struct Exchange {
             return refuse(FaultKind::schema, "invalid text grant");
         if (!phase.dispatch<E::Admit>())
             return finish(TextExchangeCode::worker, UV_EPROTO);
-        auto admitted = effects->isolated_text(std::exchange(work->first, {}), work->second,
-                                               [target = continuation](TextRunResult result) {
-                                                   target->settle(transfer::move(result));
-                                               });
+        auto admitted =
+            effects->isolated_text(std::exchange(work->first, {}), work->second,
+                                   [target = continuation.port()](TextRunResult result) {
+                                       target->call<&Exchange::settle>(transfer::move(result));
+                                   });
         if (admitted != Enqueue::queued)
             settle(Fault{FaultKind::unavailable, Extent::not_applied,
                          "text admission refused " + std::to_string(static_cast<int>(admitted))});
@@ -231,16 +234,16 @@ struct Exchange {
         if (size < 0)
             return owner->finish(TextExchangeCode::watch, uv_translate_sys_error(errno));
         if (!size)
-            return owner->finish(TextExchangeCode::joined);
+            return owner->finish(TextExchangeCode::joined, 0);
         if (int rc = uv_poll_stop(handle))
             return owner->finish(TextExchangeCode::watch, rc);
         if (!owner->phase.dispatch<E::Read>())
             return owner->finish(TextExchangeCode::worker, UV_EPROTO);
-        owner->transfer();
+        owner->transfer({});
     }
 };
 }
-int attach_text_exchange(uv_loop_s* loop, int descriptor, std::unique_ptr<PluginTextPort> port,
+int attach_text_exchange(uv_loop_s* loop, int descriptor, port::Owner<PluginTextPort> port,
                          lease::access::exclusive_access<DialogueTextEffects> effects,
                          std::vector<PluginTextGrant> grants, TextExchangeDone done) noexcept {
     if (!loop || !port || descriptor < 0 || !done || grants.empty())
@@ -250,7 +253,7 @@ int attach_text_exchange(uv_loop_s* loop, int descriptor, std::unique_ptr<Plugin
             item->binding.endpoint.empty() || item->binding.digest.empty() ||
             !item->binding.generation || !item->binding.owner)
             return UV_EINVAL;
-    persistence::Descriptor fd(::fcntl(descriptor, F_DUPFD_CLOEXEC, 0));
+    persistence::Descriptor fd(posix::duplicate_cloexec(descriptor, 0));
     if (!fd.valid())
         return uv_translate_sys_error(errno);
     auto holder = storage::try_owner<Exchange>(transfer::move(fd), transfer::move(port),
@@ -261,7 +264,7 @@ int attach_text_exchange(uv_loop_s* loop, int descriptor, std::unique_ptr<Plugin
     if (int rc = uv_poll_init(loop, &holder->watch, holder->descriptor.get()))
         return rc;
     auto* owner = holder.release();
-    owner->watch.data = owner;
+    uv_handle_set_data(interop::uv_handle(&owner->watch), owner);
     if (int rc = uv_poll_start(&owner->watch, UV_READABLE, Exchange::readable))
         owner->finish(TextExchangeCode::watch, rc);
     return 0;

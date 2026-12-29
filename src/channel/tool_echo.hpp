@@ -40,7 +40,7 @@ struct ToolEcho {
 // validated by IR. Apply the transport byte limit after physical encoding too.
 struct EchoBudget {
     std::size_t bytes = 24 * 1024;
-    bool fits(ir::Json::const_iterator node, unsigned depth = 0) noexcept {
+    bool fits(ir::Json::const_iterator node, unsigned depth) noexcept {
         if (depth > 12 || bytes < 16)
             return false;
         bytes -= 16;
@@ -92,7 +92,7 @@ inline ToolEcho capture_echo(lease::access::shared_access<ir::ToolResult const> 
             return {EchoCode::malformed};
         receipt.dedupe.assign(dedupe);
     }
-    if (!EchoBudget{}.fits(payload))
+    if (!EchoBudget{}.fits(payload, 0))
         return {EchoCode::oversized};
     wire_json::replace(&receipt.payload, *payload);
     return receipt;

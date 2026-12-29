@@ -1,4 +1,6 @@
 #pragma once
+#include "../include/pal_native/loop_inbox.hpp"
+#include "../include/pal_native/interop/posix/open/pidfd.hpp"
 #include "../include/pal_native/storage/owner.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
@@ -68,21 +70,6 @@ struct Poll {
     int delay_ms = -1;
     std::optional<Result> result{};
 };
-class ReturnPort {
-    mutable lease::access::exclusive_access<Receipt> slot_;
-
-  public:
-    explicit ReturnPort(lease::access::exclusive_access<Receipt> slot) noexcept
-        : slot_(transfer::move(slot)) {}
-    void send(Receipt value) const noexcept {
-        slot_.assign(transfer::move(value));
-    }
-    Receipt take() noexcept {
-        return {std::exchange(slot_->code, logical::Code::indeterminate),
-                std::exchange(slot_->value, {})};
-    }
-};
-
 // This Portal object is pinned by the facet coroutine. Only the owner
 // polls the child or signals its session group. FF workers do bounded I/O
 // at launch and collection, never wait for the command to finish.
@@ -94,9 +81,7 @@ class LocalProcess {
     uv_loop_t loop_{};
     bool initialized_ = false;
     std::optional<file_cancellation::Control> launching_;
-    Receipt returned_{logical::Code::indeterminate};
-    ReturnPort port_{lease::access::make_rw(returned_)};
-    lease::access::shared_access<ReturnPort> route_{lease::access::make_ro(port_)};
+    LoopInbox<Receipt> inbox_;
     Payload work_;
     struct Progress {
         int error = 0;
@@ -107,7 +92,9 @@ class LocalProcess {
     int ready_ = -1;
     template <bool Launch> void dispatch() noexcept {
         using Op = Operation<Launch>;
-        auto sink = [route = route_](Receipt receipt) { route->send(transfer::move(receipt)); };
+        auto sink = [route = inbox_.route()](Receipt receipt) {
+            route->send(transfer::move(receipt));
+        };
         file_backend::start<Op>(&loop_, std::exchange(work_, {}),
                                 file_backend::Receiver<Op, decltype(sink)>{transfer::move(sink)},
                                 Launch ? *launching_ : file_cancellation::Control{});
@@ -211,7 +198,7 @@ class LocalProcess {
             if (phase_.state() == S::Launching || phase_.state() == S::Collecting) {
                 if (uv_run(&loop_, UV_RUN_NOWAIT))
                     return {uv_backend_fd(&loop_), -1};
-                auto reply = port_.take();
+                auto reply = inbox_.take().value_or(Receipt{logical::Code::indeterminate});
                 if (reply.code != logical::Code::ok || !reply.value)
                     return finish(facts_.cancelled ? ECANCELED : ENOMEM);
                 work_.reset(reply.value.release());
@@ -223,7 +210,7 @@ class LocalProcess {
                 facts_.started = true;
                 facts_.error = work_->error;
 #if defined(__linux__) && defined(SYS_pidfd_open)
-                ready_ = static_cast<int>(::syscall(SYS_pidfd_open, work_->pid, 0));
+                ready_ = posix::pid_descriptor(work_->pid);
 #endif
             }
             if (collect_status())

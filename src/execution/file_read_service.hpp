@@ -145,8 +145,8 @@ struct RenderOperation {
 // loan is scoped inside that call. Only owning Source/Result crosses work.
 template <class Preflight, class Authorize, class Publish, class Sink>
 void start(uv_loop_t* loop, Request request, Preflight preflight, Authorize authorization,
-           Publish publication, Sink sink, file_cancellation::Control supplied = {},
-           std::optional<logical::Receipt<Source>> joined = {}) noexcept {
+           Publish publication, Sink sink, file_cancellation::Control supplied,
+           std::optional<logical::Receipt<Source>> joined) noexcept {
     using R = logical::Receipt<Result>;
 #if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
     try {
@@ -162,7 +162,7 @@ void start(uv_loop_t* loop, Request request, Preflight preflight, Authorize auth
         }
         auto observed = [loop, control, authorization = transfer::move(authorization),
                          publication = transfer::move(publication),
-                         sink](logical::Receipt<Source> input) mutable noexcept {
+                         sink](logical::Receipt<Source> input) noexcept {
             if (input.code != logical::Code::ok) {
                 sink(R{input.code});
                 return;
@@ -183,7 +183,7 @@ void start(uv_loop_t* loop, Request request, Preflight preflight, Authorize auth
                     return;
                 }
                 require(source.flow.dispatch<Flow::Event::Authorize>());
-                auto rendered = [publication, sink](R output) mutable noexcept {
+                auto rendered = [publication, sink](R output) noexcept {
                     if (output.code != logical::Code::ok ||
                         output.value.source.failure != Failure::none) {
                         sink(transfer::move(output));
@@ -238,6 +238,22 @@ void start(uv_loop_t* loop, Request request, Preflight preflight, Authorize auth
     }
 #endif
 }
+template <class Preflight, class Authorize, class Publish, class Sink>
+void start(uv_loop_t* loop, Request request, Preflight preflight, Authorize authorization,
+           Publish publication, Sink sink) noexcept {
+    return start(loop, transfer::move(request), transfer::move(preflight),
+                 transfer::move(authorization), transfer::move(publication), transfer::move(sink),
+                 {}, {});
+}
+
+template <class Preflight, class Authorize, class Publish, class Sink>
+void start(uv_loop_t* loop, Request request, Preflight preflight, Authorize authorization,
+           Publish publication, Sink sink, file_cancellation::Control supplied) noexcept {
+    return start(loop, transfer::move(request), transfer::move(preflight),
+                 transfer::move(authorization), transfer::move(publication), transfer::move(sink),
+                 transfer::move(supplied), {});
+}
+
 inline logical::Code preflight(logical::Store const* store, Request const* request) noexcept {
     return store->file_session_live(request->session) ? logical::Code::ok : logical::Code::retired;
 }

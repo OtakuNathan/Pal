@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
@@ -221,8 +222,8 @@ struct File {
 };
 inline std::variant<File, Receipt> read_file(int directory, std::string name) {
     constexpr std::size_t limit = 16 * 1024 * 1024;
-    p::Descriptor descriptor(
-        ::openat(directory, name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+    p::Descriptor descriptor(::pal::native_v1::posix::open_at(
+        directory, name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
     if (!descriptor.valid())
         return errno == ENOENT ? std::variant<File, Receipt>(File{})
                                : std::variant<File, Receipt>(Receipt{Stage::read, errno});
@@ -253,8 +254,9 @@ inline p::Failure write_file(int directory, std::string name, std::string_view b
         return nonce.failure;
     auto temporary = ".embedding-record-" + p::hex(nonce.value);
     auto output_name = exclusive ? name : temporary;
-    p::Descriptor output(::openat(directory, output_name.c_str(),
-                                  O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
+    p::Descriptor output(::pal::native_v1::posix::open_at(
+        directory, output_name.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW,
+        0600));
     if (!output.valid())
         return p::io_failure();
     std::optional<p::Failure> failure;
@@ -275,11 +277,15 @@ inline p::Failure write_file(int directory, std::string name, std::string_view b
         return {p::Code::uncertain, errno, p::Extent::unknown};
     return {p::Code::ok, 0, p::Extent::committed};
 }
-inline Receipt failed(Stage stage, p::Failure error, p::Extent extent = p::Extent::not_applied) {
+inline Receipt failed(Stage stage, p::Failure error, p::Extent extent) {
     return {stage, error.system, error.cleanup, extent};
 }
+inline Receipt failed(Stage stage, p::Failure error) {
+    return failed(transfer::move(stage), transfer::move(error), p::Extent::not_applied);
+}
+
 inline bool current_is(std::string root, int memory_dir, std::string expected,
-                       std::optional<std::string> unpublished = {}) {
+                       std::optional<std::string> unpublished) {
     auto file = l3_inventory::detail::regular(memory_dir, "archive.sqlite3");
     if (!file.valid())
         return false;
@@ -349,7 +355,8 @@ inline Receipt check_mirror(int directory, Record const* record, std::string_vie
 inline Receipt run(std::string root, Operation op, std::string expected, std::string proposed) {
     if (root.empty() || root.find('\0') != root.npos || op > Operation::note)
         return {Stage::input};
-    p::Descriptor directory(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    p::Descriptor directory(::pal::native_v1::posix::open_file(
+        root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
     if (!directory.valid())
         return {Stage::directory, errno};
     auto memory = p::open_child(directory.get(), "memory", false);
@@ -417,7 +424,7 @@ inline Receipt run(std::string root, Operation op, std::string expected, std::st
             next->value.contains("model_digest") || next->value.contains("inventory") ||
             next->value.contains("verification") || next->value.contains("config_after_digest"))
             return {Stage::transition};
-        if (!current_is(root, memory.value.get(), next->source))
+        if (!current_is(root, memory.value.get(), next->source, {}))
             return {Stage::evidence};
         auto source = cfg::read(directory.get());
         auto* config = std::get_if<cfg::Source>(&source);

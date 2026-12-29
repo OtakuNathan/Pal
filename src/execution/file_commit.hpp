@@ -13,6 +13,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <span>
 #include <algorithm>
 #include <fcntl.h>
 #ifdef _WIN32
@@ -41,7 +42,7 @@ struct Request {
     Bytes replacement;
     bool create_parents;
     // Native service transfers storage; Portal retains its owning byte-string ABI.
-    file_buffer::Buffer observed, planned;
+    file_buffer::Buffer observed{}, planned{};
     bool native_payload = false;
 };
 enum class Stage : std::uint64_t {
@@ -178,7 +179,9 @@ inline int close_fd(uv_file descriptor) noexcept {
 }
 struct Descriptor {
     uv_file value = -1;
-    explicit Descriptor(uv_file fd = -1) noexcept : value(fd) {}
+    explicit Descriptor(uv_file fd) noexcept : value(fd) {}
+    Descriptor() noexcept : Descriptor(-1) {}
+
     Descriptor(Descriptor const&) = delete;
     ~Descriptor() {
         if (value >= 0)
@@ -330,11 +333,15 @@ inline Stage compare(std::string const* path, std::string_view expected) noexcep
         return Stage::unreadable;
     return equal && offset == expected.size() ? Stage::none : Stage::changed;
 }
-inline void error(State* state, Stage stage, int code, bool system = false) noexcept {
+inline void error(State* state, Stage stage, int code, bool system) noexcept {
     state->result.stage = stage;
     state->result.system_error = system ? code : 0;
     state->result.uv_error = system ? 0 : code;
 }
+inline void error(State* state, Stage stage, int code) noexcept {
+    return error(state, transfer::move(stage), code, false);
+}
+
 inline void transaction(State* state, Temporary* temporary) {
     const auto* input = &state->request;
     if (input->create_parents)
@@ -352,11 +359,14 @@ inline void transaction(State* state, Temporary* temporary) {
         error(state, Stage::temporary_open, code);
         return;
     }
-    auto bytes = input->native_payload ? file_buffer::view(&input->planned)
-                                       : std::string_view(input->replacement.value);
+    // The transaction owns both backing stores. libuv takes a writable
+    // uv_buf_t even for synchronous writes and never owns the payload.
+    auto bytes = input->native_payload
+                     ? std::span<char>{input->planned.bytes.get(), input->planned.size}
+                     : std::span<char>{state->request.replacement.value};
     for (std::size_t offset = 0; offset < bytes.size();) {
         auto buffer =
-            uv_buf_init(const_cast<char*>(bytes.data() + offset),
+            uv_buf_init(bytes.data() + offset,
                         static_cast<unsigned>(std::min<std::size_t>(bytes.size() - offset, 65536)));
         auto count = fs(uv_fs_write, temporary->descriptor.value, &buffer, 1u, -1);
         if (count == UV_EINTR)

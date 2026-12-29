@@ -93,11 +93,15 @@ inline constexpr char schema[] =
     "CREATE TABLE IF NOT EXISTS memory_reviews ("
     " batch_id TEXT PRIMARY KEY, source_hash TEXT NOT NULL, state_json TEXT NOT NULL,"
     " updated_at TEXT NOT NULL)";
-inline Status failure(int code, Extent extent = Extent::not_applied) noexcept {
+inline Status failure(int code, Extent extent) noexcept {
     auto primary = code & 0xff;
     return {primary == SQLITE_BUSY || primary == SQLITE_LOCKED ? Code::busy : Code::storage, code,
             0, extent};
 }
+inline Status failure(int code) noexcept {
+    return failure(code, Extent::not_applied);
+}
+
 inline std::optional<Phase::State> target(Phase::State phase, Phase::Event event) noexcept {
     auto edges = Phase::edges();
     for (std::size_t i = 0; i < Phase::kNumEdges; ++i)
@@ -161,7 +165,7 @@ class Store final {
             return status;
         return candidate;
     }
-    static Status rollback(sqlite3* db, Status status, bool commit_attempted = false) noexcept {
+    static Status rollback(sqlite3* db, Status status, bool commit_attempted) noexcept {
         if (sqlite3_get_autocommit(db)) {
             status.extent = commit_attempted ? Extent::unknown : Extent::rolled_back;
             return status;
@@ -271,7 +275,7 @@ class Store final {
             if (auto status = sql(candidate.get(), "BEGIN IMMEDIATE"); !status.ok())
                 return status;
             if (auto status = sql(candidate.get(), schema); !status.ok())
-                return rollback(candidate.get(), status);
+                return rollback(candidate.get(), status, false);
             if (auto status = sql(candidate.get(), "COMMIT"); !status.ok())
                 return rollback(candidate.get(), status, true);
         }

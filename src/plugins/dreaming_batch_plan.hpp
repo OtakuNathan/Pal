@@ -11,7 +11,7 @@
 namespace pal::native_v1::dreaming::batch {
 // One plan owns the ordered identities of one level and at most one
 // normalized batch. Source documents and provider text never survive resume.
-class Plan final : public BatchPlan {
+class Plan final {
     using J = nlohmann::json;
     struct Range {
         std::size_t first, last;
@@ -32,8 +32,8 @@ class Plan final : public BatchPlan {
     static Receipt invalid() {
         return {Status::invalid, "invalid or stale Dreaming receipt"};
     }
-    Receipt issue(Event event, const char* op, Range range, const char* decision = "",
-                  bool progress = false, std::string correction = {}) {
+    Receipt issue(Event event, const char* op, Range range, const char* decision, bool progress,
+                  std::string correction) {
         auto target = advance(phase_, event);
         if (!target)
             return {Status::unavailable, "Dreaming batch transition refused"};
@@ -60,7 +60,7 @@ class Plan final : public BatchPlan {
         ++ticket_;
         return {Status::ok, step.dump()};
     }
-    Receipt commit(Event event, Range range, J record, std::string keep = {}) {
+    Receipt commit(Event event, Range range, J record, std::string keep) {
         if (advance(phase_, event) != State::Commit)
             return {Status::unavailable, "Dreaming disposition refused"};
         if (!groups_ || range.first >= range.last || range.last > groups_->size())
@@ -97,15 +97,15 @@ class Plan final : public BatchPlan {
         phase_ = State::Inspect;
         corrections_ = 0;
         if ((*candidates_)[offset].at("merges").empty())
-            return commit(Event::Unchanged, one(), {{"no_changes", true}});
-        return issue(Event::Candidate, "review_budget", one());
+            return commit(Event::Unchanged, one(), {{"no_changes", true}}, {});
+        return issue(Event::Candidate, "review_budget", one(), "", false, {});
     }
     Receipt correct(std::string detail) {
         bool review = phase_ == State::Review;
         if (++corrections_ < 3)
             return issue(Event::Correct, review ? "review" : "merge", review ? one() : batch_,
                          "correct", false, transfer::move(detail));
-        return issue(Event::Invalid, "failed", {}, review ? "review" : "output");
+        return issue(Event::Invalid, "failed", {}, review ? "review" : "output", false, {});
     }
     Receipt generated(J value) {
         if (!value["text"].is_string())
@@ -121,7 +121,7 @@ class Plan final : public BatchPlan {
             if (!result)
                 return correct("expected only approved (boolean) and issues (array of strings)");
             if (*result)
-                return commit(Event::Approved, one(), transfer::move(response));
+                return commit(Event::Approved, one(), transfer::move(response), {});
             return commit(Event::Rejected, one(), transfer::move(response),
                           "Independent review did not confirm a faithful duplicate merge");
         }
@@ -155,8 +155,8 @@ class Plan final : public BatchPlan {
         next_ = batch_.last;
         if (next_ < groups_->size() && batch_.last - batch_.first < limit_ &&
             (*groups_)[next_].kind == (*groups_)[batch_.first].kind)
-            return issue(Event::Extend, "probe", {batch_.first, next_ + 1}, "", progress);
-        return issue(Event::Measure, "budget", batch_, "", progress);
+            return issue(Event::Extend, "probe", {batch_.first, next_ + 1}, "", progress, {});
+        return issue(Event::Measure, "budget", batch_, "", progress, {});
     }
     Receipt select(bool progress) {
         corrections_ = 0;
@@ -164,10 +164,10 @@ class Plan final : public BatchPlan {
             batch_.first = retry_.back().first;
             batch_.last = retry_.back().last;
             retry_.pop_back();
-            return issue(Event::Measure, "budget", batch_, "", progress);
+            return issue(Event::Measure, "budget", batch_, "", progress, {});
         }
         if (next_ == groups_->size())
-            return issue(Event::Finish, "done", {}, "", progress);
+            return issue(Event::Finish, "done", {}, "", progress, {});
         batch_.first = next_;
         batch_.last = next_ + 1;
         return pack(progress);
@@ -182,7 +182,7 @@ class Plan final : public BatchPlan {
     }
 
   public:
-    Receipt resume(std::string wire) noexcept override {
+    Receipt resume(std::string wire) noexcept {
         auto value = J::parse(wire, nullptr, false);
         if (!value.is_object() || !value["ticket"].is_number_unsigned() ||
             value["ticket"] != ticket_ || !value["event"].is_string())
@@ -223,7 +223,7 @@ class Plan final : public BatchPlan {
         }
         case State::Probe:
             if (event == "full")
-                return issue(Event::Measure, "budget", batch_);
+                return issue(Event::Measure, "budget", batch_, "", false, {});
             if (event != "fits")
                 return invalid();
             ++batch_.last;
@@ -238,13 +238,13 @@ class Plan final : public BatchPlan {
                 return commit(Event::Oversized, batch_, {{"oversized", true}},
                               "Complete group exceeds request budget");
             }
-            return issue(Event::Submit, "merge", batch_);
+            return issue(Event::Submit, "merge", batch_, "", false, {});
         case State::ReviewBudget:
             if (event == "full")
                 return commit(Event::Oversized, one(), {{"oversized", true}},
                               "Complete transformation exceeds review budget");
             if (event == "fits")
-                return issue(Event::Submit, "review", one());
+                return issue(Event::Submit, "review", one(), "", false, {});
             return invalid();
         case State::Merge:
         case State::Review: {
@@ -281,7 +281,7 @@ class Plan final : public BatchPlan {
         }
     }
 };
-inline std::unique_ptr<BatchPlan> make_plan() noexcept {
-    return std::make_unique<Plan>();
+inline PlanOwner make_plan() noexcept {
+    return storage::try_opaque<Plan>();
 }
 }

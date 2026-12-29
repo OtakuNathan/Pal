@@ -7,6 +7,8 @@
 #include <charconv>
 #include <limits>
 #include <openssl/sha.h>
+#include <openssl/evp.h>
+#include <memory>
 #include <optional>
 
 namespace pal::native_v1::model::shapes {
@@ -174,44 +176,84 @@ struct CanonicalValue {
     }
 };
 struct CacheDigest {
-    // SHA256_CTX is a plain fixed-size state. Copies are independent snapshots;
-    // no retained input bytes or allocator-backed EVP state are needed.
   private:
-    std::optional<SHA256_CTX> state_;
+    struct FreeContext {
+        void operator()(EVP_MD_CTX* ctx) const noexcept {
+            EVP_MD_CTX_free(ctx);
+        }
+    };
+    using Context = std::unique_ptr<EVP_MD_CTX, FreeContext>;
+    Context state_;
+    // A failed clone cannot be resumed. It stays unavailable to append and
+    // finish, so the caller refuses the digest instead of hashing a suffix.
+    [[nodiscard]] Context snapshot() const noexcept {
+        if (!state_)
+            return {};
+        Context next(EVP_MD_CTX_new());
+        if (!next || EVP_MD_CTX_copy_ex(next.get(), state_.get()) != 1)
+            return {};
+        return next;
+    }
 
   public:
     std::uint64_t characters = 0;
+    class Checkpoint {
+        friend struct CacheDigest;
+        Context state;
+        std::uint64_t count;
+        Checkpoint(Context copy, std::uint64_t n) noexcept
+            : state(transfer::move(copy)), count(n) {}
+    };
+    [[nodiscard]] std::optional<Checkpoint> checkpoint() const noexcept {
+        auto copy = snapshot();
+        if (!copy)
+            return {};
+        return Checkpoint(transfer::move(copy), characters);
+    }
+    explicit CacheDigest(Checkpoint point) noexcept
+        : state_(std::exchange(point.state, {})), characters(point.count) {}
+    CacheDigest() noexcept = default;
+    CacheDigest(CacheDigest const& source) noexcept
+        : state_(source.snapshot()), characters(source.characters) {}
+    CacheDigest(CacheDigest&&) noexcept = default;
     [[nodiscard]] bool initialize() noexcept {
         characters = 0;
-        if (SHA256_Init(&state_.emplace()) == 1)
+        if (!state_)
+            state_.reset(EVP_MD_CTX_new());
+        if (state_ && EVP_DigestInit_ex(state_.get(), EVP_sha256(), nullptr) == 1)
             return true;
         state_.reset();
         return false;
     }
-    // Resume an independent copy of an immutable prefix checkpoint. An
-    // unstarted prefix must remain unstarted until initialize succeeds.
     void restore(CacheDigest const* checkpoint) noexcept {
         if (this == checkpoint)
             return;
         characters = checkpoint->characters;
-        if (checkpoint->state_)
-            state_.emplace(*checkpoint->state_);
-        else
+        if (!checkpoint->state_) {
+            state_.reset();
+            return;
+        }
+        if (!state_)
+            state_.reset(EVP_MD_CTX_new());
+        if (state_ && EVP_MD_CTX_copy_ex(state_.get(), checkpoint->state_.get()) != 1)
             state_.reset();
     }
     [[nodiscard]] bool finish(unsigned char* hash) const noexcept {
-        if (!state_)
-            return false;
-        auto copy = *state_;
-        return SHA256_Final(hash, &copy) == 1;
+        auto copy = snapshot();
+        unsigned size = 0;
+        return copy && EVP_DigestFinal_ex(copy.get(), hash, &size) == 1 &&
+               size == SHA256_DIGEST_LENGTH;
     }
     [[nodiscard]] bool append(std::string_view bytes) noexcept {
         std::uint64_t chars = 0;
         for (char ch : bytes)
             chars += (static_cast<unsigned char>(ch) & 0xc0) != 0x80;
-        if (!state_ || chars > std::numeric_limits<std::uint64_t>::max() - characters ||
-            SHA256_Update(&*state_, bytes.data(), bytes.size()) != 1)
+        if (!state_ || chars > std::numeric_limits<std::uint64_t>::max() - characters)
             return false;
+        if (EVP_DigestUpdate(state_.get(), bytes.data(), bytes.size()) != 1) {
+            state_.reset();
+            return false;
+        }
         characters += chars;
         return true;
     }

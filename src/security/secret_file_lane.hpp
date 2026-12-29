@@ -135,7 +135,7 @@ class SecretFileAwaitable final
         return bool(job_);
     }
     int submit() noexcept {
-        work_.data = this;
+        uv_req_set_data(interop::uv_request(&work_), this);
         int status = job_->loop ? uv_queue_work(job_->loop, &work_, work, joined) : UV_EINVAL;
         if (status) {
             job_.reset();
@@ -181,7 +181,7 @@ class SecretDelayAwaitable final
             resume(async_result_type(flux_foundry::error_tag, FileFlowError{status_}));
             return 0;
         }
-        timer_.data = this;
+        uv_handle_set_data(interop::uv_handle(&timer_), this);
         status_ = uv_timer_start(&timer_, fired, plan_->milliseconds, 0);
         if (status_)
             uv_close(interop::uv_handle(&timer_), closed);
@@ -376,27 +376,30 @@ class SecretLane final {
         return phase_.state() == State::Idle && pending_.empty();
     }
 };
-class HostSecretPort final : public SecretIo {
+class HostSecretPort final {
     LanePin<SecretLane> lane_;
+    struct Send {
+        flux_foundry::inplace_t<SecretCommand> command;
+        auto operator()(LanePin<SecretLane> owner, auto token) noexcept {
+            owner->submit(owner, command.steal(),
+                          [token = transfer::move(token)](SecretReply result) noexcept {
+                              token.finish(
+                                  portal::async_result<SecretReply>(transfer::move(result)));
+                          });
+            return portal::async_submission::accept();
+        }
+    };
 
   public:
     HostSecretPort(uv_loop_t* loop, std::string root, SecretKeys keys, std::size_t capacity)
         : lane_(LanePin<SecretLane>::make(loop, transfer::move(root), transfer::move(keys),
                                           capacity)) {}
-    lane::Invocation<SecretReply> exchange(SecretCommand command) override {
+    lane::Invocation<SecretReply> exchange(SecretCommand command) {
         return lane::Invocation<SecretReply>::bind(
-            lane_, [command = flux_foundry::inplace_t<SecretCommand>(transfer::move(command))](
-                       LanePin<SecretLane> owner, auto token) mutable noexcept {
-                owner->submit(owner, command.steal(),
-                              [token = transfer::move(token)](SecretReply result) mutable noexcept {
-                                  token.finish(
-                                      portal::async_result<SecretReply>(transfer::move(result)));
-                              });
-                return portal::async_submission::accept();
-            });
+            lane_, Send{ff_static::pending(transfer::move(command))});
     }
 
-    StoreStatus abandon_unsubmitted(SecretNumber id) noexcept override {
+    StoreStatus abandon_unsubmitted(SecretNumber id) noexcept {
         return lane_->abandon_unsubmitted(lane_, id);
     }
     bool quiescent() const noexcept {

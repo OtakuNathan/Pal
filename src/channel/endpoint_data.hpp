@@ -25,11 +25,11 @@ struct Status {
 struct Row {
     std::string id, kind, binding;
     bool enabled = true;
-    std::optional<std::int64_t> max_chars;
-    std::optional<std::string> parse_mode;
+    std::optional<std::int64_t> max_chars{};
+    std::optional<std::string> parse_mode{};
     bool segment = false, preserve = true, typing = false, receipt = false, edit = false;
     std::string metadata = "{}", policy = "{}", created, updated;
-    std::optional<std::string> detached;
+    std::optional<std::string> detached{};
 };
 struct Get {
     std::string id;
@@ -65,12 +65,16 @@ struct Merge {
 using Command = std::variant<Get, List, Find, Patch, Enabled, Attached, Merge>;
 struct Reply {
     Status status{};
-    std::vector<Row> rows;
+    std::vector<Row> rows{};
 };
 namespace json = persistence::legacy_display;
-inline bool text(std::string_view value, bool required = true) {
+inline bool text(std::string_view value, bool required) {
     return (!required || !value.empty()) && value.find('\0') == value.npos;
 }
+inline bool text(std::string_view value) {
+    return text(value, true);
+}
+
 inline std::optional<json::Node> object(std::string_view value) {
     auto result = json::parse(value);
     if (!result || result->kind != json::Kind::object ||
@@ -173,7 +177,7 @@ class Owner final {
         return value ? Param(*value) : Param(nullptr);
     }
     static std::variant<sqlite::Statement, Status> prepare(sqlite3* db, std::string sql,
-                                                           Params values = {}) {
+                                                           Params values) {
         sqlite3_stmt* raw = nullptr;
         auto code = sqlite3_prepare_v2(db, sql.c_str(), -1, &raw, nullptr);
         sqlite::Statement stmt(raw);
@@ -209,7 +213,7 @@ class Owner final {
             return failure(code);
         return db;
     }
-    static Reply query(sqlite3* db, std::string where, Params params = {}) {
+    static Reply query(sqlite3* db, std::string where, Params params) {
         auto prepared =
             prepare(db,
                     std::string("SELECT ") + columns + " FROM channel_endpoints " + where +
@@ -242,7 +246,7 @@ class Owner final {
             return {{Code::invalid}};
         return got;
     }
-    static Reply rollback(sqlite3* db, Reply result, bool commit = false) {
+    static Reply rollback(sqlite3* db, Reply result, bool commit) {
         if (sqlite3_get_autocommit(db)) {
             result.status.extent = commit ? Extent::unknown : Extent::rolled_back;
             return result;
@@ -256,13 +260,14 @@ class Owner final {
         }
         return result;
     }
-    template <class Work> static Reply transaction(sqlite3* db, Work work) {
+    template <class Work, class... Args>
+    static Reply transaction(sqlite3* db, Work work, Args... args) {
         auto code = sqlite3_exec(db, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr);
         if (code != SQLITE_OK)
             return {failure(code)};
-        auto result = work();
+        auto result = work(transfer::move(args)...);
         if (!result.status.ok())
-            return rollback(db, transfer::move(result));
+            return rollback(db, transfer::move(result), false);
         code = sqlite3_exec(db, "COMMIT", nullptr, nullptr, nullptr);
         if (code != SQLITE_OK)
             return rollback(db, {failure(code)}, true);
@@ -358,8 +363,8 @@ class Owner final {
         if (auto* error = std::get_if<Status>(&candidate))
             return *error;
         auto db = std::get<sqlite::Database>(transfer::move(candidate));
-        auto prepared =
-            prepare(db.get(), std::string("SELECT ") + columns + " FROM channel_endpoints LIMIT 0");
+        auto prepared = prepare(
+            db.get(), std::string("SELECT ") + columns + " FROM channel_endpoints LIMIT 0", {});
         if (auto* error = std::get_if<Status>(&prepared))
             return *error;
         return {};
@@ -383,8 +388,8 @@ class Owner final {
             transaction(
                 db.get(),
                 [db = db.get(), id = transfer::move(id), kind = transfer::move(kind),
-                 stamp = transfer::move(stamp), change = transfer::move(change), changed = &changed,
-                 undo_record = &undo_record]() mutable -> Reply {
+                 stamp = transfer::move(stamp), changed = &changed,
+                 undo_record = &undo_record](AuthChange change) -> Reply {
                     auto existing = lookup(db, id);
                     if (!existing.status.ok())
                         return existing;
@@ -443,7 +448,8 @@ class Owner final {
                         return {{Code::storage, SQLITE_CONSTRAINT}};
                     *changed = true;
                     return {};
-                })
+                },
+                transfer::move(change))
                 .status;
         if (!status.ok())
             return {status};
@@ -532,7 +538,7 @@ class Owner final {
                                          value.enabled_only ? "WHERE enabled=1 AND channel_kind=?1"
                                                             : "WHERE channel_kind=?1",
                                          {std::exchange(*value.kind, {})});
-                        return query(raw, value.enabled_only ? "WHERE enabled=1" : "");
+                        return query(raw, value.enabled_only ? "WHERE enabled=1" : "", {});
                     } else if constexpr (std::is_same_v<T, Find>) {
                         if (!text(value.kind) || !text(value.binding, false))
                             return {{Code::invalid}};
@@ -551,7 +557,8 @@ class Owner final {
                             if (!text(value.timestamp))
                                 return {{Code::invalid}};
                             return transaction(
-                                raw, [raw, value = transfer::move(value)]() mutable -> Reply {
+                                raw,
+                                [raw](auto value) -> Reply {
                                     auto got = lookup(raw, value.id);
                                     if (!got.status.ok())
                                         return got;
@@ -588,7 +595,8 @@ class Owner final {
                                         !object(row.metadata) || !object(row.policy))
                                         return {{Code::invalid}};
                                     return save(raw, transfer::move(row));
-                                });
+                                },
+                                transfer::move(value));
                         }
                     }
                 },

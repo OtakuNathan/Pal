@@ -1,3 +1,6 @@
+#include "pal_native/interop/posix/mapping.hpp"
+#include "pal_native/drain.hpp"
+#include <iomanip>
 #define PAL_OFFICIAL_WIRE_VERIFY
 #include "shape_validation.hpp"
 #include "json_exchange.hpp"
@@ -22,83 +25,104 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
+namespace wire_json = pal::native_v1::wire_json;
+namespace transfer = pal::native_v1::transfer;
 namespace m = pal::native_v1::model;
 namespace s = m::shapes;
 namespace ir = pal::native_v1::ir;
 namespace http = pal::native_v1::http;
-void check(bool ok, std::source_location location = std::source_location::current()) {
+#define check(...) check_at((__VA_ARGS__), std::source_location::current())
+void check_at(bool ok, std::source_location location) {
     if (!ok) {
-        std::fprintf(stderr, "shape validation check failed at line %u\n", location.line());
+        std::cerr << "shape validation check failed at line " << (location.line()) << "\n";
         std::abort();
     }
 }
+struct FrameSample {
+    http::SseEvent event;
+    template <class Decoder> auto feed(Decoder* decoder, m::EndpointConfig const* config) {
+        return decoder->feed(config, &event);
+    }
+};
 template <class Decoder>
 auto feed_frame(Decoder* decoder, m::EndpointConfig const* config, http::SseEvent event) {
-    return decoder->feed(config, &event);
+    return FrameSample{transfer::move(event)}.feed(decoder, config);
 }
+struct JsonSample {
+    ir::Json value;
+    auto identity(s::SemanticDraftCore* draft) {
+        return draft->identity_result(&value);
+    }
+    auto dump() {
+        return s::dump_wire(&value);
+    }
+};
 auto draft_identity(s::SemanticDraftCore* draft, ir::Json value) {
-    return draft->identity_result(&value);
+    return JsonSample{transfer::move(value)}.identity(draft);
 }
 auto dump_sample(ir::Json value) {
-    return s::dump_wire(&value);
+    return JsonSample{transfer::move(value)}.dump();
 }
-struct Io final : m::HttpIo {
+struct Io final {
     std::optional<http::ReceiverPin> pending;
     unsigned refusals = 0, cancels = 0;
-    http::Admission submit(http::Request) noexcept override {
+    http::Admission submit(http::Request) noexcept {
         return http::RequestId{1};
     }
-    http::NextAdmission next(http::RequestId id, http::ReceiverPin pin) noexcept override {
+    http::NextAdmission next(http::RequestId id, http::ReceiverPin pin) noexcept {
         check(id.value == 1 && bool(pin) && !pending);
         if (refusals) {
             --refusals;
             return http::NextAdmission::busy;
         }
-        pending.emplace(std::move(pin));
+        pending.emplace(transfer::move(pin));
         return http::NextAdmission::queued;
     }
-    bool cancel(http::RequestId id) noexcept override {
+    bool cancel(http::RequestId id) noexcept {
         check(id.value == 1);
         ++cancels;
         return true;
     }
     void emit(http::Observation value) {
         check(pending.has_value());
-        auto pin = std::move(*pending);
-        pending.reset();
-        std::move(pin).resume(std::move(value));
+        auto pin = *std::exchange(pending, std::nullopt);
+        transfer::move(pin).resume(transfer::move(value));
     }
 };
 m::CountResult decode(ir::Json value) noexcept {
-    return s::decode_count_value(std::move(value), "input_tokens");
+    return s::decode_count_value(transfer::move(value), "input_tokens");
 }
 struct Settlement {
     std::optional<m::CountResult> result;
     s::JoinState state = s::JoinState::unresolved;
 };
 struct TestExchangeOwner {
-    std::unique_ptr<s::JsonExchangeBase> value;
+    std::optional<s::JsonExchangeOwner> value;
     void start(http::RequestId id) {
-        value->start(id);
+        (*value)->start(id);
     }
     void resume(http::Observation observation) {
-        value->resume(std::move(observation));
+        (*value)->resume(transfer::move(observation));
     }
 };
-auto exchange(flux_foundry::lite_ptr<Io> io, std::shared_ptr<Settlement> settled) {
+auto exchange(flux_foundry::lite_ptr<Io> io, Settlement* settled) {
     auto owner = std::make_unique<TestExchangeOwner>();
     auto complete = [settled](m::CountResult value, s::JoinState state) noexcept {
         check(!settled->result);
-        settled->result.emplace(std::move(value));
+        settled->result.emplace(transfer::move(value));
         settled->state = state;
     };
     auto receiver = [route = owner.get()]() noexcept {
         return http::owned_receiver(
-            [route](http::Observation&& value) noexcept { route->resume(std::move(value)); });
+            [route](http::Observation value) noexcept { route->resume(transfer::move(value)); });
     };
-    owner->value = std::make_unique<
-        s::JsonExchange<m::CountResult, decode, decltype(complete), decltype(receiver)>>(
-        m::IoPort<m::HttpIo>(std::move(io)), std::move(complete), std::move(receiver));
+    using Operation =
+        s::JsonExchange<m::CountResult, decode, decltype(complete), decltype(receiver)>;
+    auto slot = m::image::create<s::JsonExchangePort, Operation>(
+        m::IoPort<m::HttpIo>(transfer::move(io)), transfer::move(complete),
+        transfer::move(receiver));
+    check(bool(slot));
+    owner->value.emplace(transfer::move(slot));
     return owner;
 }
 namespace rw = s::responses_wire;
@@ -270,10 +294,10 @@ void legacy_extension_contract() {
         const auto permitted = !s::require_fields_result(&delta, {"text", "type"});
         ir::Json a = {{"type", "content_block_delta"}, {"index", 0}, {"delta", delta}};
         check(std::holds_alternative<aw::Event>(aw::parse(a.dump())) == permitted);
-        delta["type"] = "text";
+        wire_json::replace(&delta["type"], "text");
         ir::Json g = {{"event_type", "step.delta"}, {"index", 0}, {"delta", delta}};
         check(std::holds_alternative<gw::Event>(gw::parse(g.dump())) == permitted);
-        ir::Json cdelta = {{"content", "x"}, {"future", std::get<ir::Json>(std::move(value))}};
+        ir::Json cdelta = {{"content", "x"}, {"future", std::get<ir::Json>(transfer::move(value))}};
         ir::Json c = {{"choices", ir::Json::array({{{"delta", cdelta}}})}};
         check(std::holds_alternative<cw::Event>(cw::parse(c.dump())) == permitted);
     }
@@ -284,33 +308,36 @@ constexpr std::array scanner_modes{ScanMode::reference, ScanMode::scalar, ScanMo
                                    ScanMode::automatic};
 constexpr std::array scanner_names{"reference", "scalar", "scalar_batch", "avx2",
                                    "avx512",    "neon",   "automatic"};
-bool equal_wire(aw::Event const& a, aw::Event const& b) {
-    return a.kind == b.kind && a.name == b.name && a.index == b.index &&
-           a.payload.dump() == b.payload.dump() && a.usage.dump() == b.usage.dump() &&
-           a.delta_kind == b.delta_kind && a.text == b.text && a.stop_reason == b.stop_reason &&
-           a.report_payload == b.report_payload && a.diagnostics.dump() == b.diagnostics.dump() &&
-           a.nested.dump() == b.nested.dump() && a.sequence == b.sequence &&
-           a.identity.generation == b.identity.generation && a.identity.model == b.identity.model &&
-           a.identity.provider == b.identity.provider && a.identity.tier == b.identity.tier;
+bool equal_wire(aw::Event const* a, aw::Event const* b) {
+    return a->kind == b->kind && a->name == b->name && a->index == b->index &&
+           a->payload.dump() == b->payload.dump() && a->usage.dump() == b->usage.dump() &&
+           a->delta_kind == b->delta_kind && a->text == b->text &&
+           a->stop_reason == b->stop_reason && a->report_payload == b->report_payload &&
+           a->diagnostics.dump() == b->diagnostics.dump() && a->nested.dump() == b->nested.dump() &&
+           a->sequence == b->sequence && a->identity.generation == b->identity.generation &&
+           a->identity.model == b->identity.model && a->identity.provider == b->identity.provider &&
+           a->identity.tier == b->identity.tier;
 }
-bool equal_wire(gw::Event const& a, gw::Event const& b) {
-    return a.kind == b.kind && a.name == b.name && a.index == b.index &&
-           a.payload.dump() == b.payload.dump() && a.delta_kind == b.delta_kind && a.text == b.text;
+bool equal_wire(gw::Event const* a, gw::Event const* b) {
+    return a->kind == b->kind && a->name == b->name && a->index == b->index &&
+           a->payload.dump() == b->payload.dump() && a->delta_kind == b->delta_kind &&
+           a->text == b->text;
 }
-bool equal_wire(cw::Event const& a, cw::Event const& b) {
-    if (a.provider_error != b.provider_error || a.choice_present != b.choice_present ||
-        a.identity.generation != b.identity.generation || a.identity.model != b.identity.model ||
-        a.identity.tier != b.identity.tier || a.identity.provider != b.identity.provider ||
-        a.usage.dump() != b.usage.dump() || a.finish != b.finish || bool(a.delta) != bool(b.delta))
+bool equal_wire(cw::Event const* a, cw::Event const* b) {
+    if (a->provider_error != b->provider_error || a->choice_present != b->choice_present ||
+        a->identity.generation != b->identity.generation ||
+        a->identity.model != b->identity.model || a->identity.tier != b->identity.tier ||
+        a->identity.provider != b->identity.provider || a->usage.dump() != b->usage.dump() ||
+        a->finish != b->finish || bool(a->delta) != bool(b->delta))
         return false;
-    if (!a.delta)
+    if (!a->delta)
         return true;
-    auto const& x = *a.delta;
-    auto const& y = *b.delta;
-    return x.assistant_role == y.assistant_role && x.reasoning.kind == y.reasoning.kind &&
-           x.reasoning.value == y.reasoning.value && x.content.kind == y.content.kind &&
-           x.content.value == y.content.value && x.tool_calls_present == y.tool_calls_present &&
-           x.tool_calls.dump() == y.tool_calls.dump() && x.extras.dump() == y.extras.dump();
+    auto const* x = &*a->delta;
+    auto const* y = &*b->delta;
+    return x->assistant_role == y->assistant_role && x->reasoning.kind == y->reasoning.kind &&
+           x->reasoning.value == y->reasoning.value && x->content.kind == y->content.kind &&
+           x->content.value == y->content.value && x->tool_calls_present == y->tool_calls_present &&
+           x->tool_calls.dump() == y->tool_calls.dump() && x->extras.dump() == y->extras.dump();
 }
 template <class Event, class Parse> void compare_shape_modes(std::string_view wire, Parse parse) {
     auto reference = parse(wire, ScanMode::reference);
@@ -320,19 +347,25 @@ template <class Event, class Parse> void compare_shape_modes(std::string_view wi
         auto actual = parse(wire, mode);
         auto* a = std::get_if<Event>(&reference);
         auto* b = std::get_if<Event>(&actual);
-        if ((a == nullptr) != (b == nullptr) || (a && !equal_wire(*a, *b))) {
-            std::fprintf(stderr, "shape scanner parity mismatch mode=%d bytes=%zu\n", int(mode),
-                         wire.size());
+        if ((a == nullptr) != (b == nullptr) || (a && !equal_wire(a, b))) {
+            std::cerr << "shape scanner parity mismatch mode=" << (int(mode))
+                      << " bytes=" << (wire.size()) << "\n";
             std::abort();
         }
     }
 }
 void three_scanner_contract() {
     std::mt19937 rng(9031);
-    auto compare = [&](std::string_view wire) {
-        compare_shape_modes<aw::Event>(wire, aw::parse);
-        compare_shape_modes<gw::Event>(wire, gw::parse);
-        compare_shape_modes<cw::Event>(wire, cw::parse);
+    auto compare = [](std::string_view wire) {
+        compare_shape_modes<aw::Event>(wire, [](std::string_view input, ir::JsonScanMode mode) {
+            return aw::parse(input, mode);
+        });
+        compare_shape_modes<gw::Event>(wire, [](std::string_view input, ir::JsonScanMode mode) {
+            return gw::parse(input, mode);
+        });
+        compare_shape_modes<cw::Event>(wire, [](std::string_view input, ir::JsonScanMode mode) {
+            return cw::parse(input, mode);
+        });
     };
     constexpr std::array samples{
         std::string_view(
@@ -378,9 +411,9 @@ void three_scanner_contract() {
     check(std::holds_alternative<ir::Error>(aw::parse(raw)));
 }
 
-bool equal_events(ir::Result<rw::Event> const& a, ir::Result<rw::Event> const& b) {
-    auto* x = std::get_if<rw::Event>(&a);
-    auto* y = std::get_if<rw::Event>(&b);
+bool equal_events(ir::Result<rw::Event> const* a, ir::Result<rw::Event> const* b) {
+    auto* x = std::get_if<rw::Event>(a);
+    auto* y = std::get_if<rw::Event>(b);
     if (!x || !y)
         return !x && !y; // doubly-invalid inputs may fail at different earliest checks
     return x->kind == y->kind && x->name == y->name && x->sequence == y->sequence &&
@@ -397,8 +430,8 @@ void compare_dom_scanners(std::string_view wire) {
         auto* a = std::get_if<ir::Json>(&expected);
         auto* b = std::get_if<ir::Json>(&actual);
         if ((a == nullptr) != (b == nullptr) || (a && (*a != *b || a->dump() != b->dump()))) {
-            std::fprintf(stderr, "canonical DOM scanner parity mismatch mode=%d bytes=%zu\n",
-                         int(mode), wire.size());
+            std::cerr << "canonical DOM scanner parity mismatch mode=" << (int(mode))
+                      << " bytes=" << (wire.size()) << "\n";
             std::abort();
         }
     }
@@ -410,74 +443,90 @@ void compare_scanners(std::string_view wire) {
         if (!ir::json_scan_available(mode) || mode == ScanMode::reference)
             continue;
         auto actual = rw::parse(wire, mode);
-        if (!equal_events(expected, actual)) {
-            std::fprintf(stderr, "scanner parity mismatch mode=%d bytes=%zu\n", int(mode),
-                         wire.size());
+        if (!equal_events(&expected, &actual)) {
+            std::cerr << "scanner parity mismatch mode=" << (int(mode))
+                      << " bytes=" << (wire.size()) << "\n";
             std::abort();
         }
     }
 }
-struct TokenTrace final : ir::JsonTokenSink {
+struct TokenTrace final {
     struct Token {
         unsigned kind;
         std::uint64_t bits = 0;
         std::string text;
-        bool operator==(Token const&) const = default;
+        bool matches(Token const* other) const {
+            return kind == other->kind && bits == other->bits && text == other->text;
+        }
     };
     std::vector<Token> tokens;
-    bool add(unsigned kind, std::uint64_t bits = 0, std::string text = {}) {
-        tokens.push_back({kind, bits, std::move(text)});
+    bool matches(decltype(tokens) const* expected) const {
+        if (tokens.size() != expected->size())
+            return false;
+        for (std::size_t i = 0; i < tokens.size(); ++i)
+            if (!tokens[i].matches(&expected->at(i)))
+                return false;
         return true;
     }
-    bool null() override {
+    bool add(unsigned kind) {
+        return add(kind, 0, {});
+    }
+    bool add(unsigned kind, std::uint64_t bits) {
+        return add(kind, bits, {});
+    }
+    bool add(unsigned kind, std::uint64_t bits, std::string text) {
+        tokens.push_back({kind, bits, transfer::move(text)});
+        return true;
+    }
+    bool null() {
         return add(0);
     }
-    bool boolean(bool v) override {
+    bool boolean(bool v) {
         return add(1, v);
     }
-    bool number_integer(number_integer_t v) override {
+    bool number_integer(std::int64_t v) {
         return add(2, static_cast<std::uint64_t>(v));
     }
-    bool number_unsigned(number_unsigned_t v) override {
+    bool number_unsigned(std::uint64_t v) {
         return add(3, v);
     }
-    bool number_float(number_float_t v, std::string_view lexical) override {
+    bool number_float(double v, std::string_view lexical) {
         return add(4, std::bit_cast<std::uint64_t>(v), std::string(lexical));
     }
-    bool string(std::string v) override {
-        return add(5, 0, std::move(v));
+    bool string(std::string v) {
+        return add(5, 0, transfer::move(v));
     }
-    bool start_object(std::size_t) override {
+    bool start_object(std::size_t) {
         return add(6);
     }
-    bool key(std::string v) override {
-        return add(7, 0, std::move(v));
+    bool key(std::string v) {
+        return add(7, 0, transfer::move(v));
     }
-    bool end_object() override {
+    bool end_object() {
         return add(8);
     }
-    bool start_array(std::size_t) override {
+    bool start_array(std::size_t) {
         return add(9);
     }
-    bool end_array() override {
+    bool end_array() {
         return add(10);
     }
-    ir::Status error() const noexcept override {
+    ir::Status error() const noexcept {
         return {};
     }
 };
 void compare_tokens(std::string_view wire) {
     compare_dom_scanners(wire);
     TokenTrace expected;
-    auto reference = ir::scan_json(wire, expected.writer(), ScanMode::reference);
+    auto reference = ir::scan_json(wire, lease::access::make_rw(expected), ScanMode::reference);
     for (auto mode : scanner_modes) {
         if (!ir::json_scan_available(mode) || mode == ScanMode::reference)
             continue;
         TokenTrace actual;
-        auto result = ir::scan_json(wire, actual.writer(), mode);
-        if (bool(reference) != bool(result) || (!reference && actual.tokens != expected.tokens)) {
-            std::fprintf(stderr, "JSON token parity mismatch mode=%d bytes=%zu\n", int(mode),
-                         wire.size());
+        auto result = ir::scan_json(wire, lease::access::make_rw(actual), mode);
+        if (bool(reference) != bool(result) || (!reference && !actual.matches(&expected.tokens))) {
+            std::cerr << "JSON token parity mismatch mode=" << (int(mode))
+                      << " bytes=" << (wire.size()) << "\n";
             std::abort();
         }
     }
@@ -486,16 +535,16 @@ void compare_tokens(std::string_view wire) {
 // diagnostic as the scalar grammar, even if another string shares it.
 void compare_utf8_block(std::string_view wire) {
     TokenTrace expected;
-    auto reference = ir::scan_json(wire, expected.writer(), ScanMode::scalar);
+    auto reference = ir::scan_json(wire, lease::access::make_rw(expected), ScanMode::scalar);
     for (auto mode : {ScanMode::avx512, ScanMode::neon, ScanMode::automatic}) {
         if (!ir::json_scan_available(mode))
             continue;
         TokenTrace actual;
-        auto result = ir::scan_json(wire, actual.writer(), mode);
+        auto result = ir::scan_json(wire, lease::access::make_rw(actual), mode);
         check(bool(result) == bool(reference));
         if (result)
             check(result->kind == reference->kind && result->diagnostic == reference->diagnostic);
-        check(actual.tokens == expected.tokens);
+        check(actual.matches(&expected.tokens));
     }
 }
 void utf8_block_contract() {
@@ -541,7 +590,7 @@ void response_scanner_contract() {
 #else
     check(!ir::json_scan_available(ScanMode::neon));
     TokenTrace unavailable;
-    auto refusal = ir::scan_json("{}", unavailable.writer(), ScanMode::neon);
+    auto refusal = ir::scan_json("{}", lease::access::make_rw(unavailable), ScanMode::neon);
     check(refusal && refusal->kind == ir::ErrorKind::schema && unavailable.tokens.empty());
 #endif
     utf8_block_contract();
@@ -616,7 +665,7 @@ void response_scanner_contract() {
     auto page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     auto* region = static_cast<char*>(
         mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
-    check(region != MAP_FAILED);
+    check(region != pal::native_v1::posix::failed_mapping<char>());
     check(mprotect(region + page, page, PROT_NONE) == 0);
     for (unsigned n = 0; n < 96; ++n) {
         auto wire =
@@ -647,7 +696,7 @@ int scanner_benchmark() {
     for (unsigned i = 0; i < long_samples.size(); ++i) {
         auto parsed = ir::parse_json(short_samples[i]);
         check(std::holds_alternative<ir::Json>(parsed));
-        auto value = std::move(std::get<ir::Json>(parsed));
+        auto value = std::get<ir::Json>(transfer::move(parsed));
         std::string text(4096, 'a');
         if (i == 1) {
             for (unsigned j = 200; j < text.size(); j += 200)
@@ -655,19 +704,21 @@ int scanner_benchmark() {
         }
         if (i == 2)
             text += "你好 🌱";
-        value["delta"] = std::move(text);
-        long_samples[i] = value.dump();
+        wire_json::replace(&value["delta"], transfer::move(text));
+        long_samples[i].assign(value.dump());
     }
-    auto measure = [&](auto const& samples, std::size_t count, ScanMode mode) {
+    auto measure = [](std::span<std::string const> samples, std::size_t count, ScanMode mode) {
         std::size_t checksum = 0;
         auto start = std::clock();
         for (std::size_t i = 0; i < count; ++i) {
             auto value = rw::parse(samples[i % samples.size()], mode);
             auto* event = std::get_if<rw::Event>(&value);
             check(event);
-            checksum += event->delta.size() + event->name.size() + event->output;
+            checksum +=
+                event->delta.size() + event->name.size() + static_cast<size_t>(event->output);
         }
-        return std::pair{1000. * (std::clock() - start) / CLOCKS_PER_SEC, checksum};
+        return std::pair{1000. * static_cast<double>(std::clock() - start) / CLOCKS_PER_SEC,
+                         checksum};
     };
     for (unsigned round = 0; round < 5; ++round) {
         for (unsigned offset = 0; offset < scanner_modes.size(); ++offset) {
@@ -677,9 +728,10 @@ int scanner_benchmark() {
                 continue;
             auto small = measure(short_samples, 150'000, mode);
             auto large = measure(long_samples, 12'000, mode);
-            std::printf("round=%u mode=%s short_ms=%.3f long_ms=%.3f short_sum=%zu long_sum=%zu\n",
-                        round, scanner_names[index], small.first, large.first, small.second,
-                        large.second);
+            std::cout << "round=" << (round) << " mode=" << (scanner_names[index])
+                      << " short_ms=" << std::fixed << std::setprecision(3) << (small.first)
+                      << " long_ms=" << std::fixed << std::setprecision(3) << (large.first)
+                      << " short_sum=" << (small.second) << " long_sum=" << (large.second) << "\n";
         }
     }
     return 0;
@@ -689,8 +741,8 @@ int dom_scanner_benchmark() {
         R"({"type":"message_delta","delta":{"type":"text_delta","text":"hello"},"sequence_number":3,"usage":{"output_tokens":1}})");
     auto parsed = ir::parse_json(short_wire, ScanMode::reference);
     check(std::holds_alternative<ir::Json>(parsed));
-    auto value = std::move(std::get<ir::Json>(parsed));
-    value["delta"]["text"] = std::string(4096, 'a');
+    auto value = std::get<ir::Json>(transfer::move(parsed));
+    wire_json::replace(&value["delta"]["text"], std::string(4096, 'a'));
     const auto long_wire = value.dump();
     auto measure = [](std::string_view wire, std::size_t count, ScanMode mode) {
         std::size_t checksum = 0;
@@ -699,9 +751,10 @@ int dom_scanner_benchmark() {
             auto parsed = ir::parse_json(wire, mode);
             auto* root = std::get_if<ir::Json>(&parsed);
             check(root);
-            checksum += root->at("delta").at("text").get_ref<std::string const&>().size();
+            checksum += root->at("delta").at("text").get_ptr<std::string const*>()->size();
         }
-        return std::pair{1000. * (std::clock() - start) / CLOCKS_PER_SEC, checksum};
+        return std::pair{1000. * static_cast<double>(std::clock() - start) / CLOCKS_PER_SEC,
+                         checksum};
     };
     for (unsigned round = 0; round < 5; ++round) {
         for (unsigned i = 0; i < 2; ++i) {
@@ -709,9 +762,10 @@ int dom_scanner_benchmark() {
             auto mode = selected ? ScanMode::automatic : ScanMode::reference;
             auto a = measure(short_wire, 150'000, mode);
             auto b = measure(long_wire, 12'000, mode);
-            std::printf("round=%u mode=%s short_ms=%.3f long_ms=%.3f short_sum=%zu long_sum=%zu\n",
-                        round, selected ? "automatic" : "reference", a.first, b.first, a.second,
-                        b.second);
+            std::cout << "round=" << (round) << " mode=" << (selected ? "automatic" : "reference")
+                      << " short_ms=" << std::fixed << std::setprecision(3) << (a.first)
+                      << " long_ms=" << std::fixed << std::setprecision(3) << (b.first)
+                      << " short_sum=" << (a.second) << " long_sum=" << (b.second) << "\n";
         }
     }
     return 0;
@@ -722,7 +776,7 @@ int responses_parser_benchmark() {
         R"({"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":1,"item_id":"rs_1234","sequence_number":14,"delta":"think more"})",
         R"({"type":"response.function_call_arguments.delta","output_index":1,"item_id":"fc_1234","sequence_number":15,"delta":"{\"query\":\"hello\"}"})"};
     constexpr std::size_t iterations = 150'000;
-    auto measure = [&](bool typed) {
+    auto measure = [samples](bool typed) {
         std::size_t bytes = 0;
         auto start = std::chrono::steady_clock::now();
         for (std::size_t i = 0; i < iterations; ++i) {
@@ -740,9 +794,8 @@ int responses_parser_benchmark() {
                 auto type = event->at("type").get<std::string>();
                 auto delta = event->at("delta").get<std::string>();
                 bytes += delta.size() +
-                         std::get<0>(s::required_counter(
-                             lease::access::make_ro(static_cast<ir::Json const&>(*event)),
-                             "output_index")) +
+                         static_cast<size_t>(std::get<0>(s::required_counter(
+                             lease::access::make_ro(std::as_const(*event)), "output_index"))) +
                          type.size();
             }
         }
@@ -755,8 +808,9 @@ int responses_parser_benchmark() {
     for (int i = 0; i < 5; ++i) {
         auto a = measure(i % 2 != 0), b = measure(i % 2 == 0);
         check(a.second == b.second);
-        std::printf("dom_ms=%.3f typed_ms=%.3f checksum=%zu\n", i % 2 ? b.first : a.first,
-                    i % 2 ? a.first : b.first, a.second);
+        std::cout << "dom_ms=" << std::fixed << std::setprecision(3) << (i % 2 ? b.first : a.first)
+                  << " typed_ms=" << std::fixed << std::setprecision(3)
+                  << (i % 2 ? a.first : b.first) << " checksum=" << (a.second) << "\n";
     }
     return 0;
 }
@@ -764,7 +818,7 @@ template <class Event, class Parse, class Project, class Dom>
 void measure_shape_parser(char const* name, std::array<std::string_view, 3> samples, Parse parse,
                           Project project, Dom dom) {
     constexpr std::size_t iterations = 150'000;
-    auto measure = [&](bool typed) {
+    auto measure = [samples, parse, project, dom](bool typed) {
         std::size_t checksum = 0;
         auto start = std::chrono::steady_clock::now();
         for (std::size_t i = 0; i < iterations; ++i) {
@@ -773,12 +827,12 @@ void measure_shape_parser(char const* name, std::array<std::string_view, 3> samp
                 auto value = parse(samples[index], ScanMode::automatic);
                 auto* event = std::get_if<Event>(&value);
                 check(event);
-                checksum += project(*event, index);
+                checksum += project(event, index);
             } else {
                 auto value = ir::parse_json(samples[index], ScanMode::automatic);
                 auto* event = std::get_if<ir::Json>(&value);
                 check(event);
-                checksum += dom(*event, index);
+                checksum += dom(event, index);
             }
         }
         return std::pair{
@@ -789,9 +843,11 @@ void measure_shape_parser(char const* name, std::array<std::string_view, 3> samp
     for (unsigned round = 0; round < 5; ++round) {
         auto first = measure(round % 2 != 0), second = measure(round % 2 == 0);
         check(first.second == second.second);
-        std::printf("shape=%s round=%u dom_ms=%.3f typed_ms=%.3f checksum=%zu\n", name, round,
-                    round % 2 ? second.first : first.first, round % 2 ? first.first : second.first,
-                    first.second);
+        std::cout << "shape=" << (name) << " round=" << (round) << " dom_ms=" << std::fixed
+                  << std::setprecision(3) << (round % 2 ? second.first : first.first)
+                  << " typed_ms=" << std::fixed << std::setprecision(3)
+                  << (round % 2 ? first.first : second.first) << " checksum=" << (first.second)
+                  << "\n";
     }
 }
 int three_shape_parser_benchmark() {
@@ -800,17 +856,17 @@ int three_shape_parser_benchmark() {
         {R"({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}})",
          R"({"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"think more"}})",
          R"({"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"query\":\"hello\"}"}})"},
-        aw::parse,
-        [](aw::Event const& event, std::size_t) {
-            return event.name.size() + event.index + event.text.size();
+        [](std::string_view input, ir::JsonScanMode mode) { return aw::parse(input, mode); },
+        [](aw::Event const* event, std::size_t) {
+            return event->name.size() + static_cast<size_t>(event->index) + event->text.size();
         },
-        [](ir::Json const& root, std::size_t index) {
+        [](ir::Json const* root, std::size_t index) {
             constexpr std::array keys{"text", "thinking", "partial_json"};
-            auto tag = root.at("type").get<std::string>();
-            auto text = root.at("delta").at(keys[index]).get<std::string>();
+            auto tag = root->at("type").get<std::string>();
+            auto text = root->at("delta").at(keys[index]).get<std::string>();
             return tag.size() +
-                   std::get<0>(
-                       s::required_counter(lease::access::make_ro(std::as_const(root)), "index")) +
+                   static_cast<size_t>(
+                       std::get<0>(s::required_counter(lease::access::make_ro(*root), "index"))) +
                    text.size();
         });
     measure_shape_parser<gw::Event>(
@@ -818,17 +874,17 @@ int three_shape_parser_benchmark() {
         {R"({"event_type":"step.delta","index":0,"delta":{"type":"text","text":"hello"}})",
          R"({"event_type":"step.delta","index":1,"delta":{"type":"thought_signature","signature":"sig-more"}})",
          R"({"event_type":"step.delta","index":2,"delta":{"type":"arguments_delta","arguments":"{\"query\":\"hello\"}"}})"},
-        gw::parse,
-        [](gw::Event const& event, std::size_t) {
-            return event.name.size() + event.index + event.text.size();
+        [](std::string_view input, ir::JsonScanMode mode) { return gw::parse(input, mode); },
+        [](gw::Event const* event, std::size_t) {
+            return event->name.size() + static_cast<size_t>(event->index) + event->text.size();
         },
-        [](ir::Json const& root, std::size_t index) {
+        [](ir::Json const* root, std::size_t index) {
             constexpr std::array keys{"text", "signature", "arguments"};
-            auto tag = root.at("event_type").get<std::string>();
-            auto text = root.at("delta").at(keys[index]).get<std::string>();
+            auto tag = root->at("event_type").get<std::string>();
+            auto text = root->at("delta").at(keys[index]).get<std::string>();
             return tag.size() +
-                   std::get<0>(
-                       s::required_counter(lease::access::make_ro(std::as_const(root)), "index")) +
+                   static_cast<size_t>(
+                       std::get<0>(s::required_counter(lease::access::make_ro(*root), "index"))) +
                    text.size();
         });
     measure_shape_parser<cw::Event>(
@@ -836,26 +892,26 @@ int three_shape_parser_benchmark() {
         {R"({"id":"chatcmpl_0123456","model":"test","choices":[{"index":0,"delta":{"content":"hello"},"finish_reason":null}]})",
          R"({"id":"chatcmpl_0123456","model":"test","choices":[{"index":0,"delta":{"reasoning_content":"think more","content":null},"finish_reason":null}]})",
          R"({"id":"chatcmpl_0123456","model":"test","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"x\":1}"}}]},"finish_reason":null}]})"},
-        cw::parse,
-        [](cw::Event const& event, std::size_t index) {
-            check(event.delta.has_value());
-            auto const& delta = *event.delta;
-            return event.identity.generation.size() + event.identity.model.size() +
-                   (index == 0   ? delta.content.value.size()
-                    : index == 1 ? delta.reasoning.value.size()
-                                 : delta.tool_calls.at(0)
+        [](std::string_view input, ir::JsonScanMode mode) { return cw::parse(input, mode); },
+        [](cw::Event const* event, std::size_t index) {
+            check(event->delta.has_value());
+            auto const* delta = &*event->delta;
+            return event->identity.generation.size() + event->identity.model.size() +
+                   (index == 0   ? delta->content.value.size()
+                    : index == 1 ? delta->reasoning.value.size()
+                                 : delta->tool_calls.at(0)
                                        .at("function")
                                        .at("arguments")
-                                       .get_ref<std::string const&>()
-                                       .size());
+                                       .get_ptr<std::string const*>()
+                                       ->size());
         },
-        [](ir::Json const& root, std::size_t index) {
-            auto generation = root.at("id").get<std::string>();
-            auto model = root.at("model").get<std::string>();
-            auto const& delta = root.at("choices").at(0).at("delta");
-            auto text = index == 0   ? delta.at("content").get<std::string>()
-                        : index == 1 ? delta.at("reasoning_content").get<std::string>()
-                                     : delta.at("tool_calls")
+        [](ir::Json const* root, std::size_t index) {
+            auto generation = root->at("id").get<std::string>();
+            auto model = root->at("model").get<std::string>();
+            auto const* delta = &root->at("choices").at(0).at("delta");
+            auto text = index == 0   ? delta->at("content").get<std::string>()
+                        : index == 1 ? delta->at("reasoning_content").get<std::string>()
+                                     : delta->at("tool_calls")
                                            .at(0)
                                            .at("function")
                                            .at("arguments")
@@ -870,23 +926,23 @@ int terminal_facts_benchmark() {
     for (auto bytes : {4096u, 65536u}) {
         ir::Response response;
         response.message.role = ir::Role::assistant;
-        response.message.message_id = "terminal";
+        response.message.message_id.assign("terminal");
         response.message.state = ir::State::complete;
         response.message.parts.emplace_back(ir::Reasoning{"reason", false});
         response.message.parts.emplace_back(ir::Text{"answer"});
-        response.message.replay = ir::Replay{
+        response.message.replay.emplace(ir::Replay{
             {"openai_response"},
             "endpoint",
             "model",
             {{"output", ir::Json::array({{{"type", "reasoning"},
                                           {"encrypted_content", std::string(bytes, 'x')}}})}},
-            {}};
+            {}});
         response.finish_reason = ir::Finish::stop;
-        auto sealed = ir::NativeValues::seal_response(std::move(response));
+        auto sealed = ir::NativeValues::seal_response(transfer::move(response));
         auto* pin = std::get_if<ir::ResponseRef>(&sealed);
         check(pin);
         constexpr std::size_t count = 12'000;
-        auto measure = [&](bool facts) {
+        auto measure = [pin](bool facts) {
             std::size_t wire = 0, semantics = 0;
             auto start = std::chrono::steady_clock::now();
             for (std::size_t i = 0; i < count; ++i) {
@@ -913,10 +969,12 @@ int terminal_facts_benchmark() {
             auto first = measure(round % 2 != 0), second = measure(round % 2 == 0);
             auto full = round % 2 ? second : first, facts = round % 2 ? first : second;
             check(std::get<2>(full) == std::get<2>(facts));
-            std::printf(
-                "opaque_bytes=%u round=%u full_ms=%.3f facts_ms=%.3f full_bytes=%zu facts_bytes=%zu checksum=%zu\n",
-                bytes, round, std::get<0>(full), std::get<0>(facts), std::get<1>(full),
-                std::get<1>(facts), std::get<2>(facts));
+            std::cout << "opaque_bytes=" << (bytes) << " round=" << (round)
+                      << " full_ms=" << std::fixed << std::setprecision(3) << (std::get<0>(full))
+                      << " facts_ms=" << std::fixed << std::setprecision(3) << (std::get<0>(facts))
+                      << " full_bytes=" << (std::get<1>(full))
+                      << " facts_bytes=" << (std::get<1>(facts))
+                      << " checksum=" << (std::get<2>(facts)) << "\n";
         }
     }
     return 0;
@@ -925,12 +983,12 @@ int terminal_parts_benchmark() {
     for (auto bytes : {4096u, 65536u}) {
         ir::Response response;
         response.message.role = ir::Role::assistant;
-        response.message.message_id = "tool-terminal";
+        response.message.message_id.assign("tool-terminal");
         response.message.state = ir::State::complete;
         response.message.parts.emplace_back(ir::Text{"working"});
         ir::Json arguments = {{"payload", std::string(bytes, 'x')}};
         response.message.parts.emplace_back(ir::ToolCall{"call", "inspect", arguments});
-        response.message.replay = ir::Replay{
+        response.message.replay.emplace(ir::Replay{
             {"openai_completion"},
             "endpoint",
             "model",
@@ -942,14 +1000,14 @@ int terminal_parts_benchmark() {
                     {{{"id", "call"},
                       {"type", "function"},
                       {"function", {{"name", "inspect"}, {"arguments", arguments.dump()}}}}})}}}},
-            {}};
+            {}});
 
         response.finish_reason = ir::Finish::tool_calls;
-        auto sealed = ir::NativeValues::seal_response(std::move(response));
+        auto sealed = ir::NativeValues::seal_response(transfer::move(response));
         auto* pin = std::get_if<ir::ResponseRef>(&sealed);
         check(pin);
         constexpr std::size_t count = 12'000;
-        auto measure = [&](bool summary) {
+        auto measure = [pin](bool summary) {
             std::size_t wire = 0, calls = 0;
             auto start = std::chrono::steady_clock::now();
             for (std::size_t i = 0; i < count; ++i) {
@@ -960,8 +1018,9 @@ int terminal_parts_benchmark() {
                     calls += value->parts.calls.size();
                     wire += value->semantic.dump().size() + sizeof(value->parts.answer_bytes) +
                             sizeof(value->parts.reasoning_bytes);
-                    for (auto const& call : value->parts.calls)
-                        wire += call.call_id.size();
+                    for (auto call = value->parts.calls.begin(); call != value->parts.calls.end();
+                         ++call)
+                        wire += call->call_id.size();
                 } else {
                     auto encoded = ir::encode_response_facts(*pin);
                     auto* value = std::get_if<ir::ResponseFacts>(&encoded);
@@ -980,10 +1039,13 @@ int terminal_parts_benchmark() {
             auto first = measure(round % 2 != 0), second = measure(round % 2 == 0);
             auto previous = round % 2 ? second : first, next = round % 2 ? first : second;
             check(std::get<2>(previous) == std::get<2>(next));
-            std::printf(
-                "argument_bytes=%u round=%u previous_ms=%.3f summary_ms=%.3f previous_bytes=%zu summary_text_bytes=%zu checksum=%zu\n",
-                bytes, round, std::get<0>(previous), std::get<0>(next), std::get<1>(previous),
-                std::get<1>(next), std::get<2>(next));
+            std::cout << "argument_bytes=" << (bytes) << " round=" << (round)
+                      << " previous_ms=" << std::fixed << std::setprecision(3)
+                      << (std::get<0>(previous)) << " summary_ms=" << std::fixed
+                      << std::setprecision(3) << (std::get<0>(next))
+                      << " previous_bytes=" << (std::get<1>(previous))
+                      << " summary_text_bytes=" << (std::get<1>(next))
+                      << " checksum=" << (std::get<2>(next)) << "\n";
         }
     }
     return 0;
@@ -991,43 +1053,52 @@ int terminal_parts_benchmark() {
 void anthropic_compact_contract() {
     namespace ac = s::anthropic_cache;
     using ac::compact_detail::Json;
-    ac::CompactBoundaries old{}, next{};
-    old.points[0] = ac::CompactBoundary{{ac::Root::system, 0, {}}, ac::Ttl::hour, "system"};
-    old.points[1] =
-        ac::CompactBoundary{{ac::Root::messages, 0, 1}, ac::Ttl::five_minutes, "prefix"};
-    next = old;
-    next.points[2] = ac::CompactBoundary{{ac::Root::messages, 1, 0}, ac::Ttl::hour, "later"};
+    ac::CompactBoundaries old{};
     http::ChunkBody empty_wire{};
-    // Empty manifests deliberately cannot be parsed: this proves that
-    // the unchanged canonical fast path never reads them.
-    check(std::get<bool>(ac::prove_compact(&old, &next, &empty_wire, &empty_wire)));
-    next.points[1]->ttl = ac::Ttl::hour;
-    check(!std::get<bool>(ac::prove_compact(&old, &next, &empty_wire, &empty_wire)));
-    next = old;
-    next.session = "different";
-    check(!std::get<bool>(ac::prove_compact(&old, &next, &empty_wire, &empty_wire)));
-    next = old;
-    next.raw_controls = true;
-    check(std::holds_alternative<m::Failure>(
-        ac::prove_compact(&old, &next, &empty_wire, &empty_wire)));
-    next = old;
-    next.points[1]->fingerprint = "different";
-    check(ac::compare_compact_boundaries(&old, &next) == ac::CompactProof::inspect_wire);
+    old.points[0].emplace(ac::CompactBoundary{{ac::Root::system, 0, {}}, ac::Ttl::hour, "system"});
+    old.points[1].emplace(
+        ac::CompactBoundary{{ac::Root::messages, 0, 1}, ac::Ttl::five_minutes, "prefix"});
+    {
+        auto next = old;
+        next.points[2].emplace(
+            ac::CompactBoundary{{ac::Root::messages, 1, 0}, ac::Ttl::hour, "later"});
+        // Empty manifests deliberately cannot be parsed: this proves that
+        // the unchanged canonical fast path never reads them.
+        check(std::get<bool>(ac::prove_compact(&old, &next, &empty_wire, &empty_wire)));
+        next.points[1]->ttl = ac::Ttl::hour;
+        check(!std::get<bool>(ac::prove_compact(&old, &next, &empty_wire, &empty_wire)));
+    }
+    {
+        auto next = old;
+        next.session.emplace("different");
+        check(!std::get<bool>(ac::prove_compact(&old, &next, &empty_wire, &empty_wire)));
+    }
+    {
+        auto next = old;
+        next.raw_controls = true;
+        check(std::holds_alternative<m::Failure>(
+            ac::prove_compact(&old, &next, &empty_wire, &empty_wire)));
+    }
+    {
+        auto next = old;
+        next.points[1]->fingerprint.assign("different");
+        check(ac::compare_compact_boundaries(&old, &next) == ac::CompactProof::inspect_wire);
+    }
     auto previous = Json::parse(
         R"({"model":"m","max_tokens":128,"tools":[{"name":"t","input_schema":{"cache_control":"user data"}}],"messages":[{"role":"assistant","content":[{"type":"text","text":"old","cache_control":{"ttl":"5m"}},{"type":"thinking","thinking":"sig","cache_control":{"ttl":"1h"}}]},{"role":"user","content":"tail"}]})");
     auto later = previous;
-    later["messages"][0]["content"][0]["cache_control"]["ttl"] = "1h";
-    later["messages"][1]["content"] = "compact";
-    later["max_tokens"] = 256;
-    later["stream"] = true;
+    wire_json::replace(&later["messages"][0]["content"][0]["cache_control"]["ttl"], "1h");
+    wire_json::replace(&later["messages"][1]["content"], "compact");
+    wire_json::replace(&later["max_tokens"], 256);
+    wire_json::replace(&later["stream"], true);
     check(ac::compact_detail::compare(previous, later));
-    later["messages"][0]["content"][1]["cache_control"]["ttl"] = "5m";
+    wire_json::replace(&later["messages"][0]["content"][1]["cache_control"]["ttl"], "5m");
     check(!ac::compact_detail::compare(previous, later));
-    later = previous;
-    later["tools"][0]["input_schema"]["cache_control"] = "modified user data";
+    wire_json::replace(&later, previous);
+    wire_json::replace(&later["tools"][0]["input_schema"]["cache_control"], "modified user data");
     check(!ac::compact_detail::compare(previous, later));
-    later = previous;
-    later["model"] = "other";
+    wire_json::replace(&later, previous);
+    wire_json::replace(&later["model"], "other");
     check(!ac::compact_detail::compare(previous, later));
     auto sample_equal = [](Json a, Json b) { return ac::compact_detail::value_equal(&a, &b); };
     check(!sample_equal(Json::parse("18446744073709551615"), Json::parse("-1")));
@@ -1036,45 +1107,46 @@ void anthropic_compact_contract() {
     check(sample_equal(Json::parse("true"), Json::parse("1")));
     auto system = Json::parse(
         R"({"model":"m","system":[{"type":"text","text":"old","cache_control":{"ttl":"1h"}}],"messages":[{"role":"user","content":"a"}]})");
-    later = system;
-    later["messages"][0]["content"] = "completely different";
+    wire_json::replace(&later, system);
+    wire_json::replace(&later["messages"][0]["content"], "completely different");
     check(ac::compact_detail::compare(system, later));
-    later["system"][0]["text"] = "changed";
+    wire_json::replace(&later["system"][0]["text"], "changed");
     check(!ac::compact_detail::compare(system, later));
 }
 // Provider SDK fixture harness. It accepts only offline SSE event data;
 // never sends a request or executes a decoded tool. Feed the very same
 // event bytes through both the native decoder and the independent SDK.
-template <class Decoder> ir::Json sdk_fixture(m::EndpointConfig config, ir::Json const& events) {
+template <class Decoder> ir::Json sdk_fixture(m::EndpointConfig config, ir::Json events) {
     Decoder decoder("sdk-fixture");
     std::string text, reasoning;
     std::size_t tool_observations = 0, tool_commits = 0;
     std::optional<m::Observation> terminal;
-    auto consume = [&](m::Observation value) {
+    auto consume = [text = &text, reasoning = &reasoning, tool_observations = &tool_observations,
+                    tool_commits = &tool_commits, terminal = &terminal](m::Observation value) {
         if (auto* delta = std::get_if<m::TextDelta>(&value))
-            text += delta->text;
+            *text += delta->text;
         if (auto* delta = std::get_if<m::ReasoningDelta>(&value))
-            reasoning += delta->text;
+            *reasoning += delta->text;
         if (std::holds_alternative<m::ToolDelta>(value))
-            ++tool_observations;
+            ++*tool_observations;
         if (auto* commit = std::get_if<m::ItemCommitted>(&value);
             commit && commit->kind == m::ItemKind::tool_call)
-            ++tool_commits;
+            ++*tool_commits;
         if (s::semantic_terminal(&value)) {
-            check(!terminal);
-            terminal.emplace(std::move(value));
+            check(!*terminal);
+            terminal->emplace(transfer::move(value));
         }
     };
-    for (auto const& event : events) {
-        check(event.is_object() && event.contains("data") && event.at("data").is_string());
+    for (auto event = events.cbegin(); event != events.cend(); ++event) {
+        check(event->is_object() && event->contains("data") && event->at("data").is_string());
         http::SseEvent frame{
-            event.value("event", std::string{}), {}, event.at("data").get<std::string>(), {}};
+            event->value("event", std::string{}), {}, event->at("data").get<std::string>(), {}};
         if (terminal)
             break;
         auto batch = decoder.feed(&config, &frame);
-        consume(std::move(batch.first));
-        for (auto& item : batch.tail)
-            consume(std::move(item));
+        consume(std::exchange(batch.first, m::Activity{}));
+        for (auto item : transfer::Drain{transfer::move(batch).tail})
+            consume(transfer::move(item));
     }
     if (!terminal)
         consume(decoder.finish(&config));
@@ -1083,9 +1155,9 @@ template <class Decoder> ir::Json sdk_fixture(m::EndpointConfig config, ir::Json
         auto encoded = ir::encode_response(&*done->response.get());
         check(std::holds_alternative<ir::Json>(encoded));
         return {{"status", "completed"},
-                {"response", std::move(std::get<ir::Json>(encoded))},
-                {"text", std::move(text)},
-                {"reasoning", std::move(reasoning)},
+                {"response", std::get<ir::Json>(transfer::move(encoded))},
+                {"text", transfer::move(text)},
+                {"reasoning", transfer::move(reasoning)},
                 {"tool_observations", tool_observations},
                 {"tool_commits", tool_commits}};
     }
@@ -1097,37 +1169,41 @@ template <class Decoder> ir::Json sdk_fixture(m::EndpointConfig config, ir::Json
                 {"reported_output_tokens", failure->evidence.usage
                                                ? ir::Json(failure->evidence.usage->output_tokens)
                                                : ir::Json(nullptr)},
-                {"text", std::move(text)},
-                {"reasoning", std::move(reasoning)},
+                {"text", transfer::move(text)},
+                {"reasoning", transfer::move(reasoning)},
                 {"tool_observations", tool_observations},
                 {"tool_commits", tool_commits}};
     return {{"status", "other_terminal"},
-            {"text", std::move(text)},
-            {"reasoning", std::move(reasoning)},
+            {"text", transfer::move(text)},
+            {"reasoning", transfer::move(reasoning)},
             {"tool_observations", tool_observations},
             {"tool_commits", tool_commits}};
 }
-int sdk_fixture_main(std::string shape, bool stateless = false) {
+int sdk_fixture_main(std::string shape, bool stateless) {
     std::string input(std::istreambuf_iterator<char>(std::cin), {});
     auto parsed = ir::parse_json(input);
     check(std::holds_alternative<ir::Json>(parsed));
-    auto events = std::move(std::get<ir::Json>(parsed));
+    auto events = std::get<ir::Json>(transfer::move(parsed));
     check(events.is_array());
     m::EndpointConfig config{"fixture", "fixture", "http://example.invalid",
                              {shape},   {},        ir::Json::object()};
     if (stateless) {
         check(shape == "gemini_interactions");
-        config.model_options["store"] = false;
+        wire_json::put(&config.model_options, "store", false);
     }
     ir::Json output;
     if (shape == "openai_response")
-        output = sdk_fixture<s::ResponsesDecoder>(std::move(config), events);
+        wire_json::replace(&output, sdk_fixture<s::ResponsesDecoder>(transfer::move(config),
+                                                                     transfer::move(events)));
     else if (shape == "openai_completion")
-        output = sdk_fixture<s::CompletionDecoder>(std::move(config), events);
+        wire_json::replace(&output, sdk_fixture<s::CompletionDecoder>(transfer::move(config),
+                                                                      transfer::move(events)));
     else if (shape == "anthropic_messages")
-        output = sdk_fixture<s::AnthropicDecoder>(std::move(config), events);
+        wire_json::replace(&output, sdk_fixture<s::AnthropicDecoder>(transfer::move(config),
+                                                                     transfer::move(events)));
     else if (shape == "gemini_interactions")
-        output = sdk_fixture<s::GeminiDecoder>(std::move(config), events);
+        wire_json::replace(
+            &output, sdk_fixture<s::GeminiDecoder>(transfer::move(config), transfer::move(events)));
     else
         return 2;
     std::cout << output.dump() << '\n';
@@ -1144,12 +1220,12 @@ int sdk_wire_main(std::string_view shape, ir::JsonScanMode mode) {
     std::string input(std::istreambuf_iterator<char>(std::cin), {});
     auto parsed = ir::parse_json(input);
     check(std::holds_alternative<ir::Json>(parsed));
-    auto events = std::move(std::get<ir::Json>(parsed));
+    auto events = std::get<ir::Json>(transfer::move(parsed));
     check(events.is_array());
     auto output = ir::Json::array();
-    for (auto const& event : events) {
-        check(event.is_object() && event.contains("data") && event.at("data").is_string());
-        auto data = event.at("data").get<std::string>();
+    for (auto event = events.cbegin(); event != events.cend(); ++event) {
+        check(event->is_object() && event->contains("data") && event->at("data").is_string());
+        auto data = event->at("data").get<std::string>();
         if (data == "[DONE]") {
             output.push_back({{"status", "sentinel"}});
             continue;
@@ -1170,7 +1246,7 @@ int sdk_wire_main(std::string_view shape, ir::JsonScanMode mode) {
 }
 int main(int argc, char** argv) {
     if (argc == 3 && std::string_view(argv[1]) == "--sdk-fixture")
-        return sdk_fixture_main(argv[2]);
+        return sdk_fixture_main(argv[2], false);
     if (argc == 4 && std::string_view(argv[1]) == "--sdk-fixture" &&
         std::string_view(argv[3]) == "stateless")
         return sdk_fixture_main(argv[2], true);
@@ -1255,7 +1331,7 @@ int main(int argc, char** argv) {
         check(std::holds_alternative<ir::Error>(draft.append_result("after")));
         check(std::holds_alternative<ir::Error>(
             draft.call_result({"another", "test", ir::Json::object()})));
-        auto result = std::move(draft).seal_result(&config, ir::Json::object(), {});
+        auto result = draft.seal_result(&config, ir::Json::object(), {}, {}, {});
         auto* value = std::get_if<ir::ResponseRef>(&result);
         check(value && (*value)->finish_reason == ir::Finish::tool_calls &&
               (*value)->message.parts.size() == 2);
@@ -1264,14 +1340,15 @@ int main(int argc, char** argv) {
               (*value)->actual_provider == "fixture");
         check(draft_identity(&draft, {{"id", "generation"}}).has_value());
         check(draft.mark_result(ir::Finish::tool_calls).has_value());
-        check(std::holds_alternative<ir::Error>(draft.commit_result("late", m::ItemKind::message)));
         check(std::holds_alternative<ir::Error>(
-            std::move(draft).seal_result(&config, ir::Json::object(), {})));
+            draft.commit_result("late", m::ItemKind::message, {})));
+        check(std::holds_alternative<ir::Error>(
+            draft.seal_result(&config, ir::Json::object(), {}, {}, {})));
     }
     {
         s::SemanticDraftCore draft("empty");
         check(!draft.mark_result(ir::Finish::length));
-        auto result = std::move(draft).seal_empty_length_result(&config, nullptr, {});
+        auto result = draft.seal_empty_length_result(&config, nullptr, {}, {}, {});
         auto* value = std::get_if<ir::ResponseRef>(&result);
         check(value && (*value)->finish_reason == ir::Finish::length &&
               (*value)->message.parts.empty() && !(*value)->message.replay);
@@ -1280,7 +1357,7 @@ int main(int argc, char** argv) {
         s::SemanticDraftCore draft("early");
         check(std::holds_alternative<m::Observation>(draft.append_result("partial")));
         check(std::holds_alternative<ir::Error>(
-            std::move(draft).seal_result(&config, ir::Json::object(), {})));
+            draft.seal_result(&config, ir::Json::object(), {}, {}, {})));
         check(draft.mark_result(ir::Finish::stop).has_value()); // Refused cannot reopen
     }
     {
@@ -1289,7 +1366,7 @@ int main(int argc, char** argv) {
             draft.call_result({"call", "test", ir::Json::object()})));
         check(!draft.mark_result(ir::Finish::stop));
         check(std::holds_alternative<ir::Error>(
-            std::move(draft).seal_result(&config, ir::Json::object(), {})));
+            draft.seal_result(&config, ir::Json::object(), {}, {}, {})));
     }
     {
         s::SemanticDraftCore draft("length-tool");
@@ -1298,7 +1375,7 @@ int main(int argc, char** argv) {
         check(std::holds_alternative<m::ItemCommitted>(
             draft.commit_result("item", m::ItemKind::tool_call, "call")));
         check(!draft.mark_result(ir::Finish::length));
-        auto result = std::move(draft).seal_result(&config, ir::Json::object(), {});
+        auto result = draft.seal_result(&config, ir::Json::object(), {}, {}, {});
         auto* value = std::get_if<ir::ResponseRef>(&result);
         check(value && (*value)->finish_reason == ir::Finish::length &&
               (*value)->message.parts.size() == 1);
@@ -1308,14 +1385,14 @@ int main(int argc, char** argv) {
     auto parse = [](std::string_view wire) {
         auto result = ir::parse_json(wire);
         check(std::holds_alternative<ir::Json>(result));
-        return std::move(std::get<0>(result));
+        return std::get<0>(transfer::move(result));
     };
-    auto protocol = [](m::Observation const& result) {
+    auto protocol = [](m::Observation result) {
         auto* f = std::get_if<m::Failure>(&result);
         return f && f->kind == m::FailureKind::protocol && f->ir_error.has_value();
     };
     auto frame = [](std::string wire) {
-        return http::SseEvent{"message", {}, std::move(wire), {}};
+        return http::SseEvent{"message", {}, transfer::move(wire), {}};
     };
     {
         s::CompletionDecoder decoder("assistant");
@@ -1347,7 +1424,7 @@ int main(int argc, char** argv) {
         auto full = ir::encode_response(&*done->response.get());
         auto* complete = std::get_if<ir::Json>(&full);
         check(complete && complete->at("message").at("replay").is_object());
-        (*complete)["message"]["replay"] = nullptr;
+        wire_json::replace(&(*complete)["message"]["replay"], nullptr);
         check(complete->dump() == view->semantic.dump());
         auto terminal = ir::encode_terminal_index(done->response);
         auto* summary = std::get_if<ir::TerminalIndex>(&terminal);
@@ -1358,13 +1435,13 @@ int main(int argc, char** argv) {
             std::get<std::string>(ir::read_terminal_text<ir::Reasoning>(done->response, 0, capture))
                 .empty());
         auto mixed = *done->response.get();
-        mixed.message.parts = {ir::Text{std::string("a\0", 2)}, ir::Reasoning{"一"}, ir::Text{"界"},
-                               ir::Reasoning{"二", true}, ir::Text{""}};
+        mixed.message.parts.assign({ir::Text{std::string("a\0", 2)}, ir::Reasoning{"一"},
+                                    ir::Text{"界"}, ir::Reasoning{"二", true}, ir::Text{""}});
         std::string replay_key("界\0x", 5);
-        mixed.message.replay->payload[replay_key] = nullptr;
-        mixed.message.replay->source_payload = ir::Json{{"source_only", false}};
+        wire_json::replace(&mixed.message.replay->payload[replay_key], nullptr);
+        mixed.message.replay->source_payload.emplace(ir::Json{{"source_only", false}});
         auto mixed_pin =
-            std::get<ir::ResponseRef>(ir::NativeValues::seal_response(std::move(mixed)));
+            std::get<ir::ResponseRef>(ir::NativeValues::seal_response(transfer::move(mixed)));
         check(std::get<bool>(
             ir::response_replay_contains(mixed_pin, ir::ReplayMember::canonical, replay_key)));
         check(!std::get<bool>(
@@ -1383,9 +1460,9 @@ int main(int argc, char** argv) {
             std::get<Presentation>(ir::present_terminal_text(mixed_pin, 5, false, render)).second ==
             "tool_calls");
         auto silent = *done->response.get();
-        silent.message.parts = {ir::Reasoning{"private"}};
+        silent.message.parts.assign({ir::Reasoning{"private"}});
         auto silent_pin =
-            std::get<ir::ResponseRef>(ir::NativeValues::seal_response(std::move(silent)));
+            std::get<ir::ResponseRef>(ir::NativeValues::seal_response(transfer::move(silent)));
         check(std::get<Presentation>(ir::present_terminal_text(silent_pin, 0, true, render)) ==
               Presentation{"The LLM completed this turn without producing a final answer.",
                            "fallback"});
@@ -1395,18 +1472,18 @@ int main(int argc, char** argv) {
             ir::present_terminal_text(mixed_pin, 0, true, render)));
         auto classified = [](ir::ResponseRef pin) {
             return std::get<ir::ClassifiedTerminalIndex>(
-                ir::encode_classified_terminal_index(std::move(pin)));
+                ir::encode_classified_terminal_index(transfer::move(pin)));
         };
         check(classified(mixed_pin).has_nonblank_answer &&
               !classified(silent_pin).has_nonblank_answer);
         auto spaced = *done->response.get();
-        spaced.message.parts = {ir::Text{"　"}, ir::Reasoning{"private"}, ir::Text{"\t\n\x1c"},
-                                ir::Text{" "}};
+        spaced.message.parts.assign(
+            {ir::Text{"　"}, ir::Reasoning{"private"}, ir::Text{"\t\n\x1c"}, ir::Text{" "}});
         check(!classified(std::get<ir::ResponseRef>(ir::NativeValues::seal_response(spaced)))
                    .has_nonblank_answer);
         spaced.message.parts.push_back(ir::Text{std::string(1, '\0')});
-        check(classified(
-                  std::get<ir::ResponseRef>(ir::NativeValues::seal_response(std::move(spaced))))
+        check(classified(std::get<ir::ResponseRef>(
+                             ir::NativeValues::seal_response(transfer::move(spaced))))
                   .has_nonblank_answer);
         check(std::holds_alternative<ir::Error>(ir::encode_classified_terminal_index({})));
         auto indexed = std::get<ir::TerminalIndex>(ir::encode_terminal_index(mixed_pin));
@@ -1443,12 +1520,12 @@ int main(int argc, char** argv) {
         auto terminal = feed_frame(&decoder, &config, frame("[DONE]"));
         auto* done = std::get_if<m::Completed>(&terminal.first);
         check(done && done->response->message.replay);
-        auto const& message = done->response->message.replay->payload.at("message");
-        check(message.at("extra_array").is_array() && message.at("extra_array").empty() &&
-              message.at("extra_null").is_null() && message.at("extra_object").is_object() &&
-              message.at("reasoning_content").is_null() && message.at("content") == "hello");
+        auto const* message = &done->response->message.replay->payload.at("message");
+        check(message->at("extra_array").is_array() && message->at("extra_array").empty() &&
+              message->at("extra_null").is_null() && message->at("extra_object").is_object() &&
+              message->at("reasoning_content").is_null() && message->at("content") == "hello");
         // Preserve admitted wire order among the otherwise-opaque extra keys.
-        auto spelling = message.dump();
+        auto spelling = message->dump();
         check(spelling.find("extra_array") < spelling.find("extra_null") &&
               spelling.find("extra_null") < spelling.find("extra_object"));
     }
@@ -1537,7 +1614,7 @@ int main(int argc, char** argv) {
     }
     {
         auto config2 = config;
-        config2.shape = ir::ShapeId{"anthropic_messages"};
+        config2.shape.value.assign("anthropic_messages");
         {
             s::AnthropicDecoder malformed("assistant");
             auto batch = feed_frame(
@@ -1630,7 +1707,7 @@ int main(int argc, char** argv) {
                 R"({"role":"assistant","content":[{"type":"text","text":"x"}],"stop_reason":"end_turn",
                     "usage":{"input_tokens":9223372036854775807,"cache_read_input_tokens":1}})"),
             "assistant");
-        check(protocol(overflow));
+        check(protocol(transfer::move(overflow)));
         auto rejected = s::AnthropicDecoder::decode(
             &config2,
             parse(
@@ -1649,7 +1726,7 @@ int main(int argc, char** argv) {
     }
     {
         auto config2 = config;
-        config2.shape = ir::ShapeId{"openai_response"};
+        config2.shape.value.assign("openai_response");
         auto created =
             R"({"type":"response.created","sequence_number":1,"response":{"id":"g","status":"in_progress","output":[]}})";
         auto item =
@@ -1717,7 +1794,7 @@ int main(int argc, char** argv) {
     }
     {
         auto config2 = config;
-        config2.shape = ir::ShapeId{"gemini_interactions"};
+        config2.shape.value.assign("gemini_interactions");
         auto created =
             R"({"event_type":"interaction.created","interaction":{"id":"g","steps":[]}})";
         auto start =
@@ -1726,7 +1803,7 @@ int main(int argc, char** argv) {
         auto stop = R"({"event_type":"step.stop","index":0})";
         auto complete =
             R"({"event_type":"interaction.completed","interaction":{"id":"g","status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"hi"}]}]}})";
-        s::GeminiDecoder decoder("assistant");
+        s::GeminiDecoder decoder("assistant", {});
         for (auto wire : {created, start})
             check(std::holds_alternative<m::Activity>(
                 feed_frame(&decoder, &config2, frame(wire)).first));
@@ -1741,26 +1818,27 @@ int main(int argc, char** argv) {
             auto raw :
             {R"({"status":"requires_action","steps":[{"type":"function_call","id":"c","name":"f"}]})",
              R"({"status":"requires_action","steps":[{"type":"function_call","id":"c","name":"f","arguments":null}]})"}) {
-            auto outcome = s::GeminiDecoder::decode(&config2, parse(raw), "assistant");
+            auto outcome = s::GeminiDecoder::decode(&config2, parse(raw), "assistant", {});
             auto* done = std::get_if<m::Completed>(&outcome);
             check(done && done->replay == m::ReplayProof::exact && done->response->message.replay);
-            auto const& replay = *done->response->message.replay;
-            check(replay.payload.at("steps").at(0).at("arguments") == ir::Json::object() &&
-                  replay.source_payload &&
-                  replay.source_payload->at("steps").dump() == parse(raw).at("steps").dump());
+            auto const* replay = &*done->response->message.replay;
+            check(replay->payload.at("steps").at(0).at("arguments") == ir::Json::object() &&
+                  replay->source_payload &&
+                  replay->source_payload->at("steps").dump() == parse(raw).at("steps").dump());
             auto facts = ir::encode_response_facts(done->response);
             check(std::get<ir::ResponseFacts>(facts).replay.has_source);
         }
         auto length = s::GeminiDecoder::decode(
-            &config2, parse(R"({"status":"incomplete","steps":[]})"), "assistant");
+            &config2, parse(R"({"status":"incomplete","steps":[]})"), "assistant", {});
         check(std::get<m::Completed>(length).response->finish_reason == ir::Finish::length);
         auto provider = s::GeminiDecoder::decode(
-            &config2, parse(R"({"status":"failed","error":{"message":"refused"}})"), "assistant");
+            &config2, parse(R"({"status":"failed","error":{"message":"refused"}})"), "assistant",
+            {});
         check(std::get<m::Failure>(provider).kind == m::FailureKind::provider);
         for (auto bad :
              {start, delta, stop, R"({"event_type":"interaction.created","interaction":null})",
               R"({"event_type":5})"}) {
-            s::GeminiDecoder invalid("assistant");
+            s::GeminiDecoder invalid("assistant", {});
             check(protocol(feed_frame(&invalid, &config2, frame(bad)).first));
         }
         for (
@@ -1769,7 +1847,7 @@ int main(int argc, char** argv) {
              R"({"event_type":"step.start","index":0,"step":{"type":"function_call","id":7,"name":"f"}})",
              R"({"event_type":"step.start","index":0,"step":{"type":"thought","summary":7}})",
              R"({"event_type":"step.start","index":0,"step":{"type":"thought","signature":false}})"}) {
-            s::GeminiDecoder invalid("assistant");
+            s::GeminiDecoder invalid("assistant", {});
             feed_frame(&invalid, &config2, frame(created));
             check(protocol(feed_frame(&invalid, &config2, frame(bad)).first));
         }
@@ -1779,13 +1857,13 @@ int main(int argc, char** argv) {
              R"({"event_type":"step.delta","index":0,"delta":{"type":"text","text":5}})",
              R"({"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":"bad"}})",
              complete}) {
-            s::GeminiDecoder invalid("assistant");
+            s::GeminiDecoder invalid("assistant", {});
             for (auto wire : {created, start})
                 feed_frame(&invalid, &config2, frame(wire));
             check(protocol(feed_frame(&invalid, &config2, frame(bad)).first));
         }
         {
-            s::GeminiDecoder invalid("assistant");
+            s::GeminiDecoder invalid("assistant", {});
             feed_frame(&invalid, &config2, frame(created));
             feed_frame(
                 &invalid, &config2,
@@ -1804,7 +1882,7 @@ int main(int argc, char** argv) {
              R"({"status":"completed","steps":[{"type":"model_output","content":false}]})",
              R"({"status":"completed","steps":[{"type":"function_call","id":"c","name":"f","arguments":[]} ]})",
              R"({"status":"completed","steps":[{"type":"thought","summary":[{"type":"text","text":null}]}]})"})
-            check(protocol(s::GeminiDecoder::decode(&config2, parse(bad), "assistant")));
+            check(protocol(s::GeminiDecoder::decode(&config2, parse(bad), "assistant", {})));
     }
     {
         for (auto invalid : {std::string("\xc0\x80", 2), std::string("\xed\xa0\x80", 3),
@@ -1812,7 +1890,7 @@ int main(int argc, char** argv) {
             check(!s::valid_utf8(invalid));
             check(std::holds_alternative<m::Failure>(dump_sample(ir::Json(invalid))));
             auto object = ir::Json::object();
-            object[invalid] = 1;
+            wire_json::replace(&object[invalid], 1);
             check(std::holds_alternative<m::Failure>(s::dump_wire(&object)));
         }
         auto valid = dump_sample(ir::Json{{"中文", "🐔\n"}});
@@ -1823,57 +1901,59 @@ int main(int argc, char** argv) {
         check(std::holds_alternative<m::Failure>(dump_sample(ir::Json::binary({1, 2}))));
         ir::Json deep = 0;
         for (unsigned i = 0; i < 130; ++i)
-            deep = ir::Json::array({std::move(deep)});
+            wire_json::replace(&deep, ir::Json::array({std::exchange(deep, {})}));
         auto limit = s::dump_wire(&deep);
         check(std::get<m::Failure>(limit).ir_error == ir::ErrorKind::limit);
-        struct RefusingStorage final : m::WireStorage {
+        struct RefusingStorage final {
             unsigned calls = 0;
-            http::UploadChunk seal(std::string) override {
+            http::UploadChunk seal(std::string) {
                 ++calls;
                 return {};
             }
-        } storage;
+        };
+        auto storage = flux_foundry::make_lite_ptr<RefusingStorage>();
+        m::IoPort<m::WireStorage> port(storage);
         s::WireArray candidate;
         candidate.tail.push_back({{"role", "user"}, {"content", "ok"}});
-        auto failure = candidate.freeze(&storage);
+        auto failure = candidate.freeze(port.get(), false, false);
         check(failure && failure->kind == m::FailureKind::unavailable && candidate.frozen.empty() &&
               candidate.frozen_items == 0);
-        s::WireWriter writer(lease::access::make_rw(static_cast<m::WireStorage&>(storage)));
+        s::WireWriter writer(lease::access::make_rw(*port.get()));
         ir::Json sample = {{"field", "ok"}};
-        writer.root(&sample, {});
-        auto refusal = std::move(writer).finish();
+        writer.root(&sample, {}, nullptr);
+        auto refusal = transfer::move(writer).finish();
         check(std::get<m::Failure>(refusal).kind == m::FailureKind::unavailable &&
-              storage.calls == 2);
+              storage->calls == 2);
     }
-    auto absent = s::validate_basic(&config, {});
+    auto absent = s::validate_basic(&config, {}, {});
     check(absent && absent->kind == m::FailureKind::invalid_request &&
           absent->ir_error == ir::ErrorKind::schema);
     ir::Message msg;
     msg.role = ir::Role::user;
-    msg.message_id = "user";
+    msg.message_id.assign("user");
     msg.parts.emplace_back(ir::Text{"test"});
-    auto messages = ir::NativeValues::seal_messages({std::move(msg)});
+    auto messages = ir::NativeValues::seal_messages({transfer::move(msg)});
     check(std::holds_alternative<ir::MessageBatch>(messages));
-    ir::Request request;
-    request.messages = std::move(std::get<ir::MessageBatch>(messages));
+    ir::Request request{std::get<ir::MessageBatch>(transfer::move(messages)), {}, {}, {}, {}, {}};
     request.policy.max_output_tokens = 1;
     auto valid = ir::NativeValues::seal_request(request);
     check(std::holds_alternative<ir::RequestRef>(valid) &&
-          !s::validate_basic(&config, std::get<ir::RequestRef>(valid)));
-    request.request_instructions = "unsupported root instructions";
-    auto invalid = ir::NativeValues::seal_request(std::move(request));
-    auto refused = s::validate_basic(&config, std::get<ir::RequestRef>(invalid));
+          !s::validate_basic(&config, std::get<ir::RequestRef>(valid), {}));
+    request.request_instructions.assign("unsupported root instructions");
+    auto invalid = ir::NativeValues::seal_request(transfer::move(request));
+    auto refused = s::validate_basic(&config, std::get<ir::RequestRef>(invalid), {});
     check(refused && refused->kind == m::FailureKind::unsupported &&
           refused->extent == m::Extent::not_submitted);
     for (auto value :
          {ir::Json::object(), ir::Json{{"input_tokens", -1}}, ir::Json{{"input_tokens", 1.5}}}) {
-        auto result = decode(std::move(value));
+        auto result = decode(transfer::move(value));
         auto* f = std::get_if<m::Failure>(&result);
         check(f && f->kind == m::FailureKind::protocol && f->ir_error == ir::ErrorKind::schema);
     }
     {
         auto io = flux_foundry::make_lite_ptr<Io>();
-        auto state = std::make_shared<Settlement>();
+        Settlement receipt;
+        auto* state = &receipt;
         auto op = exchange(io, state);
         op->start({1});
         io->emit(http::Head{200, {}, http::ReceivedFraming::bytes});
@@ -1885,7 +1965,8 @@ int main(int argc, char** argv) {
     }
     {
         auto io = flux_foundry::make_lite_ptr<Io>();
-        auto state = std::make_shared<Settlement>();
+        Settlement receipt;
+        auto* state = &receipt;
         auto op = exchange(io, state);
         op->start({1});
         io->emit(http::Chunk{"body without head"});
@@ -1897,7 +1978,8 @@ int main(int argc, char** argv) {
     {
         auto io = flux_foundry::make_lite_ptr<Io>();
         io->refusals = 1;
-        auto state = std::make_shared<Settlement>();
+        Settlement receipt;
+        auto* state = &receipt;
         auto op = exchange(io, state);
         op->start({1});
         check(io->cancels == 1 && !state->result && io->pending.has_value());
@@ -1908,7 +1990,8 @@ int main(int argc, char** argv) {
     {
         auto io = flux_foundry::make_lite_ptr<Io>();
         io->refusals = 2;
-        auto state = std::make_shared<Settlement>();
+        Settlement receipt;
+        auto* state = &receipt;
         auto op = exchange(io, state);
         op->start({1});
         check(state->result && state->state == s::JoinState::unresolved &&

@@ -2,7 +2,7 @@
 #include <array>
 #include <cstdlib>
 #include <iostream>
-#include <thread>
+#include "fixture_worker.hpp"
 
 using namespace pal::native_v1;
 namespace h = pal::native_v1::http;
@@ -10,14 +10,28 @@ void check(bool b) {
     if (!b)
         std::abort();
 }
-struct Port final : EffectPort {
-    Enqueue submit(Effect) noexcept override {
+struct Port final {
+  private:
+    ::pal::native_v1::ResidentSlot<::pal::native_v1::EffectPort, Port> effects_slot_{this};
+
+  public:
+    [[nodiscard]] auto bind_effects() {
+        return effects_slot_.bind_effects();
+    }
+    Enqueue submit(Effect) noexcept {
         return Enqueue::closed;
     }
-    void cancel_generation(Ticket) noexcept override {}
+    void cancel_generation(Ticket) noexcept {}
 };
-struct TraceSink final : Observer {
-    void observe(Trace) noexcept override {}
+struct TraceSink final {
+  private:
+    ::pal::native_v1::ResidentSlot<::pal::native_v1::Observer, TraceSink> observer_slot_{this};
+
+  public:
+    [[nodiscard]] auto bind_observer() {
+        return observer_slot_.bind_observer();
+    }
+    void observe(Trace) noexcept {}
 };
 int main(int argc, char** argv) {
     check(argc == 3);
@@ -27,11 +41,11 @@ int main(int argc, char** argv) {
     auto created = Resident::create(
         {2, 8, 1}, {port.bind_effects(), trace.bind_observer(), {}, bridge.bind_service()});
     check(std::holds_alternative<std::unique_ptr<Resident>>(created));
-    auto& resident = *std::get<std::unique_ptr<Resident>>(created);
+    auto* resident = std::get<std::unique_ptr<Resident>>(created).get();
     check(bridge.await_ready());
     auto pool = bridge.open_pool(h::ProxyPolicy::direct);
     check(pool.has_value());
-    auto request = [&] {
+    auto request = [argv] {
         return h::Request{"POST",
                           argv[1],
                           {{"X-Arbitrary", "one"}, {"X-Arbitrary", "two"}},
@@ -51,17 +65,22 @@ int main(int argc, char** argv) {
         auto staged = bridge.submit(*second_pool, request());
         check(std::holds_alternative<h::RequestId>(staged));
         std::optional<h::Observation> observed;
-        std::thread waiter([&] { observed.emplace(bridge.next(id)); });
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        check(resident.stop_and_join().clean);
+        fixture::Worker waiter(
+            [out = &observed, owner = &bridge, id]() noexcept { out->emplace(owner->next(id)); });
+        uv_sleep(100);
+        check(resident->stop_and_join().clean);
         waiter.join();
         check(observed && std::holds_alternative<h::Cancelled>(*observed));
         const auto staged_id = std::get<h::RequestId>(staged);
         // Once the resident loop is gone only the immutable terminal handoff
         // survives. Concurrent readers must claim the same receipt exactly once.
         std::array<std::optional<h::Observation>, 2> terminal;
-        std::thread first([&] { terminal[0].emplace(bridge.next(staged_id)); });
-        std::thread second([&] { terminal[1].emplace(bridge.next(staged_id)); });
+        fixture::Worker first([out = &terminal[0], owner = &bridge, staged_id]() noexcept {
+            out->emplace(owner->next(staged_id));
+        });
+        fixture::Worker second([out = &terminal[1], owner = &bridge, staged_id]() noexcept {
+            out->emplace(owner->next(staged_id));
+        });
         first.join();
         second.join();
         check(terminal[0] && terminal[1]);
@@ -73,8 +92,9 @@ int main(int argc, char** argv) {
         check(!bridge.open_pool());
     } else if (mode == "close_waiter") {
         std::optional<h::Observation> observed;
-        std::thread waiter([&] { observed.emplace(bridge.next(id)); });
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        fixture::Worker waiter(
+            [out = &observed, owner = &bridge, id]() noexcept { out->emplace(owner->next(id)); });
+        uv_sleep(100);
         check(bridge.close_request(id));
         waiter.join();
         check(observed && std::holds_alternative<h::Cancelled>(*observed));
@@ -96,9 +116,9 @@ int main(int argc, char** argv) {
     } else if (mode == "pre_cancel") {
         check(bridge.close_request(id));
     } else if (mode == "cancel") {
-        std::thread cancel([&] {
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            check(bridge.cancel(id));
+        fixture::Worker cancel([owner = &bridge, id]() noexcept {
+            uv_sleep(100);
+            check(owner->cancel(id));
         });
         check(std::holds_alternative<h::Cancelled>(bridge.next(id)));
         cancel.join();
@@ -116,6 +136,6 @@ int main(int argc, char** argv) {
         check(bytes == std::string("\0\xff\x80", 3));
     }
     check(bridge.close_request(id));
-    check(resident.stop_and_join().clean);
+    check(resident->stop_and_join().clean);
     std::cout << "passed\n";
 }

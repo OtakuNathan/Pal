@@ -109,8 +109,8 @@ class Owner final {
         Step observation() const {
             return {Code::ok, ticket, sequence, action, current, status, update, diagnostic};
         }
-        Step step(Event event, Action action, std::string current, Status status = Status::ok,
-                  Update update = Update::none, std::string diagnostic = {}) {
+        Step step(Event event, Action action, std::string current, Status status, Update update,
+                  std::string diagnostic) {
             if (sequence == std::numeric_limits<std::uint64_t>::max())
                 return {Code::exhausted};
             auto next = target(phase, event);
@@ -125,7 +125,12 @@ class Owner final {
             ++sequence;
             return observation();
         }
-        Step finish(Status status, Update update = Update::none, std::string diagnostic = {}) {
+        Step step(Event event, Action action, std::string current) {
+            return step(transfer::move(event), transfer::move(action), transfer::move(current),
+                        Status::ok, Update::none, {});
+        }
+
+        Step finish(Status status, Update update, std::string diagnostic) {
             return step(Event::Finish, Action::done, {}, status, update,
                         transfer::move(diagnostic));
         }
@@ -138,7 +143,7 @@ class Owner final {
             if (restore < restores.size())
                 return step(Event::ProbeRestore, Action::probe_restore, restores[restore]);
             if (errors.empty())
-                return finish(Status::ok);
+                return finish(Status::ok, Update::none, {});
             return finish(Status::error, Update::attached,
                           "Dependent restoration failed:\n" + join(errors, "\n"));
         }
@@ -180,7 +185,7 @@ class Owner final {
             case Action::attach_self:
                 if (auto* receipt = std::get_if<CallbackReceipt>(&value.payload)) {
                     if (receipt->status != Status::ok)
-                        return finish(receipt->status);
+                        return finish(receipt->status, Update::none, {});
                     return step(Event::ListRestore, Action::list_restore, id);
                 }
                 break;

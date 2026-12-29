@@ -1,3 +1,4 @@
+#include "../include/pal_native/stdio_line.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include <utility>
 #include "pal_native/transfer.hpp"
@@ -53,7 +54,7 @@ static_assert(Phase::validate_rulebook());
 using S = Phase::State;
 using E = Phase::Event;
 std::uint64_t session_identity() noexcept {
-    static detail::SerialNumber next;
+    static detail::SerialIssuer const next;
     return next.next().value_or(0);
 }
 DialogueFault fault(DialogueCode code) {
@@ -100,7 +101,7 @@ bool archive_complete(MemoryArchiveReconcileJoin const* value) noexcept {
            value->archive->receipt.code == archive::Code::ok && !value->archive->receipt.system &&
            !value->archive->receipt.cleanup;
 }
-bool text_only(ir::ResponseRef const response, bool isolated = false) noexcept {
+bool text_only(ir::ResponseRef const response, bool isolated) noexcept {
     const bool truncated = isolated && response && response->finish_reason == ir::Finish::length;
     if (!response || (!truncated && response->finish_reason != ir::Finish::stop) ||
         response->message.role != ir::Role::assistant ||
@@ -145,7 +146,7 @@ bool valid_tool_or_text_response(ir::ResponseRef const response) {
     if (!calls->empty())
         return response->finish_reason == ir::Finish::tool_calls ||
                response->finish_reason == ir::Finish::stop;
-    return text_only(response);
+    return text_only(response, false);
 }
 constexpr char finalization_directive_text[] =
     "Tool execution has been terminated. Use existing observations only and produce a pure text final reply.";
@@ -184,7 +185,7 @@ struct TextWave {
     std::optional<m::TextDelta> delta{};
 };
 TextWave reduce_text_observation(DialogueTurn* report, ir::ResponseRef* staged, m::Observed value,
-                                 bool tools_enabled = false, bool isolated = false) {
+                                 bool tools_enabled, bool isolated) {
     if (!std::holds_alternative<m::HostObservation>(value)) {
         report->failure.emplace(fault(DialogueCode::unsupported_response));
         return {false};
@@ -268,8 +269,8 @@ class SideOwner {
         bool streaming;
         DialogueTurn report;
         bool stop = false;
-        std::optional<m::HostNumber> stream;
-        ir::ResponseRef staged;
+        std::optional<m::HostNumber> stream{};
+        ir::ResponseRef staged{};
         bool prompt_debug = false;
         m::HumanGenerateKind kind = m::HumanGenerateKind::side_question;
         bool measure_only = false;
@@ -292,7 +293,7 @@ class SideOwner {
             return fault(DialogueCode::invariant);
         return waiting;
     }
-    SideStep finish(bool healthy, std::optional<m::usage::Reply> accounting = {}) {
+    SideStep finish(bool healthy, std::optional<m::usage::Reply> accounting) {
         if (pending_ || !current_)
             return {fault(DialogueCode::invariant)};
         auto* turn = &*current_;
@@ -316,6 +317,10 @@ class SideOwner {
         current_.reset();
         return {transfer::move(report), transfer::move(accounting)};
     }
+    SideStep finish(bool healthy) {
+        return finish(healthy, {});
+    }
+
     SideStep fail_before_stream(DialogueFault error) {
         current_->report.failure.emplace(transfer::move(error));
         return finish(true);
@@ -334,7 +339,7 @@ class SideOwner {
         }
         return {std::get<DialogueWait>(transfer::move(result))};
     }
-    SideStep observe(m::ModelHostPort* model, std::optional<m::TextDelta> delta = {}) {
+    SideStep observe(m::ModelHostPort* model, std::optional<m::TextDelta> delta) {
         auto* turn = &*current_;
         auto result = arm<E::Observe>(model, DialogueOperation::observe,
                                       m::AsyncObserve{*turn->stream, turn->streaming});
@@ -392,7 +397,7 @@ class SideOwner {
         turn->report.debug_failure = accepted.debug_failure;
         turn->stream.emplace(accepted.id);
         bool resident = turn->kind == m::HumanGenerateKind::side_question;
-        auto step = observe(model);
+        auto step = observe(model, {});
         if (resident)
             step.cache.emplace(m::cache_status::opened(transfer::move(accepted).evidence));
         return step;
@@ -496,9 +501,8 @@ class SideOwner {
     }
     [[nodiscard]] SideStep begin(m::ModelHostPort* model, pr::TransientProjection projection,
                                  std::string turn, std::string response, std::uint32_t timeout,
-                                 bool stream, bool prompt_debug,
-                                 m::HumanGenerateKind kind = m::HumanGenerateKind::side_question,
-                                 bool measure_only = false) {
+                                 bool stream, bool prompt_debug, m::HumanGenerateKind kind,
+                                 bool measure_only) {
         if (busy() || phase_.state() != S::Idle)
             return {fault(DialogueCode::busy)};
         if (!phase_.dispatch<E::Begin>())
@@ -630,15 +634,15 @@ class DialogueOwner::Impl {
     struct Current {
         DialogueInput input;
         DialogueTurn report;
-        h::TableNumber active;
+        h::TableNumber active{};
         bool record = false, stop = false, clarified = false;
-        std::optional<pr::ModelProjection> projection;
-        std::optional<std::string> root_effort;
+        std::optional<pr::ModelProjection> projection{};
+        std::optional<std::string> root_effort{};
         struct ReadyGeneration {
             DialogueTicket ticket;
             m::BoundGenerateOpening opening;
         };
-        std::optional<ReadyGeneration> ready;
+        std::optional<ReadyGeneration> ready{};
         using CountOutcome = std::variant<m::budget::CountSettlement, DialogueFault>;
         // Only scalar facts survive the move of the prepared request into the model lane.
         struct BudgetFacts {
@@ -654,26 +658,26 @@ class DialogueOwner::Impl {
             m::HostCataloguePrepared receipt;
             std::optional<CountOutcome> outcome;
         };
-        std::optional<PendingCount> count;
-        std::optional<m::HostNumber> stream;
-        ir::ResponseRef staged, accepted;
+        std::optional<PendingCount> count{};
+        std::optional<m::HostNumber> stream{};
+        ir::ResponseRef staged{}, accepted{};
         bool prompt_debug = false;
         std::uint64_t round = 0;
-        std::string sealed_round_through;
-        ir::ActiveInput side_round_prefix;
+        std::string sealed_round_through{};
+        ir::ActiveInput side_round_prefix{};
         bool batch_round = false, finalization_only = false;
         std::uint64_t batch_id = 0;
-        std::vector<ir::ToolCallLocator> expected_calls;
+        std::vector<ir::ToolCallLocator> expected_calls{};
         std::size_t recorded_calls = 0;
         std::optional<DialogueTicket> transformed{};
         // Per expected call, the context its tool declared; published together once the batch is complete.
-        std::vector<std::vector<h::ToolContextBody>> tool_contexts;
-        std::vector<ir::SnapshotRef> captures;
-        std::string base_instructions;
-        std::optional<m::RetireCacheTurn> cache_retirement;
+        std::vector<std::vector<h::ToolContextBody>> tool_contexts{};
+        std::vector<ir::SnapshotRef> captures{};
+        std::string base_instructions{};
+        std::optional<m::RetireCacheTurn> cache_retirement{};
         // The generated phase distinguishes Draft from ToolBatch and ClosingRecord.
-        std::optional<DialogueTicket> completion;
-        std::optional<m::HostCataloguePrepared> pending_prepared;
+        std::optional<DialogueTicket> completion{};
+        std::optional<m::HostCataloguePrepared> pending_prepared{};
         std::string round_response_id() const {
             return round == 0 ? input.response_id
                               : input.response_id + "-r" + std::to_string(round);
@@ -685,17 +689,18 @@ class DialogueOwner::Impl {
         DialogueCompactInput input;
         DialogueCompactReport report;
         pr::CompactProjection source;
+        std::set<std::string> available_snapshots{};
         std::variant<std::monostate, SemanticCompactProjection, OpaqueCompactProjection>
-            model_projection;
-        std::optional<m::HostNumber> stream;
-        ir::ResponseRef response;
-        std::variant<std::monostate, SemanticCompactCandidate, CompactOpaqueCandidate> candidate;
-        std::optional<m::compact::AttemptId> opaque_attempt;
+            model_projection{};
+        std::optional<m::HostNumber> stream{};
+        ir::ResponseRef response{};
+        std::variant<std::monostate, SemanticCompactCandidate, CompactOpaqueCandidate> candidate{};
+        std::optional<m::compact::AttemptId> opaque_attempt{};
         bool run_open = false, opaque_submission_credit = false, opaque_carrier_submit = false;
         bool prompt_debug = false;
-        std::optional<PassiveRetirementCandidate> retirement;
-        std::unique_ptr<PassiveCheckpointModules> cleanup_candidate;
-        std::optional<std::string> personal_epoch;
+        std::optional<PassiveRetirementCandidate> retirement{};
+        std::unique_ptr<PassiveCheckpointModules> cleanup_candidate{};
+        std::optional<std::string> personal_epoch{};
     };
     std::optional<CompactCurrent> compact_;
 
@@ -745,8 +750,8 @@ class DialogueOwner::Impl {
         std::uint64_t history_budget;
         std::string timestamp;
         DialogueHandoffOptions options;
-        ir::MessageBatch fixed;
-        DialogueHandoffReport report;
+        ir::MessageBatch fixed{};
+        DialogueHandoffReport report{};
     };
     std::optional<HandoffCurrent> handoff_;
 
@@ -1114,7 +1119,7 @@ class DialogueOwner::Impl {
             return pr::capture_compact_projection(state->records.get(), state->cut.get(), {}, false,
                                                   transfer::move(next_authors), {}, hot);
         }
-        [[nodiscard]] auto logical_cut(std::optional<std::uint64_t> count = {}) const {
+        [[nodiscard]] auto logical_cut(std::optional<std::uint64_t> count) const {
             auto const* state = state_.get();
             return state->records->logical_result_cut(count);
         }
@@ -1148,12 +1153,13 @@ class DialogueOwner::Impl {
                                                                        : nullptr);
         }
         [[nodiscard]] auto side_projection(DialogueInput input, ir::ActiveInput prefix) {
-            return pr::TransientProjection::capture(
+            using Side = pr::TransientProjection;
+            return Side::capture(
                 state_->records.get(), state_->cut.get(), std::exchange(input.epoch, {}),
-                std::exchange(input.contributions, {}), std::exchange(input.message, {}),
-                std::exchange(input.text, {}), std::exchange(input.policy, {}),
-                std::exchange(input.surface, {}), input.limits,
-                std::exchange(input.frozen_tools, {}), transfer::move(prefix));
+                std::exchange(input.contributions, {}),
+                Side::Question{std::exchange(input.message, {}), std::exchange(input.text, {})},
+                std::exchange(input.policy, {}), std::exchange(input.surface, {}), input.limits,
+                Side::TurnView{std::exchange(input.frozen_tools, {}), transfer::move(prefix)});
         }
         [[nodiscard]] auto publish_opening(Current* turn,
                                            m::settings::EffortRouteRules const* effort_route_,
@@ -1546,7 +1552,7 @@ class DialogueOwner::Impl {
             return request_close();
         }
         const bool has_calls = !calls->empty();
-        if (turn->finalization_only && (has_calls || !text_only(turn->staged))) {
+        if (turn->finalization_only && (has_calls || !text_only(turn->staged, false))) {
             // Finalization revokes tool authority without altering the prompt-cache
             // wire surface. Replace unexecuted calls or empty output with fallback text.
             auto text = fallback_reply.empty() ? std::string(default_finalization_fallback)
@@ -1722,7 +1728,7 @@ class DialogueOwner::Impl {
         return std::get<DialogueWait>(transfer::move(operation));
     }
     void log_model_failure(std::string_view stage, m::Failure const* failed,
-                           m::budget::CountSettlement const* fallback = nullptr) const {
+                           m::budget::CountSettlement const* fallback) const {
         ir::Json event = {{"event", fallback ? "count_probe_failed" : "model_operation_failed"},
                           {"diagnostic_only", true},
                           {"stage", stage},
@@ -1770,9 +1776,13 @@ class DialogueOwner::Impl {
             wire_json::put(&event, "target", fallback->target);
             wire_json::put(&event, "compact_required", fallback->admission->compact_required);
         }
-        std::fprintf(stderr, "pal-diag %s\n", event.dump().c_str());
+        stdio::line(stderr, {"pal-diag ", event.dump().c_str()});
     }
-    DialogueStep fail_before_stream(DialogueFault error, std::string_view stage = "prepare") {
+    void log_model_failure(std::string_view stage, m::Failure const* failed) const {
+        return log_model_failure(stage, failed, nullptr);
+    }
+
+    DialogueStep fail_before_stream(DialogueFault error, std::string_view stage) {
         if (auto* failure = std::get_if<m::Failure>(&error.evidence))
             log_model_failure(stage, &*failure);
         else if (auto* receipt = std::get_if<m::HostCataloguePrepared>(&error.evidence);
@@ -1781,6 +1791,10 @@ class DialogueOwner::Impl {
         turn_->report.failure.emplace(transfer::move(error));
         return request_close();
     }
+    DialogueStep fail_before_stream(DialogueFault error) {
+        return fail_before_stream(transfer::move(error), "prepare");
+    }
+
     DialogueStep schedule_measure() {
         auto* turn = &*turn_;
         turn->budget_facts.reset();
@@ -1805,7 +1819,7 @@ class DialogueOwner::Impl {
         }
         return std::get<DialogueWait>(transfer::move(operation));
     }
-    DialogueStep observe(std::optional<m::TextDelta> delta = {}) {
+    DialogueStep observe(std::optional<m::TextDelta> delta) {
         auto* turn = &*turn_;
         auto operation = model_operation<E::Observe>(
             DialogueOperation::observe, m::AsyncObserve{*turn->stream, turn->input.stream});
@@ -2124,7 +2138,7 @@ class DialogueOwner::Impl {
             !turn->cache_retirement)
             turn->cache_retirement.emplace(m::RetireCacheTurn{turn->input.turn});
         observe_cache(m::cache_status::opened(transfer::move(accepted).evidence));
-        return observe();
+        return observe({});
     }
     DialogueStep observed(m::Observed value) {
         auto* turn = &*turn_;
@@ -2132,7 +2146,7 @@ class DialogueOwner::Impl {
             if (auto* failed = std::get_if<m::Failure>(&observed->value))
                 log_model_failure("generate_observe", &*failed);
         auto wave = reduce_text_observation(&turn->report, &turn->staged, transfer::move(value),
-                                            turn->input.tools_enabled);
+                                            turn->input.tools_enabled, false);
         return wave.more ? observe(transfer::move(wave).delta) : join_stream();
     }
     template <class Report> void observe_accounting(Report* report, m::usage::Reply value) {
@@ -2275,7 +2289,7 @@ class DialogueOwner::Impl {
                 std::fputs("personal semantics preamble unavailable\n", stderr);
         }
     }
-    DialogueStep finish_compact(bool healthy, std::optional<DialogueFault> error = {}) {
+    DialogueStep finish_compact(bool healthy, std::optional<DialogueFault> error) {
         auto* current = &*compact_;
         auto* report = &current->report;
         if (pending_)
@@ -2395,6 +2409,10 @@ class DialogueOwner::Impl {
 
         return result;
     }
+    DialogueStep finish_compact(bool healthy) {
+        return finish_compact(healthy, {});
+    }
+
     DialogueStep compact_bound(m::HostCatalogueBindingReceipt selected) {
         auto* current = &*compact_;
         auto* input = &current->input;
@@ -2423,7 +2441,7 @@ class DialogueOwner::Impl {
             selected.compact_route->mode == m::HostCompactMode::opaque_window) {
             auto projection = OpaqueCompactProjection::prepare(
                 &current->source, transfer::move(selected), transfer::move(policy), input->limits,
-                input->run, input->frozen_tools);
+                input->run, input->frozen_tools, input->tool_choice);
             if (std::holds_alternative<h::TableOutcome>(projection))
                 return finish_compact(
                     true, history_fault(std::get<h::TableOutcome>(transfer::move(projection))));
@@ -2432,16 +2450,23 @@ class DialogueOwner::Impl {
             preparation.emplace(owned->preparation());
         } else {
             load_personal_if_ready();
-            auto projection = SemanticCompactProjection::prepare(
+            using Projection = SemanticCompactProjection;
+            auto projection = Projection::prepare(
                 &current->source, transfer::move(selected), transfer::move(policy), input->limits,
                 input->run,
-                handoff_ ? std::optional<m::HostPortableHandoff>{{handoff_->proposal.target,
-                                                                  handoff_->history_budget}}
-                         : std::nullopt,
-                current->input.memory_proposals, input->hot_compact, input->frozen_tools,
-                input->tool_choice,
-                current->source.next_preamble && current->input.next_authors ? personal_
-                                                                             : std::nullopt);
+                Projection::Routing{
+                    .handoff =
+                        handoff_ ? std::optional<m::HostPortableHandoff>{{handoff_->proposal.target,
+                                                                          handoff_->history_budget}}
+                                 : std::nullopt,
+                    .hot = input->hot_compact},
+                Projection::ToolSurface{input->frozen_tools, input->tool_choice},
+                Projection::Retention{.accepts_candidates = current->input.memory_proposals,
+                                      .personal = current->source.next_preamble &&
+                                                          current->input.next_authors
+                                                      ? personal_
+                                                      : std::nullopt,
+                                      .available = current->available_snapshots});
             if (std::holds_alternative<h::TableOutcome>(projection))
                 return finish_compact(
                     true, history_fault(std::get<h::TableOutcome>(transfer::move(projection))));
@@ -2623,7 +2648,7 @@ class DialogueOwner::Impl {
     // Model admission owns count/describe/submit/successor order. This
     // resident consumer only joins each exact physical carrier, and grants
     // a single explicit compact submission when the model program permits.
-    DialogueStep opaque_abort(std::optional<DialogueFault> failure = {}) {
+    DialogueStep opaque_abort(std::optional<DialogueFault> failure) {
         auto* current = &*compact_;
         if (failure)
             current->report.failure.emplace(transfer::move(failure).value());
@@ -2830,7 +2855,7 @@ class DialogueOwner::Impl {
         ++report->opaque_joins;
         current->stream.reset();
         if (report->failure || report->cancelled)
-            return opaque_abort();
+            return opaque_abort({});
         return opaque_advance(false);
     }
     DialogueStep stage_compact_candidate() {
@@ -2849,6 +2874,42 @@ class DialogueOwner::Impl {
             identity.assign(opaque->identity);
         else
             return finish_compact(false, fault(DialogueCode::invariant));
+        if (!current->available_snapshots.empty()) {
+            auto* text = std::get_if<SemanticCompactCandidate>(&current->candidate);
+            auto keep = text ? text->value.retained
+                             : visible_snapshot_handles(
+                                   &std::get<CompactOpaqueCandidate>(current->candidate).replay,
+                                   &current->available_snapshots);
+            if (!keep.empty()) {
+                // Rebuild the detached successor only when the validated result
+                // selected handles. No live owner changes before durable publication.
+                const auto count = current->source.source_pin.value->turns.size();
+                auto plan = memory_->read()->logical_cut(count);
+                if (std::holds_alternative<h::TableOutcome>(plan))
+                    return finish_compact(
+                        true, history_fault(std::get<h::TableOutcome>(transfer::move(plan))));
+                auto facts = memory_->read()->snapshot_cut(count);
+                if (std::holds_alternative<h::TableOutcome>(facts))
+                    return finish_compact(
+                        true, history_fault(std::get<h::TableOutcome>(transfer::move(facts))));
+                auto cut = std::get<SnapshotCompactCut>(transfer::move(facts));
+                if (!passive_plan_ || !passive_modules_ || !cut.retain(&keep))
+                    return finish_compact(true, fault(DialogueCode::reference_owner));
+                auto prepared = passive_plan_->prepare_snapshot_compact(
+                    &*passive_modules_, std::get<h::LogicalResultCut>(transfer::move(plan)),
+                    transfer::move(cut));
+                if (std::holds_alternative<PassiveModuleFault>(prepared))
+                    return finish_compact(
+                        true, fault(DialogueCode::module_state,
+                                    std::get<PassiveModuleFault>(transfer::move(prepared))));
+                current->retirement.emplace(
+                    std::get<PassiveRetirementCandidate>(transfer::move(prepared)));
+                auto checked = memory_->read()->admit_retirement(count, &*current->retirement);
+                if (checked.code != MemoryCheckpointCode::ok)
+                    return finish_compact(true,
+                                          fault(DialogueCode::storage, transfer::move(checked)));
+            }
+        }
         auto status = memory_->write->ready_run(current->input.run, identity);
         if (status != h::Status::ok)
             return finish_compact(
@@ -3117,15 +3178,16 @@ class DialogueOwner::Impl {
         if (!joined.ready || ack->ids.empty())
             return joined;
         if (!ack->status.ok()) {
-            std::fprintf(stderr,
-                         "Native background inbox ACK deferred (sqlite=%d system=%d cleanup=%d)\n",
-                         ack->status.sqlite, ack->status.system, ack->status.cleanup);
+            stdio::line(stderr, {"Native background inbox ACK deferred (sqlite=",
+                                 std::to_string(ack->status.sqlite),
+                                 " system=", std::to_string(ack->status.system),
+                                 " cleanup=", std::to_string(ack->status.cleanup), ")"});
             return joined;
         }
         auto cleared = memory_->write->acknowledge(std::exchange(ack->ids, {}));
         if (cleared.code != p::memory_metadata::Code::ok)
-            std::fprintf(stderr, "Native background inbox ACK retirement deferred (metadata=%d)\n",
-                         static_cast<int>(cleared.code));
+            stdio::line(stderr, {"Native background inbox ACK retirement deferred (metadata=",
+                                 std::to_string(static_cast<int>(cleared.code)), ")"});
         return joined;
     }
     static DialoguePersistencePoint persistence_point(MemorySaveJoin value) {
@@ -3448,8 +3510,7 @@ class DialogueOwner::Impl {
         return std::get<pr::EpochObservation>(transfer::move(value));
     }
     std::variant<pr::CompactProjection, DialogueFault>
-    capture_compact(std::optional<std::vector<pr::EpochContribution>> next_authors = {},
-                    bool hot = false) {
+    capture_compact(std::optional<std::vector<pr::EpochContribution>> next_authors, bool hot) {
         if (!on_owner())
             return fault(DialogueCode::wrong_owner);
         if (side_.busy() || side_.faulted() || phase_.state() != S::Ready || pending_ || turn_ ||
@@ -3463,7 +3524,7 @@ class DialogueOwner::Impl {
                          std::get<pr::EpochFailure>(transfer::move(captured)));
         return std::get<pr::CompactProjection>(transfer::move(captured));
     }
-    std::variant<DialogueResetOffer, DialogueFault> offer_reset(bool clear_personal = false) {
+    std::variant<DialogueResetOffer, DialogueFault> offer_reset(bool clear_personal) {
         if (!on_owner())
             return fault(DialogueCode::wrong_owner);
         if (side_.busy() || side_.faulted() || phase_.state() != S::Ready || pending_ ||
@@ -3606,7 +3667,7 @@ class DialogueOwner::Impl {
             return fault(DialogueCode::exhausted);
         if (!passive_plan_ || !passive_modules_)
             return fault(DialogueCode::invariant);
-        auto plan = memory_->read()->logical_cut();
+        auto plan = memory_->read()->logical_cut({});
         if (std::holds_alternative<h::TableOutcome>(plan))
             return history_fault(std::get<h::TableOutcome>(transfer::move(plan)));
         ResetWorkspace staged;
@@ -3788,12 +3849,34 @@ class DialogueOwner::Impl {
             return history_fault(std::get<h::TableOutcome>(transfer::move(plan)));
         std::optional<PassiveRetirementCandidate> retirement;
         auto cut = std::get<h::LogicalResultCut>(transfer::move(plan));
+        std::set<std::string> available;
         if (passive_modules_->has_snapshot_records()) {
             if (!passive_plan_)
                 return fault(DialogueCode::invariant);
             auto facts = memory_->read()->snapshot_cut(result_cut);
             if (std::holds_alternative<h::TableOutcome>(facts))
                 return history_fault(std::get<h::TableOutcome>(transfer::move(facts)));
+            auto const* pin = &*source.source_pin.value;
+            if (!pin->compact_reference_messages)
+                return fault(DialogueCode::reference_owner);
+            if (!pin->compact_reference_messages->empty()) {
+                std::set<std::string_view> visible(source.source.ids.begin(),
+                                                   source.source.ids.end());
+                for (auto position : *pin->compact_reference_messages) {
+                    auto const* msg = pin->turns[position.turn].messages.at(position.message);
+                    if (!visible.contains(msg->message_id) &&
+                        !(msg->semantic_kind == "runtime_context_summary" &&
+                          visible.contains("continuity:" + msg->message_id)))
+                        continue;
+                    auto refs = h::tool_reference_facts("compact-source", std::array{msg});
+                    auto* row = std::get_if<h::ToolReferencePin>(&refs);
+                    if (!row || !row->value || row->value->legacy)
+                        return fault(DialogueCode::reference_owner);
+                    for (auto ref = row->value->refs.cbegin(); ref != row->value->refs.cend();
+                         ++ref)
+                        available.insert(ref->snapshot_id);
+                }
+            }
             auto prepared = passive_plan_->prepare_snapshot_compact(
                 &*passive_modules_, transfer::move(cut),
                 std::get<SnapshotCompactCut>(transfer::move(facts)));
@@ -3827,8 +3910,10 @@ class DialogueOwner::Impl {
         advice_.reset();
         auto id = input.run;
         const bool debug = source.active_tail && turn_ ? turn_->prompt_debug : prompt_debug_;
-        compact_.emplace(
-            CompactCurrent{transfer::move(input), {transfer::move(id)}, transfer::move(source)});
+        compact_.emplace(CompactCurrent{transfer::move(input),
+                                        {transfer::move(id)},
+                                        transfer::move(source),
+                                        transfer::move(available)});
         compact_->prompt_debug = debug;
         if (retirement)
             compact_->retirement.emplace(transfer::move(retirement).value());
@@ -3968,9 +4053,10 @@ class DialogueOwner::Impl {
         if (std::holds_alternative<pr::EpochFailure>(captured))
             return fault(DialogueCode::prompt,
                          std::get<pr::EpochFailure>(transfer::move(captured)));
-        return side_result(side_.begin(
-            &*model_, std::get<pr::TransientProjection>(transfer::move(captured)),
-            transfer::move(turn_id), transfer::move(response_id), timeout, stream, prompt_debug_));
+        return side_result(
+            side_.begin(&*model_, std::get<pr::TransientProjection>(transfer::move(captured)),
+                        transfer::move(turn_id), transfer::move(response_id), timeout, stream,
+                        prompt_debug_, m::HumanGenerateKind::side_question, false));
     }
     std::optional<bool> prompt_log(std::optional<bool> setting) {
         if (!on_owner() || phase_.state() != S::Ready || pending_ || paid_cancel_ || turn_ ||
@@ -4182,7 +4268,7 @@ class DialogueOwner::Impl {
         return side_result(side_.begin(&*model_,
                                        std::get<pr::TransientProjection>(transfer::move(captured)),
                                        scope, scope + ":answer", turn->input.timeout_ms, false,
-                                       false, m::HumanGenerateKind::tool_transform));
+                                       false, m::HumanGenerateKind::tool_transform, false));
     }
     channel::ToolEcho tool_echo(DialogueToolRecorded receipt, std::string_view call_id,
                                 std::string_view tag, std::uint64_t round,
@@ -4551,7 +4637,7 @@ class DialogueOwner::Impl {
     // of a previously measured target. The old model stays selected
     // throughout portable compaction; only fresh post-commit advice may
     // grant the existing model-selection CAS.
-    DialogueStep finish_handoff(bool healthy, std::optional<DialogueFault> error = {}) {
+    DialogueStep finish_handoff(bool healthy, std::optional<DialogueFault> error) {
         if (!handoff_ || pending_)
             return fault(DialogueCode::invariant);
         auto report = std::exchange(handoff_->report, {});
@@ -5157,7 +5243,7 @@ std::variant<pr::EpochObservation, DialogueFault> DialogueOwner::side_epoch() {
     return impl_->side_epoch();
 }
 std::variant<pr::CompactProjection, DialogueFault> DialogueOwner::capture_compact() {
-    return impl_->capture_compact();
+    return impl_->capture_compact({}, false);
 }
 DialogueStep DialogueOwner::compact(DialogueCompactInput input) {
     return impl_->compact(transfer::move(input));

@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/bind_once.hpp"
 #include "../include/pal_native/static_flow.hpp"
 #include "../include/pal_native/interop/posix/symbol.hpp"
 #include <utility>
@@ -14,7 +15,7 @@ inline Receipt failure(std::string message) noexcept {
     return {Status::unavailable, transfer::move(message)};
 }
 inline std::unique_ptr<oe::Image> load(Json const* request,
-                                       b::ReviewEmbeddingConfiguration settings = {}) noexcept {
+                                       b::ReviewEmbeddingConfiguration settings) noexcept {
     if (!request->contains("root") || !(*request)["root"].is_string() ||
         !request->contains("generation") || !(*request)["generation"].is_string())
         return {};
@@ -29,6 +30,10 @@ inline std::unique_ptr<oe::Image> load(Json const* request,
                            {transfer::move(root), "sqlite_vec_l3",
                             (*request)["generation"].get<std::string>(), transfer::move(settings)});
 }
+inline std::unique_ptr<oe::Image> load(Json const* request) noexcept {
+    return load(request, {});
+}
+
 inline b::ArchiveTokenizer tokenizer(Json values) {
     using J = Json;
     return [terms = transfer::move(values)](std::string encoded) {
@@ -48,7 +53,7 @@ inline b::ArchiveTokenizer tokenizer(Json values) {
     };
 }
 inline Receipt audit(Action action, Json request,
-                     b::ReviewEmbeddingConfiguration settings = {}) noexcept {
+                     b::ReviewEmbeddingConfiguration settings) noexcept {
     auto image = load(&request, transfer::move(settings));
     if (!image)
         return failure("Dreaming SQLite image unavailable");
@@ -79,7 +84,7 @@ inline Receipt audit(Action action, Json request,
 }
 inline Receipt execute(Action action, Json request) noexcept {
     if (action == Action::snapshot)
-        return audit(action, transfer::move(request));
+        return audit(action, transfer::move(request), {});
     auto* cfg = &request["embedding"];
     if (!request["root"].is_string() || !request["generation"].is_string() || !cfg->is_array() ||
         cfg->size() != 9 || !(*cfg)[0].is_string() || !(*cfg)[1].is_string() ||
@@ -121,13 +126,13 @@ inline Receipt execute(Action action, Json request) noexcept {
         std::vector<std::string> inputs;
         for (auto row = batch->rows.begin(); row != batch->rows.end(); ++row)
             inputs.push_back(std::exchange(row->text, {}));
-        auto response = oe::drive(
-            [delivery = ff_static::pending(routes.steal()),
-             texts = ff_static::pending(transfer::move(inputs)), dimension = batch->dimension](
-                o::PoolAccess pool, std::unique_ptr<oe::Receiver> reply) mutable {
-                o::submit(transfer::move(pool), delivery.steal(), texts.steal(), {}, dimension,
-                          transfer::move(reply));
-            });
+        auto response = oe::drive<o::RouteReply>(ff_static::bind_once(
+            [dimension = batch->dimension](auto delivery, auto texts, o::PoolAccess pool,
+                                           port::Owner<o::RouteReply> reply) {
+                o::submit(transfer::move(pool), transfer::move(delivery), transfer::move(texts), {},
+                          dimension, transfer::move(reply));
+            },
+            routes.steal(), transfer::move(inputs)));
         if (!response.routes || !response.result)
             return failure("Dreaming embedding transport receipt unavailable");
         routes.emplace(*std::exchange(response.routes, std::nullopt));

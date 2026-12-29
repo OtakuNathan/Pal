@@ -89,7 +89,7 @@ class WireSites {
                 chunks_->push_back(transfer::move(chunk));
             return {};
         }
-        ShapeStatus block(ir::Json const* block, Path path, bool allow = true) {
+        ShapeStatus block(ir::Json const* block, Path path, bool allow) {
             if (!allow || !cacheable_block(block))
                 return json(block);
             if (auto error = validate_wire_json(block))
@@ -252,8 +252,8 @@ class WireSites {
                 if (lane->frozen_items || i)
                     writer.text(",");
                 if (root == Root::system) {
-                    if (auto error =
-                            writer.block(&lane->tail[i], Path{root, lane->frozen_items + i, {}}))
+                    if (auto error = writer.block(&lane->tail[i],
+                                                  Path{root, lane->frozen_items + i, {}}, true))
                         return error;
                 } else if (auto error = writer.row(&lane->tail[i], lane->frozen_items + i,
                                                    i == 0 && lane->seam ? &*lane->seam : nullptr))

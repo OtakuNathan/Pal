@@ -17,10 +17,16 @@ struct ServiceReply {
 class ResidentIdentityOwner {
     Repository repository_;
     ProjectionOwner projection_;
-    ServiceReply refresh(StorageReply prior = {});
+    ServiceReply refresh() {
+        return refresh({});
+    }
+    ServiceReply refresh(StorageReply prior);
 
   public:
-    StorageReply configure(std::string path, Access access = Access::read_write);
+    StorageReply configure(std::string path) {
+        return configure(transfer::move(path), Access::read_write);
+    }
+    [[nodiscard]] StorageReply configure(std::string path, Access access);
     ServiceReply apply(ServiceCommand command);
     [[nodiscard]] ArchiveTimezoneRead archive_timezone() {
         return repository_.read_archive_timezone();

@@ -32,10 +32,10 @@ struct MessageSlot {
     MessageBodyPins body;
 };
 template <class Output>
-inline ir::Status
-materialize_compact_payload(ir::Json* shell, Output output, std::optional<ir::Json> prefix,
-                            CompactMarkerPin sealed = {}, std::string_view endpoint = {},
-                            std::string_view model = {}) {
+inline ir::Status materialize_compact_payload(ir::Json* shell, Output output,
+                                              std::optional<ir::Json> prefix,
+                                              CompactMarkerPin sealed, std::string_view endpoint,
+                                              std::string_view model) {
     if (!shell->is_object() || shell->size() != 1 || !shell->contains("_pal_compaction"))
         return ir::Error{ir::ErrorKind::schema, "invalid pinned compact seed envelope"};
     auto* marker = &shell->at("_pal_compaction");
@@ -59,24 +59,21 @@ materialize_compact_payload(ir::Json* shell, Output output, std::optional<ir::Js
     return {};
 }
 inline ir::Status attach_compact_payload(ir::Json* shell, ir::Json const* output,
-                                         std::optional<ir::Json> prefix,
-                                         CompactMarkerPin sealed = {},
-                                         std::string_view endpoint = {},
-                                         std::string_view model = {}) {
+                                         std::optional<ir::Json> prefix, CompactMarkerPin sealed,
+                                         std::string_view endpoint, std::string_view model) {
     return materialize_compact_payload(
         shell, [output] { return *output; }, transfer::move(prefix), transfer::move(sealed),
         endpoint, model);
 }
 template <class Output>
 inline ir::Status attach_compact_envelope(ir::Json* replay, Output output,
-                                          std::optional<ir::Json> prefix,
-                                          CompactMarkerPin sealed = {}) {
+                                          std::optional<ir::Json> prefix, CompactMarkerPin sealed) {
     auto payload = replay->find("payload");
     if (payload == replay->end())
         return ir::Error{ir::ErrorKind::schema, "missing compact replay payload"};
     if (!sealed.value)
         return materialize_compact_payload(&*payload, transfer::move(output),
-                                           transfer::move(prefix));
+                                           transfer::move(prefix), {}, {}, {});
     auto ep = replay->find("endpoint_id"), id = replay->find("model_id");
     if (ep == replay->end() || !ep->is_string() || id == replay->end() || !id->is_string())
         return ir::Error{ir::ErrorKind::schema, "missing compact replay route"};
@@ -134,9 +131,8 @@ inline ir::Result<ir::Message> decode_pinned_message(ir::Json shell, MessageBody
     }
     return message;
 }
-inline ir::Result<ir::MessageBatch> decode_message_slots(ir::Json messages,
-                                                         std::vector<MessageSlot> slots,
-                                                         ir::MessageBatch prefix = {}) {
+inline ir::Result<ir::MessageBatch>
+decode_message_slots(ir::Json messages, std::vector<MessageSlot> slots, ir::MessageBatch prefix) {
     if (!messages.is_array())
         return ir::Error{ir::ErrorKind::schema, "missing inline messages"};
     std::size_t next = 0;
@@ -172,11 +168,14 @@ inline ir::Result<ir::MessageBatch> decode_message_slots(ir::Json messages,
     }
     return ir::NativeValues::seal_messages(transfer::move(values));
 }
+inline ir::Result<ir::MessageBatch> decode_message_slots(ir::Json messages,
+                                                         std::vector<MessageSlot> slots) {
+    return decode_message_slots(transfer::move(messages), transfer::move(slots), {});
+}
 inline ir::Result<ir::RequestRef>
 decode_request_envelope(std::string_view bytes, std::vector<MessageSlot> slots,
-                        ir::MessageBatch right = {}, ir::ToolBatch tools = {},
-                        ir::FrozenInput input = {}, std::optional<ir::ResolvedPolicy> policy = {},
-                        ir::ActiveInput active = {}) {
+                        ir::MessageBatch right, ir::ToolBatch tools, ir::FrozenInput input,
+                        std::optional<ir::ResolvedPolicy> policy, ir::ActiveInput active) {
     auto parsed = ir::parse_json(bytes);
     if (std::holds_alternative<ir::Error>(parsed))
         return std::get<ir::Error>(transfer::move(parsed));

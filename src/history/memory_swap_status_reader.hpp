@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "l3_inventory.hpp"
@@ -11,8 +12,8 @@ inline Outcome swap_status(std::string root, p::Descriptor directory, SwapStatus
     if ((query.action != SwapControl::inspect && query.action != SwapControl::pause) ||
         !catalogue::detail::identifier(query.job_id))
         return Fault{Stage::swap_job, SQLITE_MISUSE};
-    p::Descriptor memory(
-        ::openat(directory.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    p::Descriptor memory(::pal::native_v1::posix::open_at(
+        directory.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     if (!memory.valid())
         return Fault{Stage::catalogue, 0, errno};
     auto catalog_file = detail::regular(memory.get(), "archive.sqlite3");
@@ -86,43 +87,43 @@ inline Outcome swap_status(std::string root, p::Descriptor directory, SwapStatus
         return tx.fail({Stage::swap_job, SQLITE_NOTFOUND});
     // The configuration response uses bounded MsgPack scalars. Refuse
     // out-of-range integer lexemes instead of silently rounding them.
-    struct ExactNumbers final : ir::JsonTokenSink {
+    struct ExactNumbers final {
         bool refused = false;
-        bool null() override {
+        bool null() {
             return true;
         }
-        bool boolean(bool) override {
+        bool boolean(bool) {
             return true;
         }
-        bool number_integer(number_integer_t) override {
+        bool number_integer(std::int64_t) {
             return true;
         }
-        bool number_unsigned(number_unsigned_t) override {
+        bool number_unsigned(std::uint64_t) {
             return true;
         }
-        bool number_float(number_float_t, std::string_view lexical) override {
+        bool number_float(double, std::string_view lexical) {
             refused = lexical.find_first_of(".eE") == lexical.npos;
             return !refused;
         }
-        bool string(string_t) override {
+        bool string(std::string) {
             return true;
         }
-        bool start_object(std::size_t) override {
+        bool start_object(std::size_t) {
             return true;
         }
-        bool key(string_t) override {
+        bool key(std::string) {
             return true;
         }
-        bool end_object() override {
+        bool end_object() {
             return true;
         }
-        bool start_array(std::size_t) override {
+        bool start_array(std::size_t) {
             return true;
         }
-        bool end_array() override {
+        bool end_array() {
             return true;
         }
-        ir::Status error() const noexcept override {
+        ir::Status error() const noexcept {
             if (refused)
                 return ir::Error{ir::ErrorKind::schema,
                                  "memory job number exceeds local presentation range"};
@@ -131,7 +132,7 @@ inline Outcome swap_status(std::string root, p::Descriptor directory, SwapStatus
     } exact;
     if (!std::holds_alternative<ir::JsonObjectMembers>(
             ir::split_json_object_strict(job->original)) ||
-        ir::scan_json(job->original, exact.writer()))
+        ir::scan_json(job->original, lease::access::make_rw(exact)))
         return tx.fail({Stage::swap_job, SQLITE_CORRUPT});
     bool changed = false;
     if (pausing) {

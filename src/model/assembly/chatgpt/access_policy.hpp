@@ -155,8 +155,7 @@ inline std::optional<double> refresh_epoch(ir::Json const* tokens) {
     return {};
 }
 inline AccessDecision assess(lease::access::shared_access<ir::Json const> record,
-                             std::string account, double now, bool allow_paused = false,
-                             bool may_refresh = true) {
+                             std::string account, double now, bool allow_paused, bool may_refresh) {
     if (!record->is_object() || !equals(record, "auth_provider", profile) ||
         !equals(record, "issuer", issuer) || !equals(record, "client_id", account) ||
         account.empty() || !nonempty(record, "subject") || !nonempty(record, "refresh_token") ||
@@ -176,6 +175,10 @@ inline AccessDecision assess(lease::access::shared_access<ir::Json const> record
     if (now >= *expires)
         return AccessError{"token_not_refreshable"};
     return AccessGranted{record->at("access_token").get<std::string>()};
+}
+inline AccessDecision assess(lease::access::shared_access<ir::Json const> record,
+                             std::string account, double now, bool allow_paused) {
+    return assess(transfer::move(record), transfer::move(account), now, allow_paused, true);
 }
 inline std::string form_component(std::string value) {
     security::fernet::Cleansed input(transfer::move(value));

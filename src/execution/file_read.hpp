@@ -303,13 +303,16 @@ class Text {
         characters += static_cast<LineNumber>(chars);
         return true;
     }
-    bool number(LineNumber value, bool padding = false) noexcept {
+    bool number(LineNumber value, bool padding) noexcept {
         char digits[32];
         auto result = std::to_chars(digits, digits + sizeof(digits), value);
         auto length = static_cast<std::size_t>(result.ptr - digits);
         if (padding && length < 6 && !append(std::string_view("      ", 6 - length)))
             return false;
         return append({digits, length});
+    }
+    bool number(LineNumber value) noexcept {
+        return number(transfer::move(value), false);
     }
 };
 inline bool header(Text* out, Block const* block, LineNumber total, bool unchanged) noexcept {

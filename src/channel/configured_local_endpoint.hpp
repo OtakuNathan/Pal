@@ -14,9 +14,9 @@ using InstalledChannelRoster = lease::access::shared_access<config::plugins::Ros
 // under the retained runtime-root lease before opening the dialog graph.
 // The generic roster carries no unrelated provider-private bindings.
 [[nodiscard]] inline LocalSelection
-configured_local_endpoint(std::string root, std::vector<ExternalChannelKind> external = {},
-                          ExternalProviderSource source = ExternalProviderSource::declared_manifest,
-                          std::optional<InstalledChannelRoster> installed = {}) {
+configured_local_endpoint(std::string root, std::vector<ExternalChannelKind> external,
+                          ExternalProviderSource source,
+                          std::optional<InstalledChannelRoster> installed) {
     using C = LocalSelectionCode;
     std::set<std::string> kinds;
     for (auto entry = external.cbegin(); entry != external.cend(); ++entry)

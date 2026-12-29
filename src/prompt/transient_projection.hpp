@@ -31,12 +31,31 @@ class TransientProjection {
 
   public:
     using Result = std::variant<TransientProjection, history::TableOutcome, EpochFailure>;
+    // A side question sees the same tool surface and sealed suffix as
+    // its parent turn. Idle questions have neither.
+    struct TurnView {
+        ir::ToolBatch tools;
+        ir::ActiveInput sealed_round;
+    };
+    struct Question {
+        std::string id;
+        std::string body;
+    };
     [[nodiscard]] static Result
     capture(history::TurnTable* table, history::CutAuthority const* cut, EpochObservation expected,
             std::vector<EpochContribution> authors, std::string message, std::string question,
             model::HostGenerationPolicyQuery policy, model::budget::Surface surface,
-            model::budget::Limits limits, ir::ToolBatch tools = {},
-            ir::ActiveInput sealed_round = {}) {
+            model::budget::Limits limits) {
+        return capture(table, cut, transfer::move(expected), transfer::move(authors),
+                       Question{transfer::move(message), transfer::move(question)},
+                       transfer::move(policy), transfer::move(surface), limits, TurnView{});
+    }
+    [[nodiscard]] static Result capture(history::TurnTable* table, history::CutAuthority const* cut,
+                                        EpochObservation expected,
+                                        std::vector<EpochContribution> authors, Question question,
+                                        model::HostGenerationPolicyQuery policy,
+                                        model::budget::Surface surface,
+                                        model::budget::Limits limits, TurnView turn) {
         auto observed = observe_epoch(table, cut);
         if (std::holds_alternative<EpochFailure>(observed))
             return std::get<EpochFailure>(transfer::move(observed));
@@ -71,7 +90,7 @@ class TransientProjection {
         // Side instructions belong in R so the shared preamble stays identical.
         ir::Message user;
         user.role = ir::Role::user;
-        user.message_id.assign(transfer::move(message));
+        user.message_id.assign(std::exchange(question.id, {}));
         user.semantic_kind.assign("user_request");
         user.prompt_region = ir::Region::active_input;
         user.parts.emplace_back(ir::Text{
@@ -79,11 +98,11 @@ class TransientProjection {
             "Only these read-only tools may be used when available: search_tools, man_tool, read_file and read_result_snapshot. "
             "Discovery may list other tools, but call_tool is unavailable even for reads. Do not modify files, configuration or runtime state, send messages, or perform any other operation with write side effects. "
             "If a change is needed, explain the recommendation and leave execution to the main conversation.\n\nUser question:\n" +
-            question});
+            question.body});
         return assemble(transfer::move(user),
                         ir::StableBatchList(transfer::move(leading), transfer::move(closed).series),
                         transfer::move(policy), transfer::move(surface), limits, true,
-                        transfer::move(tools), transfer::move(sealed_round));
+                        std::exchange(turn.tools, {}), std::exchange(turn.sealed_round, {}));
     }
     [[nodiscard]] static Result transform(std::string scope, std::string instruction,
                                           std::string source, std::uint64_t output_tokens,
@@ -141,14 +160,15 @@ class TransientProjection {
         surface.policy.temperature.emplace(temperature);
         return assemble(transfer::move(user),
                         ir::StableBatchList{std::get<ir::MessageBatch>(transfer::move(fixed))},
-                        transfer::move(policy), transfer::move(surface), limits, require_active);
+                        transfer::move(policy), transfer::move(surface), limits, require_active, {},
+                        {});
     }
 
   private:
     static Result assemble(ir::Message user, ir::StableBatchList stable,
                            model::HostGenerationPolicyQuery policy, model::budget::Surface surface,
-                           model::budget::Limits limits, bool require_active = true,
-                           ir::ToolBatch tools = {}, ir::ActiveInput sealed_round = {}) {
+                           model::budget::Limits limits, bool require_active, ir::ToolBatch tools,
+                           ir::ActiveInput sealed_round) {
         std::optional<ir::FrozenInput> prefix;
         if (sealed_round) {
             std::vector<ir::MessageSlice> ranges;

@@ -2,46 +2,47 @@
 #include "../../../src/bootstrap/runtime_root_lease.hpp"
 #include <cassert>
 #include <poll.h>
+#include <stop_token>
 #if defined(__EXCEPTIONS) || defined(_CPPUNWIND)
 #error Native L3 inventory lane test must compile without exceptions
 #endif
+namespace transfer = pal::native_v1::transfer;
+namespace port = pal::native_v1::port;
 namespace {
 namespace refresh = pal::native_v1::memory::index_refresh;
-// Only the lane's worker writes this probe. The test reads it after
-// joining the exact ticket through the FF completion queue.
-struct Probe {
-    mutable bool retired = false;
-};
-using Signal = lease::access::shared_access<Probe const>;
-struct Detached final : refresh::Dispatch {
-    Signal probe;
+// Only the storage worker owns retirement. Detached work and the test can
+// observe it, but neither can signal it on the operation's behalf.
+struct Detached final {
+    std::stop_token retired;
     std::string provider;
-    Detached(Signal signal, std::string id) : probe(std::move(signal)), provider(std::move(id)) {}
-    void start(uv_loop_s* loop, std::unique_ptr<refresh::Reply> reply) noexcept override {
-        assert(loop && probe->retired);
-        reply->finish({refresh::Code::completed, std::move(provider), "detached", {}});
+    Detached(std::stop_token signal, std::string id)
+        : retired(transfer::move(signal)), provider(transfer::move(id)) {}
+    void start(uv_loop_s* loop, port::Owner<refresh::Reply> reply) noexcept {
+        assert(loop && retired.stop_requested());
+        reply->finish(refresh::Receipt{
+            refresh::Code::completed, std::exchange(provider, {}), "detached", {}});
     }
 };
-struct Refresh final : refresh::Operation {
-    Signal probe;
+struct Refresh final {
+    std::stop_source retire;
     refresh::Binding target;
     bool detached;
-    Refresh(Signal signal, refresh::Binding binding, bool async)
-        : probe(std::move(signal)), target(std::move(binding)), detached(async) {}
-    ~Refresh() override {
-        assert(!probe->retired);
-        probe->retired = true;
+    Refresh(std::stop_source signal, refresh::Binding binding, bool async)
+        : retire(transfer::move(signal)), target(transfer::move(binding)), detached(async) {}
+    ~Refresh() {
+        auto first = retire.request_stop();
+        assert(first);
     }
-    refresh::Binding binding() const noexcept override {
+    refresh::Binding binding() const noexcept {
         return target;
     }
-    std::unique_ptr<refresh::Dispatch> detach(refresh::Request request) noexcept override {
+    port::Owner<refresh::Dispatch> detach(refresh::Request request) noexcept {
         assert(request.provider == target.provider);
         if (!detached)
             return {};
-        return std::make_unique<Detached>(probe, target.provider);
+        return port::make<refresh::Dispatch, Detached>(retire.get_token(), target.provider);
     }
-    refresh::Receipt invoke(refresh::Request request) noexcept override {
+    refresh::Receipt invoke(refresh::Request request) noexcept {
         assert(!detached && request.provider == target.provider);
         return {refresh::Code::completed, target.provider, "inline", {}};
     }
@@ -58,10 +59,12 @@ int main(int argc, char** argv) {
     assert(held);
     l3::Lane lane;
     assert(lane.status().ok());
-    auto job = [&]() { return l3::InspectionJob{argv[1], held->directory(), {}}; };
-    auto submitted = lane.submit(job());
+    auto job = [argv, held](l3::InspectionKind kind) {
+        return l3::InspectionJob{argv[1], held->directory(), {}, kind, {}, {}, {}};
+    };
+    auto submitted = lane.submit(job(l3::InspectionKind::inventory));
     assert(submitted.failure.ok() && submitted.ticket.value);
-    assert(lane.submit(job()).failure.code == p::Code::busy);
+    assert(lane.submit(job(l3::InspectionKind::inventory)).failure.code == p::Code::busy);
     assert(lane.close().code == p::Code::busy);
     auto stale = lane.take(p::JournalNumber{submitted.ticket.value + 1});
     assert(stale.transport.code == p::Code::stale && !stale.ready);
@@ -72,14 +75,12 @@ int main(int argc, char** argv) {
     auto* snapshot = std::get_if<l3::Snapshot>(&taken.reply);
     assert(snapshot && snapshot->generation == "initial" && snapshot->counts.facts == 1);
     assert(lane.take(submitted.ticket).transport.code == p::Code::stale);
-    auto catalogue = job();
-    catalogue.kind = l3::InspectionKind::providers;
-    auto second = lane.submit(std::move(catalogue));
+    auto second = lane.submit(job(l3::InspectionKind::providers));
     assert(second.failure.ok() && second.ticket == p::JournalNumber{submitted.ticket.value + 1});
     auto joined = lane.failed_wait(second.ticket, EIO);
     assert(joined.transport.code == p::Code::io && joined.joined &&
            std::holds_alternative<l3::ProviderSnapshot>(*joined.joined));
-    assert(!lane.submit(job()).failure.ok());
+    assert(!lane.submit(job(l3::InspectionKind::inventory)).failure.ok());
     assert(lane.close().ok());
     auto* current = std::get_if<l3::ProviderSnapshot>(&*joined.joined);
     assert(current && !current->provider.empty());
@@ -88,19 +89,23 @@ int main(int argc, char** argv) {
     pollfd ready{refreshes.wake_fd(), POLLIN, 0};
     for (bool detached : {false, true}) {
         for (bool stale_binding : {true, false}) {
-            Probe probe;
-            auto signal = lease::access::make_ro(std::as_const(probe));
-            auto input = job();
-            input.kind = l3::InspectionKind::refresh;
-            input.refresh.emplace();
+            std::stop_source retire;
+            auto retired = retire.get_token();
             refresh::Binding target{argv[1], current->provider,
                                     stale_binding ? "not-current" : current->generation};
-            input.operation = std::make_unique<Refresh>(signal, std::move(target), detached);
-            auto accepted = refreshes.submit(std::move(input));
+            l3::InspectionJob input{argv[1],
+                                    held->directory(),
+                                    {},
+                                    l3::InspectionKind::refresh,
+                                    refresh::Request{},
+                                    port::make<refresh::Operation, Refresh>(
+                                        transfer::move(retire), transfer::move(target), detached),
+                                    {}};
+            auto accepted = refreshes.submit(transfer::move(input));
             assert(accepted.failure.ok());
             assert(::poll(&ready, 1, 10000) == 1);
             auto result = refreshes.take(accepted.ticket);
-            assert(result.ready && result.transport.ok() && signal->retired);
+            assert(result.ready && result.transport.ok() && retired.stop_requested());
             auto* receipt = std::get_if<refresh::Receipt>(&result.reply);
             assert(receipt);
             if (stale_binding)

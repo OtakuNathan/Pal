@@ -1,4 +1,7 @@
 #pragma once
+#include <pal_native/bind_once.hpp>
+#include "../include/pal_native/stdio_line.hpp"
+#include "pal_native/interop/posix/process/child.hpp"
 #include <pal_native/interop/uv/handle.hpp>
 #include <pal_native/storage/owner.hpp>
 #include <pal_native/transfer.hpp>
@@ -72,7 +75,7 @@ struct NativeToolExecutionHost::Management {
         std::optional<pr::Step> retiring{};
 
         std::optional<ToolFacetManifest> staged{};
-        std::optional<std::unique_ptr<TaskEventSource>> events{};
+        std::optional<port::Owner<TaskEventSource>> events{};
         std::uint64_t candidate{};
         std::optional<std::uint64_t> switch_ticket{};
         bool idle_confirmed = false;
@@ -230,8 +233,8 @@ struct NativeToolExecutionHost::Management {
         lease::access::make_rw(state->clock).assign(transfer::move(pending));
         return true;
     }
-    int change_events(std::unique_ptr<TaskEventSource> source) const noexcept {
-        return state->ports.task_events.sink->change(transfer::move(source));
+    int change_events(port::Owner<TaskEventSource> source) const noexcept {
+        return state->ports.task_events.sink->invoke(transfer::move(source));
     }
     void after_deadline_write() const noexcept;
     bool current_generation(std::uint64_t id) const noexcept {
@@ -282,16 +285,16 @@ struct NativeToolExecutionHost::Management {
         if (receipt.ok && receipt.attached && found != state->managers.end()) {
             watch->pid = found->second;
             if (life->authenticated(life->generation(), now).action != service::Action::available)
-                std::fprintf(stderr, "plugin %s recovery confirmation refused\n", id.c_str());
+                stdio::line(stderr, {"plugin ", id.c_str(), " recovery confirmation refused"});
             else {
                 watch->blocked.clear();
-                std::fprintf(stderr, "plugin %s Manager attachment restored\n", id.c_str());
+                stdio::line(stderr, {"plugin ", id.c_str(), " Manager attachment restored"});
             }
             return;
         }
         auto next = life->exited(life->generation(), now);
-        std::fprintf(stderr, "plugin %s Manager recovery failed, retry delay %llu ms\n", id.c_str(),
-                     static_cast<unsigned long long>(next.delay_ms));
+        stdio::line(stderr, {"plugin ", id.c_str(), " Manager recovery failed, retry delay ",
+                             std::to_string(next.delay_ms), " ms"});
     }
     void observe_children() const {
         namespace service = config::plugin_service;
@@ -311,7 +314,7 @@ struct NativeToolExecutionHost::Management {
             auto started = watch->lifetime.launch();
             if (watch->lifetime.authenticated(started.generation, now).action !=
                 service::Action::available)
-                std::fprintf(stderr, "plugin %s Manager watch failed\n", item->first.c_str());
+                stdio::line(stderr, {"plugin ", item->first.c_str(), " Manager watch failed"});
         }
         for (auto item = state->watches.begin(); item != state->watches.end(); ++item) {
             auto* watch = &item->second;
@@ -326,22 +329,22 @@ struct NativeToolExecutionHost::Management {
             if (life->state() == service::S::Ready) {
                 if (!entry->attached || !state->managers.contains(item->first))
                     continue;
-                siginfo_t info{};
-                auto rc = ::waitid(P_PID, static_cast<id_t>(watch->pid), &info,
-                                   WEXITED | WNOHANG | WNOWAIT);
+                auto rc = interop::observe_exit(watch->pid);
                 if (rc < 0 && errno != ECHILD) {
                     if (errno != EINTR)
-                        std::fprintf(stderr, "plugin %s Manager observation failed (%d)\n",
-                                     item->first.c_str(), errno);
+                        stdio::line(stderr,
+                                    {"plugin ", item->first.c_str(),
+                                     " Manager observation failed (", std::to_string(errno), ")"});
                     continue;
                 }
-                if (rc == 0 && !info.si_pid)
+                if (rc == 0)
                     continue;
                 if (auto routes = manager_routes(item->first))
                     lease::access::make_rw(watch->blocked).assign(transfer::move(routes).value());
                 auto next = life->exited(life->generation(), now);
-                std::fprintf(stderr, "plugin %s Manager exited, retry delay %llu ms\n",
-                             item->first.c_str(), static_cast<unsigned long long>(next.delay_ms));
+                stdio::line(stderr,
+                            {"plugin ", item->first.c_str(), " Manager exited, retry delay ",
+                             std::to_string(next.delay_ms), " ms"});
             }
             if (life->state() != service::S::Waiting)
                 continue;
@@ -349,8 +352,8 @@ struct NativeToolExecutionHost::Management {
             if (step.code == service::Code::early)
                 continue;
             if (step.action != service::Action::spawn || !state->host->reserve_continuation()) {
-                std::fprintf(stderr, "plugin %s Manager recovery admission refused\n",
-                             item->first.c_str());
+                stdio::line(stderr, {"plugin ", item->first.c_str(),
+                                     " Manager recovery admission refused"});
                 return;
             }
             auto done = [port = continuation, id = item->first](ToolPluginReceipt receipt) {
@@ -364,6 +367,14 @@ struct NativeToolExecutionHost::Management {
             return;
         }
     }
+    // Bind only a materialized request. Letting JSON probe the FF storage
+    // for range conversion would also find the unrelated FF end() via ADL.
+    struct PendingControl {
+        template <class Document>
+            requires std::same_as<Document, ir::Json>
+        explicit PendingControl(Document value) noexcept : request(transfer::move(value)) {}
+        ir::Json request;
+    };
     struct ControlWork {
         std::uint64_t generation;
         std::string wire;
@@ -442,12 +453,14 @@ struct NativeToolExecutionHost::Management {
         auto wire = request.dump();
         auto code = state->host->submit_lane<ControlWork, std::string>(
             {generation, transfer::move(wire)},
-            [port = continuation, generation, delay, retry, done, request = transfer::move(request),
-             owner](std::string text) mutable {
-                port->review_due(generation, delay, retry, std::exchange(done, {}),
-                                 std::exchange(request, ir::Json{}), std::exchange(owner, {}),
-                                 transfer::move(text));
-            });
+            ff_static::bind_once(
+                [port = continuation, generation, delay, retry](auto done, PendingControl pending,
+                                                                auto owner, std::string text) {
+                    port->review_due(generation, delay, retry, std::exchange(done, {}),
+                                     transfer::move(pending).request, std::exchange(owner, {}),
+                                     transfer::move(text));
+                },
+                done, PendingControl{transfer::move(request)}, owner));
         if (code != Enqueue::queued)
             done(code == Enqueue::full ? retry : -1);
     }
@@ -488,7 +501,7 @@ struct NativeToolExecutionHost::Management {
         lease::access::make_rw(loan->reply).assign(transfer::move(reply));
         join_control<Join::Event::Action>();
     }
-    void parsed_control(PluginCommandCall call, std::string wire, bool confirmed = false) const {
+    void parsed_control(PluginCommandCall call, std::string wire, bool confirmed) const {
         auto action = ir::Json::parse(wire, nullptr, false);
         if (!action.is_object() || !action.contains("kind") || !action["kind"].is_string() ||
             !action.contains("scope") || !action["scope"].is_string() || !action.contains("args") ||
@@ -513,6 +526,10 @@ struct NativeToolExecutionHost::Management {
                          {"action", transfer::move(action)}};
         resolve_endpoints(transfer::move(request));
     }
+    void parsed_control(PluginCommandCall call, std::string wire) const {
+        return parsed_control(transfer::move(call), transfer::move(wire), false);
+    }
+
     void resolve_endpoints(ir::Json request) const {
         auto* payload = &request["action"];
         if (!payload->contains("text_endpoints"))
@@ -547,15 +564,19 @@ struct NativeToolExecutionHost::Management {
         auto name = std::exchange(names.front(), std::nullopt);
         names.erase(names.begin());
         auto expected = name;
-        auto code = capture->second(
-            transfer::move(name),
-            [port = continuation, request = transfer::move(request), names = transfer::move(names),
-             expected = transfer::move(expected)](ControlTextResult result) mutable {
-                port->captured_control(std::exchange(request, ir::Json{}), std::exchange(names, {}),
-                                       std::exchange(expected, std::nullopt),
-                                       transfer::move(result));
-                port->release_continuation();
-            });
+        auto code =
+            capture->second(transfer::move(name),
+                            ff_static::bind_once(
+                                [port = continuation](PendingControl pending, auto names,
+                                                      auto expected, ControlTextResult result) {
+                                    port->captured_control(transfer::move(pending).request,
+                                                           std::exchange(names, {}),
+                                                           std::exchange(expected, std::nullopt),
+                                                           transfer::move(result));
+                                    port->release_continuation();
+                                },
+                                PendingControl{transfer::move(request)}, transfer::move(names),
+                                transfer::move(expected)));
         if (code != Enqueue::queued) {
             control_finish({false, "Plugin endpoint capture not submitted (" +
                                        std::to_string(static_cast<int>(code)) + ")."});
@@ -624,10 +645,11 @@ struct NativeToolExecutionHost::Management {
         wire_json::put(&request["action"], "text_run", true);
         wire_json::put(&request, "review_profile", transfer::move(profile));
         lease::access::make_rw(state->control_done)
-            .assign(PluginControlDone{[port = continuation, send = transfer::move(send)](
-                                          PluginControlReply result) mutable {
-                port->review_delivered(transfer::move(result), std::exchange(send, {}));
-            }});
+            .assign(PluginControlDone{ff_static::bind_once(
+                [port = continuation](auto send, PluginControlReply result) {
+                    port->review_delivered(transfer::move(result), std::exchange(send, {}));
+                },
+                transfer::move(send))});
         execute_control(transfer::move(request));
     }
     void schedule_review(ir::Json request, ir::Json reservation) const {
@@ -644,21 +666,28 @@ struct NativeToolExecutionHost::Management {
         state->review_pending = true;
         wire_json::put(&request, "reservation", reservation);
         auto run = reservation["run"].get<std::string>();
-        auto settle = [port = continuation,
-                       request](std::optional<ControlTextFault> failure) mutable {
-            port->end_review(std::exchange(request, ir::Json{}), transfer::move(failure));
-        };
-        auto code = schedule->second.schedule(
-            run, reservation["source"].get<std::string>(),
-            [port = continuation, request = transfer::move(request),
-             bindings = std::exchange(state->captured, {})](std::string profile,
-                                                            ControlReviewReturn send) mutable {
+        auto settle = ff_static::bind_once(
+            [port = continuation](PendingControl pending, std::optional<ControlTextFault> failure) {
+                port->end_review(transfer::move(pending).request, transfer::move(failure));
+            },
+            PendingControl{request});
+        // A busy watcher can retry admission. Keep its inputs until the
+        // review was accepted, then transfer the bindings exactly once.
+        struct ReviewStart {
+            lease::access::shared_access<Management const> port;
+            ir::Json request;
+            std::vector<model::replay::CatalogBinding> bindings;
+            Enqueue operator()(std::string profile, ControlReviewReturn send) {
                 if (!port->can_start_review())
                     return Enqueue::full;
                 port->start_review(std::exchange(request, ir::Json{}), std::exchange(bindings, {}),
                                    transfer::move(profile), transfer::move(send));
                 return Enqueue::queued;
-            },
+            }
+        };
+        auto code = schedule->second.schedule(
+            run, reservation["source"].get<std::string>(),
+            ReviewStart{continuation, transfer::move(request), std::exchange(state->captured, {})},
             settle);
         if (code != Enqueue::queued) {
             settle(ControlTextFault{"Review maintenance was not scheduled."});
@@ -784,11 +813,13 @@ struct NativeToolExecutionHost::Management {
         const bool review = request.contains("review_profile");
         auto admitted = state->host->submit_lane<ControlWork, std::string>(
             {state->host->generation(), transfer::move(input)},
-            [port = continuation, reserve, allow_wake, review,
-             request = reserve ? transfer::move(request) : ir::Json{}](std::string wire) mutable {
-                port->executed_control(reserve, allow_wake, review,
-                                       std::exchange(request, ir::Json{}), transfer::move(wire));
-            });
+            ff_static::bind_once(
+                [port = continuation, reserve, allow_wake, review](PendingControl pending,
+                                                                   std::string wire) {
+                    port->executed_control(reserve, allow_wake, review,
+                                           transfer::move(pending).request, transfer::move(wire));
+                },
+                PendingControl{reserve ? transfer::move(request) : ir::Json{}}));
         if (admitted != Enqueue::queued)
             return control_finish({false, "Plugin action was not submitted."});
         // The background preview retains the grant and text loan until both
@@ -796,12 +827,12 @@ struct NativeToolExecutionHost::Management {
         if (state->preview_terminal) {
             auto started = std::exchange(state->control_done, {});
             lease::access::make_rw(state->control_done)
-                .assign(PluginControlDone{
-                    [port = continuation, done = std::exchange(state->preview_terminal, {})](
-                        PluginControlReply result) mutable {
+                .assign(PluginControlDone{ff_static::bind_once(
+                    [port = continuation](auto done, PluginControlReply result) {
                         port->timer_delivered();
                         done(transfer::move(result));
-                    }});
+                    },
+                    std::exchange(state->preview_terminal, {}))});
             state->timer_control = true;
             started({true, {}});
         }
@@ -1391,8 +1422,8 @@ struct NativeToolExecutionHost::Management {
     void settle_channel(Finish done, ToolPluginReceipt receipt) const {
         state->host->settle_channel_change(transfer::move(done), transfer::move(receipt));
     }
-    Enqueue begin(std::string id, ToolPluginAction action, Finish done, std::string job = {},
-                  bool recovering = false) const {
+    Enqueue begin(std::string id, ToolPluginAction action, Finish done, std::string job,
+                  bool recovering) const {
         if (job != state->replacement_job || (!job.empty() && id != state->replacement_id))
             return Enqueue::full;
         auto found = state->entries.find(id);
@@ -1416,10 +1447,11 @@ struct NativeToolExecutionHost::Management {
         auto* tx = &*state->current;
         if (channel)
             lease::access::make_rw(tx->finish)
-                .assign(Finish{[owner = continuation,
-                                done = transfer::move(done)](ToolPluginReceipt receipt) mutable {
-                    owner->settle_channel(std::exchange(done, {}), transfer::move(receipt));
-                }});
+                .assign(Finish{ff_static::bind_once(
+                    [owner = continuation](auto done, ToolPluginReceipt receipt) {
+                        owner->settle_channel(std::exchange(done, {}), transfer::move(receipt));
+                    },
+                    transfer::move(done))});
         else
             lease::access::make_rw(tx->finish).assign(transfer::move(done));
         if (prior) {
@@ -1447,6 +1479,14 @@ struct NativeToolExecutionHost::Management {
                  {entry->source, false, entry->enabled, entry->attached, entry->attached, false,
                   !entry->enabled, channel || !entry->community_version.empty()}}));
         return Enqueue::queued;
+    }
+    Enqueue begin(std::string id, ToolPluginAction action, Finish done) const {
+        return begin(transfer::move(id), transfer::move(action), transfer::move(done), {}, false);
+    }
+
+    Enqueue begin(std::string id, ToolPluginAction action, Finish done, std::string job) const {
+        return begin(transfer::move(id), transfer::move(action), transfer::move(done),
+                     transfer::move(job), false);
     }
 };
 }

@@ -227,7 +227,7 @@ inline ir::Error limit(std::string_view why) {
 // One scalar-lexer sink. The nested stack is confined to an individual
 // parse; it is a JSON construction stack, not a second stream state machine.
 // All nested values satisfy the same duplicate/range/depth/node rules as IR.
-class Sink final : public ir::JsonTokenSink {
+class Sink final {
     using Json = ir::Json;
     struct Nested {
         std::optional<Json> value; // retained replay subtree only
@@ -400,7 +400,7 @@ class Sink final : public ir::JsonTokenSink {
     }
 
   public:
-    bool null() override {
+    bool null() {
         // The official annotation-added event uniquely permits a present null
         // annotation. It is an advisory placeholder, never a fabricated citation.
         if (nested_.empty() && field_ == Field::annotation) {
@@ -411,21 +411,21 @@ class Sink final : public ir::JsonTokenSink {
         }
         return generic_scalar(nullptr);
     }
-    bool boolean(bool value) override {
+    bool boolean(bool value) {
         return generic_scalar(value);
     }
-    bool number_integer(number_integer_t value) override {
+    bool number_integer(std::int64_t value) {
         return integer(value);
     }
-    bool number_unsigned(number_unsigned_t value) override {
+    bool number_unsigned(std::uint64_t value) {
         return integer(value);
     }
-    bool number_float(number_float_t value, std::string_view token) override {
+    bool number_float(double value, std::string_view token) {
         if (!std::isfinite(value) || token.find_first_of(".eE") == token.npos)
             return refuse(schema("JSON number outside native range"));
         return generic_scalar(value);
     }
-    bool string(string_t value) override {
+    bool string(std::string value) {
         if (!scalar_root())
             return false;
         if (!nested_.empty())
@@ -464,13 +464,13 @@ class Sink final : public ir::JsonTokenSink {
         mark(valid, true);
         return true;
     }
-    bool start_object(std::size_t) override {
+    bool start_object(std::size_t) {
         return begin(true);
     }
-    bool start_array(std::size_t) override {
+    bool start_array(std::size_t) {
         return begin(false);
     }
-    bool key(string_t value) override {
+    bool key(std::string value) {
         if (!nested_.empty()) {
             auto* parent = &nested_.back();
             if (parent->value)
@@ -497,13 +497,16 @@ class Sink final : public ir::JsonTokenSink {
         }
         return true;
     }
-    bool end_object() override {
+    bool end_object() {
         return end();
     }
-    bool end_array() override {
+    bool end_array() {
         return end();
     }
-    ir::Status error() const noexcept override {
+    ir::Status scan(std::string_view input, ir::JsonScanMode mode) {
+        return ir::scan_json(input, lease::access::make_rw(*this), mode);
+    }
+    ir::Status error() const noexcept {
         return failure_;
     }
     ir::Result<Event> finish() && {
@@ -544,11 +547,13 @@ class Sink final : public ir::JsonTokenSink {
         return Event{std::exchange(event_, {}), contract->kind, contract->name};
     }
 };
-inline ir::Result<Event> parse(std::string_view input,
-                               ir::JsonScanMode mode = ir::JsonScanMode::automatic) {
+inline ir::Result<Event> parse(std::string_view input, ir::JsonScanMode mode) {
     Sink sink;
-    if (auto error = ir::scan_json(input, sink.writer(), mode))
+    if (auto error = sink.scan(input, mode))
         return *error;
     return transfer::move(sink).finish();
+}
+inline ir::Result<Event> parse(std::string_view input) {
+    return parse(input, ir::JsonScanMode::automatic);
 }
 }

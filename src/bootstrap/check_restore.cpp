@@ -1,3 +1,4 @@
+#include "../include/pal_native/stdio_line.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "cold_restore.hpp"
 #include <cstdio>
@@ -77,12 +78,11 @@ int check_restore(std::string root, std::string descriptor_path) {
         return 0;
     }
     if (result.code != ColdRestoreCode::prepared || !result.memory) {
-        std::printf("restore: refused (%s)\n", cold_restore_stage(result.code));
+        stdio::line(stdout, {"restore: refused (", cold_restore_stage(result.code), ")"});
         return 1;
     }
     // The diagnostic never installs these owners or exposes their contents.
-    std::printf("restore: memory prepared\nsequence: %llu\n",
-                static_cast<unsigned long long>(result.sequence));
+    stdio::line(stdout, {"restore: memory prepared\nsequence: ", std::to_string(result.sequence)});
     return 0;
 }
 }

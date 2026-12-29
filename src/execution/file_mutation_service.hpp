@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/bind_once.hpp"
 #include "../include/pal_native/storage/owner.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "file_text.hpp"
@@ -350,39 +351,43 @@ void prepare(uv_loop_t* loop, Request request, Authorize authorization, Admit ad
         sink(R{logical::Code::ok, {transfer::move(context)}});
         return;
     }
-    auto observed = [loop, authorization, admission, sink, control](R input) mutable noexcept {
-        if (input.code != logical::Code::ok || !input.value.context ||
-            input.value.context->failure != Failure::none) {
-            sink(transfer::move(input));
-            return;
-        }
-        auto* value = &*input.value.context;
-        auto auth = guard(authorization, value);
-        if (auth.code != logical::Code::ok || !auth.value) {
-            if (value->failure == Failure::none) {
-                value->owner_code = auth.code;
-                fail(value, Failure::owner);
+    auto observed = ff_static::bind_once(
+        [loop, authorization, admission, control](Sink completion, R input) noexcept {
+            if (input.code != logical::Code::ok || !input.value.context ||
+                input.value.context->failure != Failure::none) {
+                completion(transfer::move(input));
+                return;
             }
-            sink(transfer::move(input));
-            return;
-        }
-        auto planned = [admission, sink](R input) mutable noexcept {
-            if (input.code == logical::Code::ok && input.value.context &&
-                input.value.context->failure == Failure::none) {
-                auto* value = &*input.value.context;
-                auto admitted = guard(admission, value);
-                if (admitted.code != logical::Code::ok || !admitted.value) {
-                    value->owner_code = admitted.code;
+            auto* value = &*input.value.context;
+            auto auth = guard(authorization, value);
+            if (auth.code != logical::Code::ok || !auth.value) {
+                if (value->failure == Failure::none) {
+                    value->owner_code = auth.code;
                     fail(value, Failure::owner);
                 }
+                completion(transfer::move(input));
+                return;
             }
-            sink(transfer::move(input));
-        };
-        using Op = Operation<Step::plan>;
-        file_backend::start<Op>(
-            loop, transfer::move(input).value.context,
-            file_backend::Receiver<Op, decltype(planned)>{transfer::move(planned)}, control);
-    };
+            auto planned = ff_static::bind_once(
+                [admission](Sink deliver, R input) noexcept {
+                    if (input.code == logical::Code::ok && input.value.context &&
+                        input.value.context->failure == Failure::none) {
+                        auto* value = &*input.value.context;
+                        auto admitted = guard(admission, value);
+                        if (admitted.code != logical::Code::ok || !admitted.value) {
+                            value->owner_code = admitted.code;
+                            fail(value, Failure::owner);
+                        }
+                    }
+                    deliver(transfer::move(input));
+                },
+                transfer::move(completion));
+            using Op = Operation<Step::plan>;
+            file_backend::start<Op>(
+                loop, transfer::move(input).value.context,
+                file_backend::Receiver<Op, decltype(planned)>{transfer::move(planned)}, control);
+        },
+        transfer::move(sink));
     using Op = Operation<Step::observe>;
     file_backend::start<Op>(
         loop, transfer::move(context),
@@ -392,7 +397,7 @@ template <class Authorize, class Admit, class Publish, class Sink>
 void start(uv_loop_t* loop, Request request, Authorize authorization, Admit admission,
            Publish publication, Sink sink, file_cancellation::Control control) noexcept {
     using R = logical::Receipt<Result>;
-    auto prepared = [loop, publication, sink, control](R input) mutable noexcept {
+    auto prepared = [loop, publication, sink, control](R input) noexcept {
         if (input.code != logical::Code::ok || !input.value.context ||
             input.value.context->failure != Failure::none) {
             sink(transfer::move(input));
@@ -412,7 +417,7 @@ void start(uv_loop_t* loop, Request request, Authorize authorization, Admit admi
             sink(transfer::move(input));
             return;
         }
-        auto committed = [publication, sink](R output) mutable noexcept {
+        auto committed = [publication, sink](R output) noexcept {
             if (output.code == logical::Code::ok)
                 finalize(&output.value, publication);
             sink(transfer::move(output));

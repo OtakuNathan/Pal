@@ -12,17 +12,30 @@ namespace pal::native_v1::http {
 struct PoolId {
     std::uint64_t value;
 };
-class Bridge final : public LoopService {
+class Bridge final {
+  private:
+    ::pal::native_v1::ResidentSlot<::pal::native_v1::LoopService, Bridge> service_slot_{this};
+
   public:
-    explicit Bridge(std::size_t pools = 16, std::size_t exchanges = 8);
-    ~Bridge() override;
+    [[nodiscard]] auto bind_service() {
+        return service_slot_.bind_service();
+    }
+    Bridge() : Bridge(16, 8) {}
+    explicit Bridge(std::size_t pools) : Bridge(pools, 8) {}
+    Bridge(std::size_t pools, std::size_t exchanges);
+    ~Bridge();
     Bridge(Bridge const&) = delete;
     Bridge& operator=(Bridge const&) = delete;
-    bool attach(uv_loop_s*) noexcept override;
-    void shutdown() noexcept override;
+    bool attach(uv_loop_s*) noexcept;
+    void shutdown() noexcept;
     bool await_ready() noexcept;
-    std::optional<PoolId> open_pool(ProxyPolicy = ProxyPolicy::environment,
-                                    std::optional<std::string> ca = {}) noexcept;
+    std::optional<PoolId> open_pool() noexcept {
+        return open_pool(ProxyPolicy::environment, {});
+    }
+    std::optional<PoolId> open_pool(ProxyPolicy policy) noexcept {
+        return open_pool(policy, {});
+    }
+    std::optional<PoolId> open_pool(ProxyPolicy, std::optional<std::string> ca) noexcept;
     Admission submit(PoolId, Request) noexcept;
     Observation next(RequestId) noexcept;
     bool cancel(RequestId) noexcept;

@@ -1,6 +1,6 @@
 
 from pal.failure.tools import select_failure_descriptors
-"""Pending batch: one passive, parameterless LLM snapshot and an active label."""
+"""Pending batch: one passive, filterable LLM snapshot and an active label."""
 from tests.core_factory import build_core
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -26,14 +26,14 @@ def runtime():
     )
 
 
-def snapshot(runtime):
-    return LLMIntrospectionProvider(runtime).inspect(IntrospectionCall(name='inspect_llm'))
+def snapshot(runtime, **args):
+    return LLMIntrospectionProvider(runtime).inspect(IntrospectionCall(name='inspect_llm', args=args))
 
 
 def test_active_endpoint_is_labelled_once_without_duplicating_capabilities(runtime, monkeypatch):
     for method in ('refresh_runtime_settings', 'refresh_llm_endpoints', 'set_active_endpoint', 'generate'):
         monkeypatch.setattr(runtime, method, Mock(side_effect=AssertionError('inspection mutated or invoked LLM')))
-    result = snapshot(runtime)
+    result = snapshot(runtime, all_endpoints=True)
     payload = result.structured
     assert payload['configured_active_endpoint_id'] == payload['effective_primary_endpoint_id'] == 'primary'
     assert payload['endpoint_count'] == len(payload['endpoints']) == 2
@@ -53,10 +53,21 @@ def test_active_endpoint_is_labelled_once_without_duplicating_capabilities(runti
         getattr(runtime, method).assert_not_called()
 
 
-def test_all_endpoints_are_returned_without_a_selector_or_limit(runtime):
+def test_inspection_defaults_to_active_and_accepts_exact_id(runtime):
+    active = snapshot(runtime).structured
+    assert active['endpoint_count'] == 2
+    assert [item['endpoint_id'] for item in active['endpoints']] == ['primary']
+    other = snapshot(runtime, endpoint_id='backup').structured
+    assert [item['label'] for item in other['endpoints']] == ['backup']
+    assert other['effective_primary_endpoint_id'] == 'primary'
+    assert snapshot(runtime, endpoint_id='backup', all_endpoints=True).status == 'invalid'
+    assert snapshot(runtime, endpoint_id='missing').status == 'invalid'
+
+
+def test_all_endpoints_are_returned_without_a_limit(runtime):
     runtime.endpoint_resolver.endpoints = tuple(_endpoint(str(index)) for index in range(9))
     runtime.active_endpoint_id = '8'
-    payload = snapshot(runtime).structured
+    payload = snapshot(runtime, all_endpoints=True).structured
     assert payload['endpoint_count'] == len(payload['endpoints']) == 9
     assert [item['label'] for item in payload['endpoints'] if item['label'].endswith(' (active)')] == ['8 (active)']
 
@@ -88,7 +99,7 @@ def test_usage_is_one_process_snapshot_with_only_summary_fields(runtime, monkeyp
     }
     reader = Mock(return_value=accounting)
     monkeypatch.setattr(runtime, 'usage_snapshot', reader)
-    result = snapshot(runtime)
+    result = snapshot(runtime, all_endpoints=True)
     reader.assert_called_once_with()
     payload = result.structured
     assert payload['usage']['scope'] == 'resident_process'
@@ -123,7 +134,7 @@ def test_unavailable_section_keeps_other_diagnostics_and_the_complete_cause(runt
         assert payload['usage']['scope'] == 'resident_process'
 
 
-def test_only_new_parameterless_tool_is_exposed_and_old_aliases_are_withdrawn(runtime, monkeypatch):
+def test_only_new_filtered_tool_is_exposed_and_old_aliases_are_withdrawn(runtime, monkeypatch):
     core = build_core()
     execution = core.context.execution_runtime
     try:
@@ -138,7 +149,7 @@ def test_only_new_parameterless_tool_is_exposed_and_old_aliases_are_withdrawn(ru
         assert {item.name for item in recovery} == {'man_tool', 'inspect_llm'}
         assert not names.intersection(generation.direct_aliases)
         contract = generation.search_records['inspect_llm']['input_contract']
-        assert not contract.get('properties') and not contract.get('required')
+        assert set(contract['properties']) == {'endpoint_id', 'all_endpoints'} and not contract.get('required')
         assert contract['additionalProperties'] is False
         result = execution.invoke_indirect_tool(new_tool_call(name='inspect_llm', args={}))
         assert result.kind == 'complete'
@@ -151,7 +162,7 @@ def test_only_new_parameterless_tool_is_exposed_and_old_aliases_are_withdrawn(ru
             assert alias not in {hit['alias'] for hit in search['hits']}
         reader = Mock(side_effect=AssertionError('invalid input reached owner'))
         monkeypatch.setattr(runtime, 'usage_snapshot', reader)
-        for args in ({'name': 'primary'}, {'view': 'detail'}, {'endpoint_id': 'primary'}, {'limit': 1}):
+        for args in ({'name': 'primary'}, {'view': 'detail'}, {'endpoint_id': ''}, {'limit': 1}):
             assert execution.invoke_indirect_tool(new_tool_call(name='inspect_llm', args=args)).kind == 'rejected'
         reader.assert_not_called()
     finally:

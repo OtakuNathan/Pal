@@ -1,4 +1,5 @@
 #pragma once
+#include "pal_native/completion_port.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "plugin_control.hpp"
 #include "tool_execution_port.hpp"
@@ -115,15 +116,15 @@ struct ToolFacetInvokeReply {
     std::string content;
     std::string structured_json;
     std::string provider_id;
-    std::string diagnostic;
+    std::string diagnostic{};
     bool stop_after_batch = false;
     bool finalization_required = false;
-    std::optional<std::string> stagnation_structured_json;
-    std::optional<std::string> stagnation_text;
-    std::optional<std::string> delivery_token;
-    std::optional<history::ToolSuccessHint> success_hint;
-    std::vector<history::ToolContextBody> contexts;
-    std::optional<InvocationReceipt> receipt;
+    std::optional<std::string> stagnation_structured_json{};
+    std::optional<std::string> stagnation_text{};
+    std::optional<std::string> delivery_token{};
+    std::optional<history::ToolSuccessHint> success_hint{};
+    std::vector<history::ToolContextBody> contexts{};
+    std::optional<InvocationReceipt> receipt{};
     struct Capture {
         std::string id, digest;
         std::uint64_t bytes;
@@ -166,19 +167,14 @@ struct ToolBindingReleased {
 };
 struct TaskBinding {
     ToolFacetManifest manifest;
-    std::unique_ptr<TaskEventSource> source;
+    port::Owner<TaskEventSource> source;
 };
 using ToolBindingOutcome =
     std::variant<ToolFacetManifest, ToolBindingReleased, std::string, TaskBinding, ToolBindingIdle>;
 
 // One completion per admitted invocation. Dropping the capability without
 // a receipt reports an uncertain transport failure to the original job.
-template <class Result> class FacetReplyPort {
-  public:
-    virtual void finish(Result) noexcept = 0;
-    virtual ~FacetReplyPort() = default;
-};
-template <class Result> using FacetReplyOwner = std::unique_ptr<FacetReplyPort<Result>>;
+template <class Result> using FacetReplyOwner = port::Owner<port::Completion<Result>>;
 using ToolReplyOwner = FacetReplyOwner<ToolFacetInvokeReply>;
 using DeadlineReplyOwner = FacetReplyOwner<int>;
 using ControlReplyOwner = FacetReplyOwner<std::string>;
@@ -188,62 +184,121 @@ using ControlReplyOwner = FacetReplyOwner<std::string>;
 // discovery catalog, and async worker lane; this facet only executes physical
 // language callbacks and delivery settlement.
 class ToolFacet {
+    using Self = ToolFacet;
+    struct Operations {
+        std::variant<ToolFacetManifest, std::string> (*describe)(Self*) noexcept;
+        void (*start_bindings)(Self*, ToolBindingWork,
+                               FacetReplyOwner<ToolBindingOutcome>) noexcept;
+        void (*start_deadline)(Self*, std::uint64_t, channel::TaskDestinations,
+                               DeadlineReplyOwner) noexcept;
+        void (*start_control)(Self*, std::uint64_t, std::string, ControlReplyOwner) noexcept;
+        void (*start)(Self*, ToolFacetInvokeRequest, ToolReplyOwner) noexcept;
+        bool (*lifecycle)(Self*, ToolFacetLifecycleKind, std::string,
+                          std::optional<channel::UserRoute>, channel::TaskDestinations) noexcept;
+        bool (*asynchronous_delivery)(Self const*) noexcept;
+        void (*start_delivery)(Self*, std::string, ToolFacetDeliveryAction,
+                               FacetReplyOwner<int>) noexcept;
+        bool (*settle_delivery)(Self*, std::string, ToolFacetDeliveryAction) noexcept;
+        void (*destroy)(Self*) noexcept;
+    };
+    Operations const* const ops_;
+    template <class, class> friend class port::Instance;
+    friend struct port::Release<Self>;
+    explicit ToolFacet(Operations const* ops) noexcept : ops_(ops) {}
+    ~ToolFacet() = default;
+    // Synchronous settlement is an optional capability. Both installed
+    // providers use the asynchronous protocol for every delivery.
+    template <class Box> static consteval auto synchronous() {
+        using Impl = typename Box::Target;
+        if constexpr (requires { &Impl::settle_delivery; })
+            return Box::template method<&Impl::settle_delivery>();
+        else
+            return nullptr;
+    }
+    template <class Box> static consteval Operations bind() {
+        using Impl = typename Box::Target;
+        return {.describe = Box::template method<&Impl::describe>(),
+                .start_bindings = Box::template method<&Impl::start_bindings>(),
+                .start_deadline = Box::template method<&Impl::start_deadline>(),
+                .start_control = Box::template method<&Impl::start_control>(),
+                .start = Box::template method<&Impl::start>(),
+                .lifecycle = Box::template method<&Impl::lifecycle>(),
+                .asynchronous_delivery = Box::template method<&Impl::asynchronous_delivery>(),
+                .start_delivery = Box::template method<&Impl::start_delivery>(),
+                .settle_delivery = synchronous<Box>(),
+                .destroy = Box::destroy};
+    }
+
   public:
-    virtual std::variant<ToolFacetManifest, std::string> describe() noexcept = 0;
-    virtual ToolBindingOutcome bindings(ToolBindingWork) noexcept {
-        return std::string("tool generation changes unavailable");
+    ToolFacet(ToolFacet const&) = delete;
+    ToolFacet& operator=(ToolFacet const&) = delete;
+    std::variant<ToolFacetManifest, std::string> describe() noexcept {
+        return ops_->describe(this);
     }
-    virtual void start_bindings(ToolBindingWork work,
-                                FacetReplyOwner<ToolBindingOutcome> reply) noexcept {
-        reply->finish(bindings(transfer::move(work)));
+    void start_bindings(ToolBindingWork work, FacetReplyOwner<ToolBindingOutcome> reply) noexcept {
+        return ops_->start_bindings(this, transfer::move(work), transfer::move(reply));
     }
-    // A relative one-shot deadline in milliseconds. Zero disarms, negative reports failure.
-    virtual int service_deadline(std::uint64_t, channel::TaskDestinations) noexcept {
-        return 0;
+    void start_deadline(std::uint64_t generation, channel::TaskDestinations routes,
+                        DeadlineReplyOwner reply) noexcept {
+        return ops_->start_deadline(this, transfer::move(generation), transfer::move(routes),
+                                    transfer::move(reply));
     }
-    virtual std::string control(std::uint64_t, std::string) noexcept {
-        return {};
+    void start_control(std::uint64_t generation, std::string wire,
+                       ControlReplyOwner reply) noexcept {
+        return ops_->start_control(this, transfer::move(generation), transfer::move(wire),
+                                   transfer::move(reply));
     }
-    virtual void start_deadline(std::uint64_t generation, channel::TaskDestinations routes,
-                                DeadlineReplyOwner reply) noexcept {
-        reply->finish(service_deadline(generation, transfer::move(routes)));
+    void start(ToolFacetInvokeRequest request, ToolReplyOwner reply) noexcept {
+        return ops_->start(this, transfer::move(request), transfer::move(reply));
     }
-    virtual void start_control(std::uint64_t generation, std::string wire,
-                               ControlReplyOwner reply) noexcept {
-        reply->finish(control(generation, transfer::move(wire)));
+    bool lifecycle(ToolFacetLifecycleKind kind, std::string turn_id,
+                   std::optional<channel::UserRoute> origin,
+                   channel::TaskDestinations routes) noexcept {
+        return ops_->lifecycle(this, transfer::move(kind), transfer::move(turn_id),
+                               transfer::move(origin), transfer::move(routes));
     }
-    virtual ToolFacetInvokeReply invoke(ToolFacetInvokeRequest) noexcept {
-        return {};
+    bool asynchronous_delivery() const noexcept {
+        return ops_->asynchronous_delivery(this);
     }
-    virtual void start(ToolFacetInvokeRequest input, ToolReplyOwner reply) noexcept {
-        reply->finish(invoke(transfer::move(input)));
+    void start_delivery(std::string token, ToolFacetDeliveryAction action,
+                        FacetReplyOwner<int> reply) noexcept {
+        return ops_->start_delivery(this, transfer::move(token), transfer::move(action),
+                                    transfer::move(reply));
     }
-    virtual bool lifecycle(ToolFacetLifecycleKind, std::string turn_id,
-                           std::optional<channel::UserRoute> = {},
-                           channel::TaskDestinations = {}) noexcept = 0;
-    virtual bool asynchronous_delivery() const noexcept {
-        return false;
+    bool settle_delivery(std::string token, ToolFacetDeliveryAction action) noexcept {
+        return ops_->settle_delivery &&
+               ops_->settle_delivery(this, transfer::move(token), transfer::move(action));
     }
-    virtual void start_delivery(std::string, ToolFacetDeliveryAction,
-                                FacetReplyOwner<int> reply) noexcept {
-        reply->finish(-1);
-    }
-    virtual bool settle_delivery(std::string, ToolFacetDeliveryAction) noexcept {
-        return false;
-    }
-    virtual ~ToolFacet() = default;
 };
 
 class ToolFacetRetirement {
+    using Self = ToolFacetRetirement;
+    struct Operations {
+        bool (*close)(Self*) noexcept;
+        void (*destroy)(Self*) noexcept;
+    };
+    Operations const* const ops_;
+    template <class, class> friend class port::Instance;
+    friend struct port::Release<Self>;
+    explicit ToolFacetRetirement(Operations const* ops) noexcept : ops_(ops) {}
+    ~ToolFacetRetirement() = default;
+    template <class Box> static consteval Operations bind() {
+        using Impl = typename Box::Target;
+        return {.close = Box::template method<&Impl::close>(), .destroy = Box::destroy};
+    }
+
   public:
-    virtual bool close() noexcept = 0;
-    virtual ~ToolFacetRetirement() = default;
+    ToolFacetRetirement(ToolFacetRetirement const&) = delete;
+    ToolFacetRetirement& operator=(ToolFacetRetirement const&) = delete;
+    bool close() noexcept {
+        return ops_->close(this);
+    }
 };
 
 struct ToolFacetScope {
-    std::unique_ptr<ToolFacet> facet;
-    std::unique_ptr<ToolFacetRetirement> retirement;
-    std::unique_ptr<TaskEventSource> events{}, observations{};
+    port::Owner<ToolFacet> facet;
+    port::Owner<ToolFacetRetirement> retirement;
+    port::Owner<TaskEventSource> events{}, observations{};
 };
 
 // Pure C++ native tool registration (works with zero Python interpreter).

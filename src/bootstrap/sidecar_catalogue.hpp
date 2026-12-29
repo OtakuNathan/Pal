@@ -10,24 +10,24 @@ struct Provider {
     std::string entry;
     std::vector<std::string> dependencies;
     bool builtin{}, enabled{};
-    std::function<std::unique_ptr<BuiltinService>(Loop)> create{};
+    std::function<port::Owner<BuiltinService>(Loop)> create{};
 };
 struct Installation {
     std::string root, site;
     LanguageRuntimeOptions runtime;
     std::vector<ToolServiceProviders::Candidate> candidates;
-    std::set<std::string> discovered;
-    std::vector<Grant> links;
-    std::map<std::string, Provider> grants;
+    std::set<std::string> discovered{};
+    std::vector<Grant> links{};
+    std::map<std::string, Provider> grants{};
     struct Override {
         std::string id, host, file;
     };
-    std::optional<Override> extension;
-    std::optional<Declaration> model_access;
-    std::string tasks, observations;
+    std::optional<Override> extension{};
+    std::optional<Declaration> model_access{};
+    std::string tasks{}, observations{};
     Json host_tools = Json::array(), host_guides = Json::array();
     Json host_rank{};
-    std::map<std::string, std::string> vocabulary;
+    std::map<std::string, std::string> vocabulary{};
 };
 struct Route {
     std::string id;
@@ -55,7 +55,13 @@ std::variant<Declaration, std::string> channel_launch(std::string root,
                                                       std::string id, std::string version) noexcept;
 Inventory discover(std::string root, LanguageRuntimeOptions runtime, ToolFacetMount mount) noexcept;
 Compiled compile(Installation const* installation, std::map<std::string, Id> members, Id generation,
-                 Projections const* views, std::string change = {}) noexcept;
+                 Projections const* views, std::string change) noexcept;
+[[nodiscard]] inline Compiled compile(Installation const* installation,
+                                      std::map<std::string, Id> members, Id generation,
+                                      Projections const* views) noexcept {
+    return compile(installation, transfer::move(members), transfer::move(generation), views, {});
+}
+
 bool valid_view(Json const* view, std::string_view id) noexcept;
 std::optional<Json> read_object(std::string path) noexcept;
 }

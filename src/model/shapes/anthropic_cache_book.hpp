@@ -356,7 +356,9 @@ class Book {
     }
 
   public:
-    explicit Book(std::size_t maximum = 256, std::uint64_t ttl_ms = 30 * 60 * 1000)
+    Book() : Book(256) {}
+    explicit Book(std::size_t maximum) : Book(maximum, 30 * 60 * 1000) {}
+    explicit Book(std::size_t maximum, std::uint64_t ttl_ms)
         : maximum_(std::max<std::size_t>(1, maximum)), ttl_(ttl_ms) {}
     Book(Book const&) = delete;
     Book& operator=(Book const&) = delete;

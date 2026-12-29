@@ -47,7 +47,7 @@ inline DecodeResult<ir::ToolCall> anthropic_call(EndpointConfig const* config,
         typed_call_result(transfer::move(id), transfer::move(name), transfer::move(input)));
 }
 inline DecodeStatus anthropic_thinking(EndpointConfig const* config, ir::Json const* block,
-                                       bool open = false) {
+                                       bool open) {
     PAL_DECODE_STATUS(require_fields_result(block, {"type", "thinking", "signature"}));
     PAL_DECODE_REQUIRE(block->contains("thinking") && block->at("thinking").is_string(),
                        "invalid thinking text");
@@ -106,9 +106,10 @@ inline DecodeStatus anthropic_terminal_metadata(SemanticDraftCore* draft, ir::Js
     }
     return {};
 }
-inline DecodeResult<ObservationBatchCore>
-read_anthropic_block(EndpointConfig const* config, SemanticDraftCore* draft, ir::Json const* block,
-                     std::size_t index, bool commit = true) {
+inline DecodeResult<ObservationBatchCore> read_anthropic_block(EndpointConfig const* config,
+                                                               SemanticDraftCore* draft,
+                                                               ir::Json const* block,
+                                                               std::size_t index, bool commit) {
     PAL_DECODE_TRY(type, required_text(block, "type"));
     ObservationBatchCore observations;
     ItemKind kind;
@@ -120,8 +121,9 @@ read_anthropic_block(EndpointConfig const* config, SemanticDraftCore* draft, ir:
         PAL_DECODE_STATUS(observations.add_result(transfer::move(observed)));
         kind = ItemKind::message;
     } else if (type == "thinking") {
-        PAL_DECODE_STATUS(anthropic_thinking(config, block));
-        PAL_DECODE_TRY(observed, draft->reason_result(block->at("thinking").get<std::string>()));
+        PAL_DECODE_STATUS(anthropic_thinking(config, block, false));
+        PAL_DECODE_TRY(observed,
+                       draft->reason_result(block->at("thinking").get<std::string>(), false));
         PAL_DECODE_STATUS(observations.add_result(transfer::move(observed)));
         kind = ItemKind::reasoning;
     } else if (type == "redacted_thinking") {
@@ -371,7 +373,7 @@ class AnthropicDecoder final {
             } else if (kind == "thinking") {
                 PAL_DECODE_STATUS(anthropic_thinking(config, block, true));
                 PAL_DECODE_TRY(text, required_text(block, "thinking"));
-                PAL_DECODE_TRY(observed, draft.reason_result(transfer::move(text)));
+                PAL_DECODE_TRY(observed, draft.reason_result(transfer::move(text), false));
                 PAL_DECODE_STATUS(observations.add_result(transfer::move(observed)));
             } else if (kind == "redacted_thinking") {
                 PAL_DECODE_STATUS(anthropic_redacted(block));
@@ -417,7 +419,7 @@ class AnthropicDecoder final {
                 } else if (kind == "thinking" &&
                            wire.delta_kind == anthropic_wire::DeltaKind::thinking) {
                     block->at("thinking").get_ref<std::string&>() += text;
-                    PAL_DECODE_TRY(value, draft.reason_result(transfer::move(text)));
+                    PAL_DECODE_TRY(value, draft.reason_result(transfer::move(text), false));
                     transfer::install(&observed, transfer::move(value));
                 } else if (kind == "thinking" &&
                            wire.delta_kind == anthropic_wire::DeltaKind::signature) {
@@ -465,13 +467,13 @@ class AnthropicDecoder final {
                 tool_input.clear();
             } else if (kind == "thinking" || kind == "redacted_thinking") {
                 if (kind == "thinking")
-                    PAL_DECODE_STATUS(anthropic_thinking(config, block));
+                    PAL_DECODE_STATUS(anthropic_thinking(config, block, false));
                 PAL_DECODE_TRY(committed,
-                               draft.commit_result(transfer::move(id), ItemKind::reasoning));
+                               draft.commit_result(transfer::move(id), ItemKind::reasoning, {}));
                 PAL_DECODE_STATUS(observations.add_result(transfer::move(committed)));
             } else {
                 PAL_DECODE_TRY(committed,
-                               draft.commit_result(transfer::move(id), ItemKind::message));
+                               draft.commit_result(transfer::move(id), ItemKind::message, {}));
                 PAL_DECODE_STATUS(observations.add_result(transfer::move(committed)));
             }
             transition<Phase::Event::Close>();
@@ -571,7 +573,7 @@ class AnthropicDecoder final {
             content.erase(content.end() - 1);
         }
         for (std::size_t i = 0; i < content.size(); ++i) {
-            auto result = read_anthropic_block(config, &draft, &content[i], i);
+            auto result = read_anthropic_block(config, &draft, &content[i], i, true);
             if (auto* issue = std::get_if<DecodeIssue>(&result))
                 return DecodeIssue{issue->kind, std::exchange(issue->diagnostic, {})};
         }
@@ -598,7 +600,7 @@ class AnthropicDecoder final {
     explicit AnthropicDecoder(std::string id) : draft(transfer::move(id)) {}
     ObservationBatchCore feed(EndpointConfig const* config, http::SseEvent const* event) {
         emit_evidence = false;
-        auto parsed = anthropic_wire::parse(event->data);
+        auto parsed = anthropic_wire::parse(event->data, ir::JsonScanMode::automatic);
         if (auto* error = std::get_if<ir::Error>(&parsed)) {
             // Only the cold malformed-event path inspects a full JSON object
             // for already-reported accounting; semantic refusal is preserved.

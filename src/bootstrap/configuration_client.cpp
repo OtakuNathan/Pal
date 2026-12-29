@@ -1,3 +1,5 @@
+#include "../include/pal_native/interop/posix/open/flags.hpp"
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include "pal_native/interop/posix/unix_address.hpp"
 #include <utility>
@@ -170,10 +172,10 @@ Read read_exact(int fd, std::size_t size, Clock::time_point deadline) {
 // This one-shot external CLI never submits a second request or falls back
 // to a database after attempting a resident request. The request method is
 // a closed enum; cache parameters are built only from a typed patch.
-Reply exchange(std::string root, ConfigurationQuery query, std::uint32_t timeout_ms,
-               Json params = Json::object()) {
+Reply exchange(std::string root, ConfigurationQuery query, std::uint32_t timeout_ms, Json params) {
     auto deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
-    Descriptor base(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    Descriptor base(::pal::native_v1::posix::open_file(root.c_str(), O_RDONLY | O_DIRECTORY |
+                                                                         O_CLOEXEC | O_NOFOLLOW));
     if (!base.valid() || !owned_directory(base.get(), 0077))
         return Failure{"private_root", EACCES};
     auto data = persistence::open_child(base.get(), "data", false);
@@ -205,9 +207,9 @@ Reply exchange(std::string root, ConfigurationQuery query, std::uint32_t timeout
     Connection connection{Descriptor(::socket(AF_UNIX, SOCK_STREAM, 0))};
     if (!connection.fd.valid())
         return Failure{"socket", errno};
-    auto flags = ::fcntl(connection.fd.get(), F_GETFL);
-    if (flags < 0 || ::fcntl(connection.fd.get(), F_SETFL, flags | O_NONBLOCK) ||
-        ::fcntl(connection.fd.get(), F_SETFD, FD_CLOEXEC))
+    auto flags = posix::file_flags(connection.fd.get());
+    if (flags < 0 || !posix::set_flags(connection.fd.get(), flags | O_NONBLOCK) ||
+        !posix::close_on_exec(connection.fd.get()))
         return connection.finish(Failure{"socket_setup", errno});
 #ifdef SO_NOSIGPIPE
     int enabled = 1;
@@ -267,7 +269,7 @@ Reply exchange(std::string root, ConfigurationQuery query, std::uint32_t timeout
     }
     return connection.finish(Response{transfer::move(decoded).value});
 }
-int render_exchange(Reply result, bool json, bool domain_exit = false) {
+int render_exchange(Reply result, bool json, bool domain_exit) {
     if (std::holds_alternative<Failure>(result))
         return error(std::get<Failure>(transfer::move(result)), json);
     auto response = std::get<Response>(transfer::move(result));
@@ -347,7 +349,8 @@ int configuration_cli(std::string root, ConfigurationQuery query, bool json,
                           {"root_cleanup", fault.cleanup.root},
                           {"outcome", "not_submitted"}},
                      json);
-    return render_exchange(exchange(directory.string(), query, timeout_ms), json);
+    return render_exchange(exchange(directory.string(), query, timeout_ms, Json::object()), json,
+                           false);
 }
 int configuration_memory_live(std::string root, bool providers, std::optional<std::string> provider,
                               bool json, std::uint32_t timeout_ms) {
@@ -358,7 +361,7 @@ int configuration_memory_live(std::string root, bool providers, std::optional<st
                                     providers ? ConfigurationQuery::memory_providers
                                               : ConfigurationQuery::memory_inspect,
                                     timeout_ms, transfer::move(params)),
-                           json);
+                           json, false);
 }
 int configuration_memory_provider_lifecycle_live(std::string root, ProviderLifecycleRequest request,
                                                  bool json, std::uint32_t timeout_ms) {
@@ -435,6 +438,6 @@ int configuration_cache_live(std::string root, model::cache_configuration::Patch
         !append(std::exchange(patch.min_prefix_tokens, {}), "min_prefix_tokens"))
         return error(Failure{"cache_presentation_range", EINVAL}, json);
     return render_exchange(
-        exchange(transfer::move(root), query, timeout_ms, transfer::move(params)), json);
+        exchange(transfer::move(root), query, timeout_ms, transfer::move(params)), json, false);
 }
 }

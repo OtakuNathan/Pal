@@ -199,8 +199,8 @@ class CutAuthority final {
         return Status::ok;
     }
     [[nodiscard]] PrepareReceipt prepare(Change kind, OwnerStamp const* expected, OwnerStamp next,
-                                         std::string_view run_id = {},
-                                         std::string_view candidate_id = {}) noexcept {
+                                         std::string_view run_id,
+                                         std::string_view candidate_id) noexcept {
         if (!on_owner())
             return {Status::wrong_owner, {}};
         if (!valid(&current_))
@@ -238,6 +238,16 @@ class CutAuthority final {
         ++next_ticket_;
         return {Status::ok, ticket};
     }
+    [[nodiscard]] PrepareReceipt prepare(Change kind, OwnerStamp const* expected,
+                                         OwnerStamp next) noexcept {
+        return prepare(transfer::move(kind), expected, transfer::move(next), {}, {});
+    }
+
+    [[nodiscard]] PrepareReceipt prepare(Change kind, OwnerStamp const* expected, OwnerStamp next,
+                                         std::string_view run_id) noexcept {
+        return prepare(transfer::move(kind), expected, transfer::move(next), run_id, {});
+    }
+
     [[nodiscard]] Status check_publish(Ticket ticket) const noexcept {
         if (!on_owner())
             return Status::wrong_owner;

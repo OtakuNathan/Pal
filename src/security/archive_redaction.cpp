@@ -95,6 +95,7 @@ struct CompiledPattern {
 template <std::size_t... I> auto compile_rules(std::index_sequence<I...>) {
     return std::array{CompiledPattern(patterns[I])...};
 }
+enum class Prefix { preserve, discard };
 // All matches consume at least one byte. Use an independent output buffer;
 // do not repeatedly revalidate UTF-8 or move the remainder of a long input.
 struct Masker {
@@ -148,9 +149,10 @@ struct Masker {
         }
         return {};
     }
-    std::optional<Failure> replace(Rule rule, std::string_view marker, bool preserve_group = true) {
+    std::optional<Failure> replace(Rule rule, std::string_view marker, Prefix prefix) {
         return apply(rule, [=](std::string_view, std::string_view group) -> ArchiveRedaction {
-            return std::string(preserve_group ? group : std::string_view{}).append(marker);
+            return std::string(prefix == Prefix::preserve ? group : std::string_view{})
+                .append(marker);
         });
     }
 };
@@ -202,23 +204,23 @@ std::optional<Failure> Masker::diagnostic(unsigned depth) {
         if (error)
             return *error;
     }
-    if (auto error = replace(Rule::bearer, "[redacted]"))
+    if (auto error = replace(Rule::bearer, "[redacted]", Prefix::preserve))
         return *error;
-    if (auto error = replace(Rule::assignment, "[redacted]"))
+    if (auto error = replace(Rule::assignment, "[redacted]", Prefix::preserve))
         return *error;
-    if (auto error = replace(Rule::uri, "[redacted]@"))
+    if (auto error = replace(Rule::uri, "[redacted]@", Prefix::preserve))
         return *error;
     return {};
 }
 
 std::optional<Failure> Masker::service() {
-    if (auto error = replace(Rule::telegram_url, "<redacted>"))
+    if (auto error = replace(Rule::telegram_url, "<redacted>", Prefix::preserve))
         return *error;
-    if (auto error = replace(Rule::telegram_token, "bot<redacted>", false))
+    if (auto error = replace(Rule::telegram_token, "bot<redacted>", Prefix::discard))
         return *error;
-    if (auto error = replace(Rule::service_bearer, "<redacted>"))
+    if (auto error = replace(Rule::service_bearer, "<redacted>", Prefix::preserve))
         return *error;
-    if (auto error = replace(Rule::query, "<redacted>"))
+    if (auto error = replace(Rule::query, "<redacted>", Prefix::preserve))
         return *error;
     return {};
 }
@@ -237,11 +239,11 @@ ArchiveRedaction redact_archive_text(std::string text) {
         return *error;
     if (auto error = mask.service())
         return *error;
-    if (auto error = mask.replace(Rule::pem, "[redacted private key]", false))
+    if (auto error = mask.replace(Rule::pem, "[redacted private key]", Prefix::discard))
         return *error;
-    if (auto error = mask.replace(Rule::token, "[redacted credential]", false))
+    if (auto error = mask.replace(Rule::token, "[redacted credential]", Prefix::discard))
         return *error;
-    if (auto error = mask.replace(Rule::header, "[redacted]"))
+    if (auto error = mask.replace(Rule::header, "[redacted]", Prefix::preserve))
         return *error;
     return text;
 }

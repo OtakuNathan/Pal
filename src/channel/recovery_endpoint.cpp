@@ -17,7 +17,7 @@ class Store {
 
   public:
     explicit Store(sqlite::Database db) : db_(transfer::move(db)) {}
-    RecoveryConfigFailure failure(Stage stage, int code = 0) const noexcept {
+    RecoveryConfigFailure failure(Stage stage, int code) const noexcept {
         RecoveryConfigFailure result{stage, code};
         if (!sqlite3_get_autocommit(db_.get())) {
             if (sqlite3_exec(db_.get(), "ROLLBACK", nullptr, nullptr, nullptr) != SQLITE_OK) {
@@ -52,7 +52,7 @@ class Store {
             if (code == SQLITE_ROW) {
                 auto found = sqlite::column_text(select.get(), 0);
                 if (!found.valid || !found.value || !configuration::valid_identity(*found.value))
-                    return failure(Stage::identity);
+                    return failure(Stage::identity, 0);
                 value.endpoint.assign(*transfer::move(found).value);
                 if ((code = sqlite3_step(select.get())) != SQLITE_DONE)
                     return failure(Stage::identity, code);
@@ -73,7 +73,7 @@ class Store {
             if (code == SQLITE_ROW) {
                 auto kind = sqlite::column_text(existing.get(), 0);
                 if (!kind.valid || kind.value != "socket")
-                    return failure(Stage::identity);
+                    return failure(Stage::identity, 0);
                 if ((code = sqlite3_step(existing.get())) != SQLITE_DONE)
                     return failure(Stage::identity, code);
             } else if (code != SQLITE_DONE)

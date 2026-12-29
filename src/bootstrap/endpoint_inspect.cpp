@@ -1,3 +1,5 @@
+#include "../include/pal_native/stdio_line.hpp"
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "endpoint_migration_fence.hpp"
@@ -12,10 +14,10 @@ namespace pal::native_v1::bootstrap {
 namespace {
 namespace e = model::endpoints;
 using Json = nlohmann::ordered_json;
-int error(std::string_view stage, int code, int system = 0) {
+int error(std::string_view stage, int code, int system) {
     auto output =
         Json{{"status", "error"}, {"stage", stage}, {"code", code}, {"system", system}}.dump();
-    std::fprintf(stderr, "pal-native llm: %s\n", output.c_str());
+    stdio::line(stderr, {"pal-native llm: ", output.c_str()});
     return 2;
 }
 int inventory_error(e::InventoryFault fault) {
@@ -27,7 +29,7 @@ int inventory_error(e::InventoryFault fault) {
                        {"storage_code", static_cast<int>(fault.code)},
                        {"sqlite_code", fault.sqlite_code}}
                       .dump();
-    std::fprintf(stderr, "pal-native llm: %s\n", output.c_str());
+    stdio::line(stderr, {"pal-native llm: ", output.c_str()});
     return 2;
 }
 Json optional_text(std::optional<std::string> value) {
@@ -136,8 +138,8 @@ int inspect_endpoints(std::string root, bool all, bool json) {
     auto directory = std::filesystem::canonical(transfer::move(root), ec);
     if (ec)
         return error("root", 1, ec.value());
-    persistence::Descriptor descriptor(
-        ::open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    persistence::Descriptor descriptor(::pal::native_v1::posix::open_file(
+        directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     if (!descriptor.valid())
         return error("root", 1, errno);
     if (auto marker = inspect_endpoint_migration_marker(descriptor.get()))
@@ -165,7 +167,7 @@ int inspect_endpoints(std::string root, bool all, bool json) {
             bool active = inventory.active == row->endpoint_id;
             auto value = row_json(std::exchange(*row, {}), active);
             if (!value)
-                return error("projection", 1);
+                return error("projection", 1, 0);
             if (!first)
                 output += ',';
             first = false;

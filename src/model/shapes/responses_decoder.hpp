@@ -20,7 +20,7 @@ inline DecodeStatus response_annotation(ir::Json const* annotation) {
                        "unknown responses annotation type");
     return {};
 }
-inline DecodeStatus response_logprob(ir::Json const* value, bool top = false) {
+inline DecodeStatus response_logprob(ir::Json const* value, bool top) {
     PAL_DECODE_REQUIRE(value->is_object() && value->contains("token") &&
                            value->at("token").is_string() && value->contains("logprob") &&
                            value->at("logprob").is_number(),
@@ -46,7 +46,7 @@ inline DecodeStatus response_logprob(ir::Json const* value, bool top = false) {
 inline DecodeStatus response_logprobs(ir::Json const* list) {
     PAL_DECODE_REQUIRE(list->is_array(), "invalid responses log probabilities");
     for (auto entry = list->cbegin(); entry != list->cend(); ++entry)
-        PAL_DECODE_STATUS(response_logprob(&*entry));
+        PAL_DECODE_STATUS(response_logprob(&*entry, false));
     return {};
 }
 // Event ResponseLogProb and terminal LogProb differ: the final object can
@@ -95,8 +95,8 @@ inline bool response_metadata_prefix(ir::Json const* left, ir::Json const* right
     }
     return true;
 }
-inline DecodeResult<std::string> response_block_text(ir::Json const* block, bool reasoning = false,
-                                                     bool raw_reasoning = false) {
+inline DecodeResult<std::string> response_block_text(ir::Json const* block, bool reasoning,
+                                                     bool raw_reasoning) {
     PAL_DECODE_TRY(type, required_text(block, "type"));
     if (!reasoning && type == "refusal") {
         PAL_DECODE_STATUS(require_fields_result(block, {"type", "refusal"}));
@@ -125,7 +125,7 @@ inline DecodeResult<std::string> response_block_text(ir::Json const* block, bool
     }
     return from_ir(required_text(block, "text"));
 }
-inline DecodeStatus response_header(ir::Json const* item, bool active = false) {
+inline DecodeStatus response_header(ir::Json const* item, bool active) {
     PAL_DECODE_REQUIRE(item->is_object(), "invalid responses item");
     PAL_DECODE_REQUIRE(!present(item, "id") || item->at("id").is_string(),
                        "invalid output item id");
@@ -138,7 +138,7 @@ inline DecodeStatus response_header(ir::Json const* item, bool active = false) {
     return {};
 }
 // Validate the array in place; do not return a borrow of item storage.
-inline DecodeStatus response_blocks(ir::Json const* item, bool reasoning, bool active = false) {
+inline DecodeStatus response_blocks(ir::Json const* item, bool reasoning, bool active) {
     PAL_DECODE_STATUS(response_header(item, active));
     if (reasoning) {
         PAL_DECODE_STATUS(require_fields_result(item, {"type", "id", "status", "summary", "content",
@@ -167,7 +167,7 @@ inline DecodeStatus response_blocks(ir::Json const* item, bool reasoning, bool a
                        "invalid responses content");
     return {};
 }
-inline DecodeStatus response_call_header(ir::Json const* item, bool active = false) {
+inline DecodeStatus response_call_header(ir::Json const* item, bool active) {
     PAL_DECODE_STATUS(response_header(item, active));
     PAL_DECODE_STATUS(require_fields_result(item, {"type", "id", "status", "call_id", "name",
                                                    "arguments", "namespace", "async", "caller"}));
@@ -195,7 +195,7 @@ inline bool response_incomplete_call(ir::Json const* item) {
            item->contains("status") && item->at("status") == "incomplete";
 }
 inline DecodeResult<ir::ToolCall> response_call(ir::Json const* item) {
-    PAL_DECODE_STATUS(response_call_header(item));
+    PAL_DECODE_STATUS(response_call_header(item, false));
     PAL_DECODE_REQUIRE(!response_incomplete_call(item),
                        "incomplete responses call has no execution authority");
     ir::Json args = ir::Json::object();
@@ -228,7 +228,7 @@ inline DecodeStatus validate_model_item(EndpointConfig const* config, ir::Json c
 }
 inline DecodeResult<ObservationBatchCore>
 read_response_item(EndpointConfig const* config, SemanticDraftCore* draft, ir::Json const* item,
-                   std::size_t index, bool commit = true, bool open = false) {
+                   std::size_t index, bool commit, bool open) {
     PAL_DECODE_STATUS(validate_model_item(config, item));
     PAL_DECODE_TRY(type, required_text(item, "type"));
     ObservationBatchCore observations;
@@ -256,8 +256,9 @@ read_response_item(EndpointConfig const* config, SemanticDraftCore* draft, ir::J
                 for (auto block = list_block->cbegin(); block != list_block->cend(); ++block) {
                     PAL_DECODE_TRY(text,
                                    response_block_text(&*block, reasoning, reasoning && !summary));
-                    PAL_DECODE_TRY(value, reasoning ? draft->reason_result(transfer::move(text))
-                                                    : draft->append_result(transfer::move(text)));
+                    PAL_DECODE_TRY(value, reasoning
+                                              ? draft->reason_result(transfer::move(text), false)
+                                              : draft->append_result(transfer::move(text)));
                     PAL_DECODE_STATUS(observations.add_result(transfer::move(value)));
                 }
             }
@@ -275,7 +276,7 @@ read_response_item(EndpointConfig const* config, SemanticDraftCore* draft, ir::J
     return observations;
 }
 inline DecodeResult<bool> same_response_content(EndpointConfig const* config, ir::Json const* left,
-                                                ir::Json const* right, bool active = false) {
+                                                ir::Json const* right, bool active) {
     PAL_DECODE_STATUS(validate_model_item(config, left));
     PAL_DECODE_STATUS(validate_model_item(config, right));
     PAL_DECODE_TRY(kind, required_text(left, "type"));
@@ -287,7 +288,7 @@ inline DecodeResult<bool> same_response_content(EndpointConfig const* config, ir
         if (response_incomplete_call(right)) {
             // Partial function arguments may not be valid JSON. They have no
             // execution authority; validate identity and raw evidence only.
-            PAL_DECODE_STATUS(response_call_header(right));
+            PAL_DECODE_STATUS(response_call_header(right, false));
             PAL_DECODE_REQUIRE(present(right, "arguments"),
                                "incomplete responses call has no argument receipt");
             if (!active && !response_incomplete_call(left))
@@ -317,7 +318,7 @@ inline DecodeResult<bool> same_response_content(EndpointConfig const* config, ir
     }
     bool reasoning = kind == "reasoning";
     PAL_DECODE_STATUS(response_blocks(left, reasoning, active));
-    PAL_DECODE_STATUS(response_blocks(right, reasoning));
+    PAL_DECODE_STATUS(response_blocks(right, reasoning, false));
     // The provider phase is optional replay evidence, not an executable item.
     // A later receipt may add the field, but cannot contradict an observed phase.
     if (!reasoning && present(left, "phase") && present(right, "phase") &&
@@ -470,14 +471,14 @@ class ResponsesDecoder final {
         observe_usage(value, final);
         return observe_evidence(value, final, identity);
     }
-    DecodeStatus observe(ir::Json const* value, bool final = false) {
+    DecodeStatus observe(ir::Json const* value, bool final) {
         // Preserve counters even if semantic identity is refused. Never adopt
         // a foreign identity, and never fold the same usage observation twice.
         observe_usage(value, final);
         PAL_DECODE_STATUS(draft.identity_result(value));
         return observe_evidence(value, final, true);
     }
-    void observe_terminal_usage(ir::Json const* response, ir::Json const* outer = nullptr) {
+    void observe_terminal_usage(ir::Json const* response, ir::Json const* outer) {
         observe_usage(response, true);
         if (outer)
             observe_usage(outer, true);
@@ -549,12 +550,12 @@ class ResponsesDecoder final {
                                                finish == ir::Finish::content_filter,
                                            "incomplete response item in successful terminal");
                         PAL_DECODE_STATUS(validate_model_item(config, &*item));
-                        PAL_DECODE_STATUS(response_call_header(&*item));
+                        PAL_DECODE_STATUS(response_call_header(&*item, false));
                         PAL_DECODE_REQUIRE(present(&*item, "arguments"),
                                            "incomplete responses call has no argument receipt");
                     } else {
-                        PAL_DECODE_TRY(read,
-                                       read_response_item(config, &draft, &*item, items.size()));
+                        PAL_DECODE_TRY(read, read_response_item(config, &draft, &*item,
+                                                                items.size(), true, false));
                         (void)read;
                     }
                     items.push_back(*item);
@@ -566,7 +567,8 @@ class ResponsesDecoder final {
                     PAL_DECODE_TRY(a, response_item_id(&draft, &items[i], i));
                     PAL_DECODE_TRY(b, response_item_id(&draft, &final->at(i), i));
                     PAL_DECODE_REQUIRE(a == b, "responses item identity changed");
-                    PAL_DECODE_TRY(same, same_response_content(config, &items[i], &final->at(i)));
+                    PAL_DECODE_TRY(same,
+                                   same_response_content(config, &items[i], &final->at(i), false));
                     PAL_DECODE_REQUIRE(same, "responses final item content mismatch");
                 }
                 wire_json::replace(&items, *final);
@@ -602,7 +604,7 @@ class ResponsesDecoder final {
         auto accounting = usage.snapshot();
         auto result =
             from_ir(draft.seal_result(config, {{"output", std::exchange(items, {})}},
-                                      transfer::move(accounting), transfer::move(source)));
+                                      transfer::move(accounting), transfer::move(source), {}));
         if (std::holds_alternative<ir::ResponseRef>(result)) {
             terminal_output_proven_ =
                 (finish == ir::Finish::stop || finish == ir::Finish::tool_calls) &&
@@ -616,8 +618,7 @@ class ResponsesDecoder final {
     // Other documented incomplete reasons are terminal provider evidence, not
     // interchangeable with truncation. Missing reason is legal but ambiguous.
     DecodeResult<Observation> settle_terminal(EndpointConfig const* config, ir::Json payload,
-                                              bool incomplete,
-                                              std::optional<ir::Json> envelope = {}) {
+                                              bool incomplete, std::optional<ir::Json> envelope) {
         auto const* response = &payload;
         auto const* outer = envelope ? &*envelope : nullptr;
         auto finish = ir::Finish::stop;
@@ -685,9 +686,10 @@ class ResponsesDecoder final {
             PAL_DECODE_STATUS(observations.add_result(transfer::move(committed)));
         } else if (item_kind != "function_call") {
             PAL_DECODE_TRY(committed,
-                           draft.commit_result(transfer::move(id), item_kind == "reasoning"
-                                                                       ? ItemKind::reasoning
-                                                                       : ItemKind::message));
+                           draft.commit_result(transfer::move(id),
+                                               item_kind == "reasoning" ? ItemKind::reasoning
+                                                                        : ItemKind::message,
+                                               {}));
             PAL_DECODE_STATUS(observations.add_result(transfer::move(committed)));
         }
         items.push_back(transfer::move(final));
@@ -727,15 +729,15 @@ class ResponsesDecoder final {
                 bool final = value.contains("output") || value.contains("content");
                 return ObservationBatchCore(provider_failed(transfer::move(value), final));
             }
-            observe_terminal_usage(&value);
+            observe_terminal_usage(&value, nullptr);
             PAL_DECODE_TRY(status, required_text(&value, "status"));
             PAL_DECODE_REQUIRE(status == "completed" || status == "incomplete",
                                "unsupported responses terminal status");
             PAL_DECODE_REQUIRE(status != "completed" ||
                                    !responses_evidence(&value, "incomplete_details"),
                                "contradictory response status");
-            PAL_DECODE_TRY(result,
-                           settle_terminal(config, transfer::move(value), status == "incomplete"));
+            PAL_DECODE_TRY(
+                result, settle_terminal(config, transfer::move(value), status == "incomplete", {}));
             return ObservationBatchCore(transfer::move(result));
         }
         PAL_DECODE_REQUIRE(frame->event.empty() || frame->event == "message" ||
@@ -760,7 +762,7 @@ class ResponsesDecoder final {
                                    present(response, "status") &&
                                    response->at("status") == "queued",
                                "invalid queued response");
-            PAL_DECODE_STATUS(observe(response));
+            PAL_DECODE_STATUS(observe(response, false));
             PAL_DECODE_STATUS(observe_outer(&event.evidence, false));
             return ObservationBatchCore(Activity{{}, {}, evidence});
         }
@@ -769,7 +771,7 @@ class ResponsesDecoder final {
                                    phase.state() != Phase::State::Settled,
                                "invalid response start");
             auto const* response = &event.payload;
-            PAL_DECODE_STATUS(observe(response));
+            PAL_DECODE_STATUS(observe(response, false));
             PAL_DECODE_STATUS(observe_outer(&event.evidence, false));
             PAL_DECODE_REQUIRE(
                 !responses_evidence(response, "output") &&
@@ -870,7 +872,7 @@ class ResponsesDecoder final {
                                "invalid responses block start");
             PAL_DECODE_TRY(text,
                            response_block_text(&event.payload, reasoning, reasoning && !summary));
-            PAL_DECODE_TRY(observed, reasoning ? draft.reason_result(transfer::move(text))
+            PAL_DECODE_TRY(observed, reasoning ? draft.reason_result(transfer::move(text), false)
                                                : draft.append_result(transfer::move(text)));
             content->push_back(std::exchange(event.payload, {}));
             active_block_lane = summary ? BlockLane::summary : BlockLane::content;
@@ -919,9 +921,9 @@ class ResponsesDecoder final {
                 }
             }
             part->at(refusal ? "refusal" : "text").get_ref<std::string&>() += event.delta;
-            PAL_DECODE_TRY(observed, reasoning
-                                         ? draft.reason_result(std::exchange(event.delta, {}))
-                                         : draft.append_result(std::exchange(event.delta, {})));
+            PAL_DECODE_TRY(observed,
+                           reasoning ? draft.reason_result(std::exchange(event.delta, {}), false)
+                                     : draft.append_result(std::exchange(event.delta, {})));
             transition<Phase::Event::TextDelta>();
             return ObservationBatchCore(transfer::move(observed));
         }
@@ -999,14 +1001,14 @@ class ResponsesDecoder final {
         return decode_error("unsupported responses event");
     }
     DecodeResult<Observation> decode_result(EndpointConfig const* config, ir::Json value) {
-        observe_terminal_usage(&value);
+        observe_terminal_usage(&value, nullptr);
         PAL_DECODE_TRY(status, required_text(&value, "status"));
         PAL_DECODE_REQUIRE(status == "completed" || status == "incomplete",
                            "unsupported responses terminal status");
         PAL_DECODE_REQUIRE(status != "completed" ||
                                !responses_evidence(&value, "incomplete_details"),
                            "contradictory response status");
-        return settle_terminal(config, transfer::move(value), status == "incomplete");
+        return settle_terminal(config, transfer::move(value), status == "incomplete", {});
     }
 
   public:

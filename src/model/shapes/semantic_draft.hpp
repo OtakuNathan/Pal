@@ -23,7 +23,7 @@ inline void append_text_part(std::vector<ir::Part>* parts, std::string_view text
     parts->emplace_back(ir::Text{std::string(text)});
 }
 inline void append_reasoning_part(std::vector<ir::Part>* parts, std::string_view text,
-                                  bool redacted = false) {
+                                  bool redacted) {
     if (text.empty() && !redacted)
         return;
     if (!parts->empty())
@@ -203,7 +203,7 @@ class SemanticDraftCore {
         write();
         return Observation(TextDelta{transfer::move(delta)});
     }
-    ir::Result<Observation> reason_result(std::string delta, bool redacted = false) {
+    ir::Result<Observation> reason_result(std::string delta, bool redacted) {
         if (delta.empty() && !redacted)
             return Observation(Activity{});
         if (!writable())
@@ -236,7 +236,7 @@ class SemanticDraftCore {
         return ToolDelta{transfer::move(value)};
     }
     ir::Result<ItemCommitted> commit_result(std::string id, ItemKind kind,
-                                            std::optional<std::string> call_id = {}) {
+                                            std::optional<std::string> call_id) {
         if (phase_.state() != SemanticDraftMachine::State::Open &&
             phase_.state() != SemanticDraftMachine::State::Finished)
             return semantic_error("commit after semantic settlement");
@@ -342,8 +342,8 @@ class SemanticDraftCore {
         return {};
     }
     ir::Result<ir::ResponseRef> seal_result(EndpointConfig const* config, ir::Json replay,
-                                            ir::Usage usage, std::optional<ir::Json> source = {},
-                                            std::optional<ProviderIdentity> reporting = {}) {
+                                            ir::Usage usage, std::optional<ir::Json> source,
+                                            std::optional<ProviderIdentity> reporting) {
         if (phase_.state() != SemanticDraftMachine::State::Finished || !finish_)
             return terminal_refusal(semantic_error("stream has no semantic finish"));
         if (response.message.parts.empty() && *finish_ == ir::Finish::length) {
@@ -379,10 +379,10 @@ class SemanticDraftCore {
                                                    transfer::move(source)});
         return publish(transfer::move(usage));
     }
-    ir::Result<ir::ResponseRef>
-    seal_empty_length_result(EndpointConfig const* config, ir::Json replay, ir::Usage usage,
-                             std::optional<ProviderIdentity> reporting = {},
-                             std::optional<ir::Json> source = {}) {
+    ir::Result<ir::ResponseRef> seal_empty_length_result(EndpointConfig const* config,
+                                                         ir::Json replay, ir::Usage usage,
+                                                         std::optional<ProviderIdentity> reporting,
+                                                         std::optional<ir::Json> source) {
         if (phase_.state() != SemanticDraftMachine::State::Finished ||
             finish_ != ir::Finish::length || !response.message.parts.empty())
             return terminal_refusal(semantic_error("invalid empty length settlement"));

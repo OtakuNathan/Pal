@@ -53,7 +53,7 @@ class Awaitable final : public flux_foundry::fast_awaitable_base<Awaitable, Resu
     WaitFailure make_submit_error(int code) const noexcept {
         return WaitFailure(static_cast<Admission>(code));
     }
-    void resume(Result value) noexcept override {
+    void resume(Result value) noexcept {
         Base::resume(async_result_type(flux_foundry::value_tag, transfer::move(value)));
     }
 };

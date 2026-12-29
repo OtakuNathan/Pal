@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/storage/owner.hpp"
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -27,6 +28,18 @@ class SerialNumber {
             if (even.observed == Protocol::State::Odd && even.payload == Protocol::kPayloadMask)
                 return {};
         }
+    }
+};
+// One stable authority per domain. No static mutable binding, replacement or
+// reset. A missing issuer must follow the same refusal path as exhaustion.
+class SerialIssuer final {
+    std::unique_ptr<SerialNumber> const sequence_ = storage::try_owner<SerialNumber>();
+
+  public:
+    [[nodiscard]] std::optional<std::uint64_t> next() const noexcept {
+        if (!sequence_)
+            return {};
+        return sequence_->next();
     }
 };
 }

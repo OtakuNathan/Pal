@@ -9,20 +9,17 @@
 namespace pal::native_v1::bootstrap::sidecar_host {
 using ReadEvent = Once<TaskResponse>;
 using EventRequest = std::function<bool(TaskQuery, TaskResponsePort)>;
-class EventSource final : public TaskEventSource {
+class EventSource final {
     transport::Socket pulse_;
     EventRequest post_;
 
   public:
     EventSource(transport::Socket pulse, EventRequest post)
         : pulse_(transfer::move(pulse)), post_(transfer::move(post)) {}
-    int descriptor() const noexcept override {
+    int descriptor() const noexcept {
         return *pulse_;
     }
-    bool asynchronous() const noexcept override {
-        return true;
-    }
-    bool begin(TaskQuery job, TaskResponsePort done) noexcept override {
+    bool begin(TaskQuery job, TaskResponsePort done) noexcept {
         if (job.claim.empty() && !job.selection) {
             char marker;
             ssize_t n;
@@ -34,15 +31,6 @@ class EventSource final : public TaskEventSource {
                 return false;
         }
         return post_(transfer::move(job), transfer::move(done));
-    }
-    TaskDecision select(TaskSelection) noexcept override {
-        return TaskDecision::uncertain;
-    }
-    TaskRead take() noexcept override {
-        return TaskPoll::failed;
-    }
-    TaskRead settle(std::string, TaskDisposition) noexcept override {
-        return TaskPoll::failed;
     }
 };
 struct Origins {
@@ -69,7 +57,7 @@ struct Origins {
     }
 };
 inline TaskResponse read_event(Json value, bool selection, Origins const* origins,
-                               bool background = false) {
+                               bool background) {
     if (value.is_number_unsigned()) {
         auto code = value.get<Id>();
         if (selection)
@@ -140,6 +128,10 @@ inline TaskResponse read_event(Json value, bool selection, Origins const* origin
     }
     return {transfer::move(notice), {}};
 }
+inline TaskResponse read_event(Json value, bool selection, Origins const* origins) {
+    return read_event(transfer::move(value), selection, origins, false);
+}
+
 struct EventTransfer {
     Endpoint port;
     Id attachment;
@@ -151,20 +143,20 @@ struct EventTransfer {
         port->request<sidecar::Task>(
             message.dump(), 30000,
             transport::ResponsePort{
-                [request = EventTransfer{port, attachment, std::exchange(buffer, {}), done.take()}](
-                    transport::Response result) mutable {
-                    auto* receipt = std::get_if<sidecar::Receipt>(&result);
-                    if (!receipt || !receipt->accepted || receipt->body.empty() ||
-                        (receipt->body[0] != 0 && receipt->body[0] != 1) ||
-                        (receipt->body[0] == 0 && receipt->body.size() != 524289) ||
-                        receipt->body.size() > 524289 ||
-                        request.buffer.size() + receipt->body.size() > 32 * 1024 * 1024 + 1)
-                        return request.done(Json());
-                    request.buffer.append(receipt->body.data() + 1, receipt->body.size() - 1);
-                    if (!receipt->body[0])
-                        return request.pull(Json{{"op", "next"}});
-                    request.done(Json::parse(request.buffer, nullptr, false));
-                }});
+                EventTransfer{port, attachment, std::exchange(buffer, {}), done.take()}});
+    }
+    void operator()(transport::Response result) noexcept {
+        auto* receipt = std::get_if<sidecar::Receipt>(&result);
+        if (!receipt || !receipt->accepted || receipt->body.empty() ||
+            (receipt->body[0] != 0 && receipt->body[0] != 1) ||
+            (receipt->body[0] == 0 && receipt->body.size() != 524289) ||
+            receipt->body.size() > 524289 ||
+            buffer.size() + receipt->body.size() > 32 * 1024 * 1024 + 1)
+            return done(Json());
+        buffer.append(receipt->body.data() + 1, receipt->body.size() - 1);
+        if (!receipt->body[0])
+            return pull(Json{{"op", "next"}});
+        done(Json::parse(buffer, nullptr, false));
     }
 };
 inline Json event_query(TaskQuery job) {

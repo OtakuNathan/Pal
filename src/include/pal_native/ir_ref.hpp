@@ -6,6 +6,7 @@
 #else
 #include <memory/lite_ptr.h>
 #endif
+#include "pal_native/storage/opaque_owner.hpp"
 #include <memory>
 #include <type_traits>
 #include <utility>
@@ -31,24 +32,24 @@ template <class T> class Ref {
                                      std::is_same_v<T, AssistantPreviewNode> ||
                                      std::is_same_v<T, WireUnitBatch> ||
                                      std::is_same_v<T, WireDescription>;
-    struct Body {
-        virtual ~Body() noexcept = default;
+    // Standalone resident consumers retire Response without linking IR.
+    // Only this pin must carry the creator's release operation.
+    struct Detached {
+        storage::OpaqueOwner<T const> value;
+        template <class V>
+        explicit Detached(V input) : value(storage::make_opaque<T const>(transfer::move(input))) {}
     };
-    struct Box final : Body {
-        const T value;
-        template <class V> explicit Box(V input) noexcept : value(transfer::move(input)) {}
+    struct Indirect {
+        std::unique_ptr<T const> value;
+        template <class V>
+        explicit Indirect(V input) : value(std::make_unique<T const>(transfer::move(input))) {}
+        ~Indirect() noexcept;
     };
+    using Payload = std::conditional_t<std::is_same_v<T, Response>, Detached, Indirect>;
     struct Seal {
         Token retired{flux_foundry::in_place};
-        const std::conditional_t<indirect, std::unique_ptr<const Body>, T> data;
-        template <class V>
-        explicit Seal(V input) noexcept
-            requires(!indirect)
-            : data(transfer::move(input)) {}
-        template <class V>
-        explicit Seal(V input) noexcept
-            requires indirect
-            : data(std::make_unique<const Box>(transfer::move(input))) {}
+        const std::conditional_t<indirect, Payload, T> data;
+        template <class V> explicit Seal(V input) noexcept : data(transfer::move(input)) {}
         ~Seal() noexcept {
             retired->notify();
         }
@@ -87,7 +88,7 @@ template <class T> class Ref {
         if (!seal_)
             return nullptr;
         if constexpr (indirect)
-            return &static_cast<Box const*>(seal_->data.get())->value;
+            return seal_->data.value.get();
         else
             return &seal_->data;
     }

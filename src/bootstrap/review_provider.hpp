@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/command_port.hpp"
 #include "../history/memory_mutation_facet.hpp"
 #include "../history/memory_recall_facet.hpp"
 #include "../history/review_facet.hpp"
@@ -38,51 +39,75 @@ struct ReviewBindingProof {
     bool ready = false;
     std::string diagnostic;
 };
-class ReviewBindingOperation {
-  public:
-    virtual ReviewBindingProof invoke() noexcept = 0;
-    virtual ~ReviewBindingOperation() = default;
-};
+using ReviewBindingOperation = port::Command<ReviewBindingProof>;
 // Read-only observation of the original producer, not a provider mutation.
 struct ReviewSourceReceipt {
     memory::review_coordinator::FacetCode code;
     std::string diagnostic;
 };
-class ReviewSourceOperation {
-  public:
-    virtual ReviewSourceReceipt invoke(std::string source_json) noexcept = 0;
-    virtual ~ReviewSourceOperation() = default;
-};
-class ReviewProviderOperation {
-  public:
-    virtual memory::review_coordinator::FacetReply
-        invoke(memory::review_coordinator::FacetRequest) noexcept = 0;
-    virtual ~ReviewProviderOperation() = default;
-};
+using ReviewSourceOperation = port::Command<ReviewSourceReceipt, std::string>;
+using ReviewProviderOperation =
+    port::Command<memory::review_coordinator::FacetReply, memory::review_coordinator::FacetRequest>;
 using ArchiveTokenizer = std::function<std::string(std::string)>;
 class ReviewProviderFactory {
+    using Self = ReviewProviderFactory;
+    struct Operations {
+        ArchiveTokenizer (*archive_tokenizer)(Self*) noexcept;
+        port::Owner<memory::mutation::Operation> (*make_mutation)(Self*) noexcept;
+        port::Owner<memory::recall::Operation> (*make_recall)(Self*) noexcept;
+        port::Owner<ReviewBindingOperation> (*make_binding)(Self*) noexcept;
+        port::Owner<ReviewProviderOperation> (*make)(Self*) noexcept;
+        port::Owner<memory::index_refresh::Operation> (*make_refresh)(Self*) noexcept;
+        port::Owner<memory::index_refresh::Operation> (*make_swap_index)(Self*) noexcept;
+        port::Owner<memory::swap_facet::Operation> (*make_swap_generation)(
+            Self*, memory::swap_facet::Source) noexcept;
+        void (*destroy)(Self*) noexcept;
+    };
+    Operations const* const ops_;
+    template <class, class> friend class port::Instance;
+    friend struct port::Release<Self>;
+    explicit ReviewProviderFactory(Operations const* ops) noexcept : ops_(ops) {}
+    ~ReviewProviderFactory() = default;
+    template <class Box> static consteval Operations bind() {
+        using Impl = typename Box::Target;
+        return {.archive_tokenizer = Box::template method<&Impl::archive_tokenizer>(),
+                .make_mutation = Box::template method<&Impl::make_mutation>(),
+                .make_recall = Box::template method<&Impl::make_recall>(),
+                .make_binding = Box::template method<&Impl::make_binding>(),
+                .make = Box::template method<&Impl::make>(),
+                .make_refresh = Box::template method<&Impl::make_refresh>(),
+                .make_swap_index = Box::template method<&Impl::make_swap_index>(),
+                .make_swap_generation = Box::template method<&Impl::make_swap_generation>(),
+                .destroy = Box::destroy};
+    }
+
   public:
-    virtual ArchiveTokenizer archive_tokenizer() noexcept {
-        return {};
+    ReviewProviderFactory(ReviewProviderFactory const&) = delete;
+    ReviewProviderFactory& operator=(ReviewProviderFactory const&) = delete;
+    ArchiveTokenizer archive_tokenizer() noexcept {
+        return ops_->archive_tokenizer(this);
     }
-    virtual std::unique_ptr<memory::mutation::Operation> make_mutation() noexcept {
-        return {};
+    port::Owner<memory::mutation::Operation> make_mutation() noexcept {
+        return ops_->make_mutation(this);
     }
-    virtual std::unique_ptr<memory::recall::Operation> make_recall() noexcept {
-        return {};
+    port::Owner<memory::recall::Operation> make_recall() noexcept {
+        return ops_->make_recall(this);
     }
-    virtual std::unique_ptr<ReviewBindingOperation> make_binding() noexcept = 0;
-    virtual std::unique_ptr<ReviewProviderOperation> make() noexcept = 0;
-    virtual std::unique_ptr<memory::index_refresh::Operation> make_refresh() noexcept {
-        return {};
+    port::Owner<ReviewBindingOperation> make_binding() noexcept {
+        return ops_->make_binding(this);
     }
-    virtual std::unique_ptr<memory::index_refresh::Operation> make_swap_index() noexcept {
-        return {};
+    port::Owner<ReviewProviderOperation> make() noexcept {
+        return ops_->make(this);
     }
-    virtual std::unique_ptr<memory::swap_facet::Operation>
-    make_swap_generation(memory::swap_facet::Source) noexcept {
-        return {};
+    port::Owner<memory::index_refresh::Operation> make_refresh() noexcept {
+        return ops_->make_refresh(this);
     }
-    virtual ~ReviewProviderFactory() = default;
+    port::Owner<memory::index_refresh::Operation> make_swap_index() noexcept {
+        return ops_->make_swap_index(this);
+    }
+    port::Owner<memory::swap_facet::Operation>
+    make_swap_generation(memory::swap_facet::Source source) noexcept {
+        return ops_->make_swap_generation(this, transfer::move(source));
+    }
 };
 }

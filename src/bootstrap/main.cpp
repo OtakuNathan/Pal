@@ -1,3 +1,4 @@
+#include "../include/pal_native/stdio_line.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "checkpoint.hpp"
@@ -74,9 +75,9 @@ int run_tools_eval(std::string, std::string, std::vector<std::string>);
 int run_dialogue(std::string root, std::optional<std::string> deployment, bool socket);
 #ifdef PAL_NATIVE_COMMON_TEXT
 int run_common_dialogue(std::string root, std::optional<std::string> deployment,
-                        channel::LocalMountMode mode, std::optional<std::string> language = {},
-                        std::optional<std::string> installed_python = {},
-                        std::vector<std::string> installed_paths = {}, bool enable_tools = false);
+                        channel::LocalMountMode mode, std::optional<std::string> language,
+                        std::optional<std::string> installed_python,
+                        std::vector<std::string> installed_paths, bool enable_tools);
 #endif
 }
 #endif
@@ -182,15 +183,17 @@ int check_config(std::string root) {
         root += '/';
     Owner configuration(root + "config.toml");
     auto result = configuration.read();
-    std::printf("config: %s\n", spelling(result.code));
+    pal::native_v1::stdio::line(stdout, {"config: ", spelling(result.code)});
     if (result.code == LoadCode::missing)
         std::puts("configuration absent; startup defaults apply");
     if (result.code == LoadCode::malformed)
-        std::printf("syntax location: %u:%u\n", static_cast<unsigned>(result.line),
-                    static_cast<unsigned>(result.column));
+        pal::native_v1::stdio::line(
+            stdout, {"syntax location: ", std::to_string(static_cast<unsigned>(result.line)), ":",
+                     std::to_string(static_cast<unsigned>(result.column))});
     for (auto diagnostic = result.diagnostics.cbegin(); diagnostic != result.diagnostics.cend();
          ++diagnostic)
-        std::printf("field: %s (%s)\n", diagnostic->field.c_str(), spelling(diagnostic->code));
+        pal::native_v1::stdio::line(
+            stdout, {"field: ", diagnostic->field.c_str(), " (", spelling(diagnostic->code), ")"});
     // This is a diagnostic, not the runtime's compatibility policy: invalid
     // settings must be visible to the caller even when defaults are available.
     return (result.code == LoadCode::loaded || result.code == LoadCode::missing) &&

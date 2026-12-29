@@ -138,7 +138,7 @@ using PreferenceRead = std::variant<Preference, Fault>;
     return read;
 }
 // Reuse the same read projection inside the caller-owned SQLite snapshot.
-[[nodiscard]] inline Read read_snapshot(sqlite3* raw, bool observe_retained = false) {
+[[nodiscard]] inline Read read_snapshot(sqlite3* raw, bool observe_retained) {
     Snapshot result;
     bool settings = false;
     if (auto fault = detail::rows(
@@ -233,7 +233,7 @@ using PreferenceRead = std::variant<Preference, Fault>;
     }
     return result;
 }
-[[nodiscard]] inline Read read(std::string path, bool observe_retained = false) {
+[[nodiscard]] inline Read read(std::string path, bool observe_retained) {
     sqlite3* raw = nullptr;
     auto code =
         sqlite3_open_v2(path.c_str(), &raw,
@@ -256,4 +256,8 @@ using PreferenceRead = std::variant<Preference, Fault>;
     }
     return result;
 }
+[[nodiscard]] inline Read read(std::string path) {
+    return read(transfer::move(path), false);
+}
+
 }

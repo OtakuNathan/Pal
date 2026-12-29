@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "dialogue_host.hpp"
@@ -36,7 +37,8 @@ struct Descriptor {
 std::optional<std::string> read_manifest(std::string path) {
     // A cold control reads only a bounded regular manifest. A replaced
     // FIFO/device must not block the resident waiting for input.
-    Descriptor file{::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK)};
+    Descriptor file{
+        ::pal::native_v1::posix::open_file(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK)};
     struct stat info{};
     if (file.fd < 0 || ::fstat(file.fd, &info) || !S_ISREG(info.st_mode) || info.st_size < 0 ||
         static_cast<std::uint64_t>(info.st_size) > max_line)
@@ -197,7 +199,7 @@ std::optional<Deployment> deployment(std::string path) {
 }
 // The source retains the actual startup composition and only proposes a
 // fresh trusted model inventory. It cannot remount other resident owners.
-class ManifestModelRefreshSource final : public HumanModelRefreshSource {
+class ManifestModelRefreshSource final {
     std::string path_;
     std::optional<std::string> system_;
     std::vector<p::manifest::Module> modules_;
@@ -212,7 +214,7 @@ class ManifestModelRefreshSource final : public HumanModelRefreshSource {
                                std::vector<p::manifest::Module> modules, std::uint64_t attempts)
         : path_(transfer::move(path)), system_(transfer::move(system)),
           modules_(ordered(transfer::move(modules))), attempts_(attempts) {}
-    HumanRefreshSourceRead read() const override {
+    HumanRefreshSourceRead read() const {
         auto candidate = deployment(path_);
         if (!candidate)
             return HumanRefreshSourceError::invalid_deployment;
@@ -227,14 +229,14 @@ class ManifestModelRefreshSource final : public HumanModelRefreshSource {
 // declarations may be refreshed, but changed on-disk images cannot claim
 // to be the already-loaded generation. Explicit deployment mode retains
 // its separately admitted image refresh path.
-class BundleModelRefreshSource final : public HumanModelRefreshSource {
+class BundleModelRefreshSource final {
     m::HostEndpointPolicyQuery initial_;
     std::uint64_t attempts_;
 
   public:
     BundleModelRefreshSource(m::HostEndpointPolicyQuery initial, std::uint64_t attempts)
         : initial_(transfer::move(initial)), attempts_(attempts) {}
-    HumanRefreshSourceRead read() const override {
+    HumanRefreshSourceRead read() const {
         auto bundle = read_native_bundle();
         if (!std::holds_alternative<BundleInventory>(bundle))
             return HumanRefreshSourceError::invalid_deployment;
@@ -284,11 +286,10 @@ class HumanDialogueHost::Impl {
             configuration_wait.emplace(*wait);
         return step;
     }
-    ConfigurationStep
-    begin_memory_read(ConfigurationQuery query,
-                      std::optional<memory::index_refresh::Request> refresh = {},
-                      std::unique_ptr<memory::index_refresh::Operation> operation = {},
-                      std::optional<memory::l3_inventory::SwapStatusQuery> swap = {}) {
+    ConfigurationStep begin_memory_read(ConfigurationQuery query,
+                                        std::optional<memory::index_refresh::Request> refresh,
+                                        port::Owner<memory::index_refresh::Operation> operation,
+                                        std::optional<memory::l3_inventory::SwapStatusQuery> swap) {
         namespace l3 = memory::l3_inventory;
         auto failure = [query](persistence::Failure value) -> ConfigurationStep {
             return ConfigurationReply{
@@ -398,14 +399,15 @@ HumanDelivery HumanDialogueHost::consume(DialogueJoiner* joiner, HumanEnvelope i
     if (!route.scope || !route.request || !text)
         return {route, HumanFailed{HumanError::invalid_input}};
     return {route, impl_->human->consume(impl_->owner.get(), joiner,
-                                         HumanLine{std::exchange(*text, {}), route.scope}, this)};
+                                         HumanLine{std::exchange(*text, {}), route.scope},
+                                         &configuration_slot_)};
 }
 HumanReply HumanDialogueHost::finish_side(DialogueJoiner* joiner, DialogueWait wait) {
     if (!impl_->admitted() || impl_->configuration_routes->can_close())
         return HumanFailed{HumanError::not_ready};
     if (!impl_->owner->side_waiting(wait.ticket, wait.fd))
         return HumanFailed{HumanError::turn, {}, DialogueFault{DialogueCode::stale}};
-    ConfigurationJoiner scoped(joiner, this);
+    ConfigurationJoiner scoped(joiner, &configuration_slot_);
     return human_text_result(
         scoped.finish_side(impl_->owner.get(), DialogueStep(transfer::move(wait))));
 }
@@ -595,7 +597,7 @@ ConfigurationStep HumanDialogueHost::begin_text_configuration(
     std::uint64_t ticket, ConfigurationQuery query,
     std::optional<m::cache_configuration::Patch> patch, bool cache_idle,
     std::optional<memory::index_refresh::Request> refresh,
-    std::unique_ptr<memory::index_refresh::Operation> operation,
+    port::Owner<memory::index_refresh::Operation> operation,
     std::optional<memory::l3_inventory::SwapStatusQuery> swap) {
     if (!impl_->text_admitted(ticket) || !impl_->configuration_routes || impl_->configuration_lease)
         return ConfigurationReply{ConfigurationUnavailable{}};
@@ -885,35 +887,43 @@ ConfigurationReply HumanDialogueHost::cache_configuration(m::cache_configuration
 struct HumanDialogueHost::Impl::Startup {
     std::unique_ptr<HumanDialogueHost> host;
     HumanHostStartup prepare(std::string root, std::optional<std::string> manifest,
-                             DialogueJoiner* joiner, bool stream, channel::LocalMountMode mode,
-                             std::vector<channel::ExternalChannelKind> external,
-                             channel::ExternalProviderSource source, bool review,
+                             DialogueJoiner* joiner, Channels channels, Session session,
                              std::optional<RuntimeRootLease> admitted,
-                             std::optional<InstalledOwnerRoster> installed,
-                             prompt::ToolGuidanceSource tool_guidance);
+                             std::optional<InstalledOwnerRoster> installed);
 };
-HumanHostStartup HumanDialogueHost::open(
-    std::string root, std::optional<std::string> manifest, DialogueJoiner* joiner, bool stream,
-    channel::LocalMountMode mode, std::vector<channel::ExternalChannelKind> external,
-    channel::ExternalProviderSource source, bool review, std::optional<RuntimeRootLease> admitted,
-    std::optional<InstalledOwnerRoster> installed, prompt::ToolGuidanceSource tool_guidance) {
-    Impl::Startup startup{storage::try_owner<HumanDialogueHost>(Construction{})};
-    return startup.prepare(transfer::move(root), transfer::move(manifest), joiner, stream, mode,
-                           transfer::move(external), source, review, transfer::move(admitted),
-                           transfer::move(installed), transfer::move(tool_guidance));
+HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::string> manifest,
+                                         DialogueJoiner* joiner) {
+    return open(transfer::move(root), transfer::move(manifest), joiner, false);
 }
-HumanHostStartup HumanDialogueHost::Impl::Startup::prepare(
-    std::string root, std::optional<std::string> manifest, DialogueJoiner* joiner, bool stream,
-    channel::LocalMountMode mode, std::vector<channel::ExternalChannelKind> external,
-    channel::ExternalProviderSource source, bool review, std::optional<RuntimeRootLease> admitted,
-    std::optional<InstalledOwnerRoster> installed, prompt::ToolGuidanceSource tool_guidance) {
+HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::string> manifest,
+                                         DialogueJoiner* joiner, bool stream) {
+    return open(transfer::move(root), transfer::move(manifest), joiner,
+                Channels{channel::LocalMountMode::recovery,
+                         {},
+                         channel::ExternalProviderSource::declared_manifest},
+                Session{stream, false, {}}, {}, {});
+}
+HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::string> manifest,
+                                         DialogueJoiner* joiner, Channels channels, Session session,
+                                         std::optional<RuntimeRootLease> admitted,
+                                         std::optional<InstalledOwnerRoster> installed) {
+    Impl::Startup startup{storage::try_owner<HumanDialogueHost>(Construction{})};
+    return startup.prepare(transfer::move(root), transfer::move(manifest), joiner,
+                           transfer::move(channels), transfer::move(session),
+                           transfer::move(admitted), transfer::move(installed));
+}
+HumanHostStartup
+HumanDialogueHost::Impl::Startup::prepare(std::string root, std::optional<std::string> manifest,
+                                          DialogueJoiner* joiner, Channels channels,
+                                          Session session, std::optional<RuntimeRootLease> admitted,
+                                          std::optional<InstalledOwnerRoster> installed) {
     if (!host || !host->impl_)
         return HumanStartupFailure{HumanStartupStage::allocation,
                                    p::Failure{p::Code::unavailable, ENOMEM}};
     auto* impl = host->impl_.get();
     const auto cache_control = installed ? installed->cache_control : CacheControlMount::configured;
     using Stage = HumanStartupStage;
-    auto fail = [impl](Stage stage, HumanStartupEvidence evidence = {}) -> HumanHostStartup {
+    auto fail = [impl](Stage stage, HumanStartupEvidence evidence) -> HumanHostStartup {
         return HumanStartupFailure{stage, transfer::move(evidence), impl->close()};
     };
     const bool preadmitted = admitted.has_value();
@@ -922,7 +932,7 @@ HumanHostStartup HumanDialogueHost::Impl::Startup::prepare(
     std::error_code ec;
     root.assign(std::filesystem::canonical(root, ec).string());
     if (ec || !std::filesystem::is_directory(root, ec) || ec)
-        return fail(Stage::root);
+        return fail(Stage::root, {});
     if (preadmitted) {
         if (!impl->guard->matches(root))
             return fail(Stage::root_lock, RuntimeLeaseFailure{RuntimeLeaseCode::replaced, 0});
@@ -936,17 +946,17 @@ HumanHostStartup HumanDialogueHost::Impl::Startup::prepare(
         return fail(Stage::endpoint_migration, *migration);
     auto artifact_state = plugin_storage_root(root, "artifact");
     if (!artifact_state)
-        return fail(Stage::database);
+        return fail(Stage::database, {});
     auto db = root + "/pal.sqlite3";
     if (!std::filesystem::is_regular_file(db, ec) || ec)
-        return fail(Stage::database);
+        return fail(Stage::database, {});
     std::optional<channel::ConfiguredChannelPlan> configured;
-    if (mode == channel::LocalMountMode::configured) {
+    if (channels.mode == channel::LocalMountMode::configured) {
         std::optional<channel::InstalledChannelRoster> roster;
         if (installed)
             roster.emplace(lease::access::make_ro(std::as_const(installed->declarations)));
-        auto selection = channel::configured_local_endpoint(root, transfer::move(external), source,
-                                                            transfer::move(roster));
+        auto selection = channel::configured_local_endpoint(
+            root, std::exchange(channels.external, {}), channels.source, transfer::move(roster));
         if (auto* refusal = std::get_if<channel::LocalSelectionFailure>(&selection))
             return fail(Stage::configured_channel, *refusal);
         configured.emplace(std::get<channel::ConfiguredChannelPlan>(transfer::move(selection)));
@@ -954,16 +964,16 @@ HumanHostStartup HumanDialogueHost::Impl::Startup::prepare(
     std::optional<Deployment> spec;
     if (manifest) {
         if (manifest->empty())
-            return fail(Stage::deployment);
+            return fail(Stage::deployment, {});
         manifest->assign(std::filesystem::absolute(*manifest, ec).lexically_normal().string());
         if (ec)
-            return fail(Stage::deployment);
+            return fail(Stage::deployment, {});
         auto declared = deployment(*manifest);
         if (!declared)
-            return fail(Stage::deployment);
+            return fail(Stage::deployment, {});
         spec.emplace(*transfer::move(declared));
         if (installed && spec->modules != installed->passive.modules)
-            return fail(Stage::deployment);
+            return fail(Stage::deployment, {});
     } else {
         auto loaded = read_native_bundle();
         if (std::holds_alternative<BundleFailure>(loaded))
@@ -985,24 +995,23 @@ HumanHostStartup HumanDialogueHost::Impl::Startup::prepare(
     char hostname[256]{};
     if (!user || !user->pw_name || gethostname(hostname, sizeof(hostname)) ||
         hostname[sizeof(hostname) - 1])
-        return fail(Stage::identity);
+        return fail(Stage::identity, {});
     std::string username(user->pw_name);
     std::vector<std::string> shapes;
     for (auto item = spec->query.shapes.cbegin(); item != spec->query.shapes.cend(); ++item)
         shapes.push_back(item->identity);
-    std::unique_ptr<HumanModelRefreshSource> refresh =
-        manifest
-            ? std::unique_ptr<HumanModelRefreshSource>(
-                  storage::try_owner<ManifestModelRefreshSource>(
-                      *manifest, spec->system, spec->modules, cfg->recovery_attempts))
-            : storage::try_owner<BundleModelRefreshSource>(spec->query, cfg->recovery_attempts);
+    port::Owner<HumanModelRefreshSource> refresh =
+        manifest ? port::create<HumanModelRefreshSource, ManifestModelRefreshSource>(
+                       *manifest, spec->system, spec->modules, cfg->recovery_attempts)
+                 : port::create<HumanModelRefreshSource, BundleModelRefreshSource>(
+                       spec->query, cfg->recovery_attempts);
     if (!refresh)
         return fail(Stage::allocation, p::Failure{p::Code::unavailable, ENOMEM});
-    impl->human.emplace(HumanSessionOptions{cfg->fallback_output, cfg->context_margin,
-                                            cfg->request_ms, cfg->compact_ms, stream, review,
-                                            cache_control, transfer::move(tool_guidance)});
+    impl->human.emplace(HumanSessionOptions{
+        cfg->fallback_output, cfg->context_margin, cfg->request_ms, cfg->compact_ms, session.stream,
+        session.review, cache_control, std::exchange(session.tool_guidance, {})});
     if (!impl->human->configure_identity(db, std::exchange(spec->system, {})))
-        return fail(Stage::identity_profile);
+        return fail(Stage::identity_profile, {});
     auto key = p::runtime_key::resolve(root, p::runtime_key::Policy::create_if_pristine);
     if (!key.failure.ok() || !key.key)
         return fail(Stage::key, key.failure);
@@ -1023,17 +1032,17 @@ HumanHostStartup HumanDialogueHost::Impl::Startup::prepare(
     auto* owner = impl->owner.get();
     auto started = joiner->finish(owner, owner->start());
     if (!started)
-        return fail(Stage::restore_wait);
+        return fail(Stage::restore_wait, {});
     if (std::holds_alternative<DialogueFault>(*started))
         return fail(Stage::restore, std::get<DialogueFault>(*transfer::move(started)));
     if (!std::holds_alternative<DialogueStarted>(*started))
-        return fail(Stage::restore);
+        return fail(Stage::restore, {});
     auto observed_epoch = owner->epoch();
     auto* initial_epoch = std::get_if<prompt::EpochObservation>(&observed_epoch);
     if (!initial_epoch)
         return fail(Stage::epoch, std::get<DialogueFault>(transfer::move(observed_epoch)));
-    if (!impl->human->initialize_identity(initial_epoch->cold(), joiner))
-        return fail(Stage::identity_profile);
+    if (!impl->human->initialize_identity(initial_epoch->cold(), joiner->receipts()))
+        return fail(Stage::identity_profile, {});
     auto access = owner->configure_secret_store({root, transfer::move(username), hostname});
     auto* closed = std::get_if<m::CloseResult>(&access);
     if (!closed)
@@ -1043,12 +1052,12 @@ HumanHostStartup HumanDialogueHost::Impl::Startup::prepare(
     auto settings =
         joiner->finish(owner, owner->control(m::settings::Configure{transfer::move(db)}));
     if (!settings)
-        return fail(Stage::settings);
+        return fail(Stage::settings, {});
     if (std::holds_alternative<DialogueFault>(*settings))
         return fail(Stage::settings, std::get<DialogueFault>(*transfer::move(settings)));
     auto* setting_receipt = std::get_if<DialogueControlReceipt>(&*settings);
     if (!setting_receipt)
-        return fail(Stage::settings);
+        return fail(Stage::settings, {});
     if (!std::holds_alternative<m::settings::Reply>(setting_receipt->value) ||
         !std::get<m::settings::Reply>(setting_receipt->value))
         return fail(Stage::settings, std::get<DialogueControlReceipt>(*transfer::move(settings)));
@@ -1064,16 +1073,16 @@ HumanHostStartup HumanDialogueHost::Impl::Startup::prepare(
     auto generation = published->generation;
     auto now = dialogue_timestamp();
     if (!now)
-        return fail(Stage::timestamp);
+        return fail(Stage::timestamp, {});
     auto capture = joiner->finish(
         owner, owner->control(m::HostCatalogueSettingsQuery{generation, false, *now}));
     if (!capture)
-        return fail(Stage::selection);
+        return fail(Stage::selection, {});
     if (std::holds_alternative<DialogueFault>(*capture))
         return fail(Stage::selection, std::get<DialogueFault>(*transfer::move(capture)));
     auto* receipt = std::get_if<DialogueControlReceipt>(&*capture);
     if (!receipt)
-        return fail(Stage::selection);
+        return fail(Stage::selection, {});
     auto* captured = std::get_if<m::HostCatalogueSettingsReceipt>(&receipt->value);
     if (!captured || captured->code != m::HostCatalogCode::ok || !captured->setting.view ||
         !captured->setting.storage || captured->setting.rejected_declaration)
@@ -1085,7 +1094,7 @@ HumanHostStartup HumanDialogueHost::Impl::Startup::prepare(
         return fail(Stage::memory_inspection, status);
     if (!impl->human->configure_refresh(transfer::move(refresh)) ||
         !impl->human->activate(generation))
-        return fail(Stage::control_routes);
+        return fail(Stage::control_routes, {});
     using Q = ConfigurationQuery;
     using D = configuration::Domain;
     std::vector<configuration::Declaration> declarations{

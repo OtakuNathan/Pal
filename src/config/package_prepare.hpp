@@ -34,5 +34,10 @@ struct InstallBusy {};
 using Preparation = std::variant<ir::Json, Failure, InstallBusy>;
 // Worker side only. The caller owns cancellation through the final publication.
 [[nodiscard]] Preparation prepare(std::string root, job::Prepare request, PreparePorts ports,
-                                  std::stop_token stop = {});
+                                  std::stop_token stop);
+[[nodiscard]] inline Preparation prepare(std::string root, job::Prepare request,
+                                         PreparePorts ports) {
+    return prepare(transfer::move(root), transfer::move(request), transfer::move(ports), {});
+}
+
 }

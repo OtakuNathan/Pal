@@ -48,7 +48,7 @@ inline std::string normalize_url(std::string input) noexcept {
 }
 // Configuration has already passed the embedding URL policy. Do not
 // change provider identity when a role disables its local endpoint.
-inline Result<Routes> routes(config::RuntimeConfig config, bool remote_only = false) noexcept {
+inline Result<Routes> routes(config::RuntimeConfig config, bool remote_only) noexcept {
     auto cooldown = routing::millis(config.embedding_ollama_fallback_cooldown_seconds);
     auto remote = routing::millis(config.embedding_ollama_remote_timeout_seconds);
     auto local = routing::millis(config.embedding_ollama_local_timeout_seconds);
@@ -77,6 +77,10 @@ inline Result<Routes> routes(config::RuntimeConfig config, bool remote_only = fa
         return Failure{Error::invalid_configuration};
     return result;
 }
+inline Result<Routes> routes(config::RuntimeConfig config) noexcept {
+    return routes(transfer::move(config), false);
+}
+
 struct Attempt {
     std::size_t index;
     std::variant<Failure, http::Failure> error;
@@ -87,25 +91,22 @@ struct Delivery {
     std::optional<std::size_t> selected;
     Outcome result;
 };
-struct RouteReply {
-    virtual void finish(PoolAccess, Delivery) noexcept = 0;
-    virtual ~RouteReply() = default;
-};
+using RouteReply = port::Completion<PoolAccess, Delivery>;
 namespace routing {
 struct Work {
     Routes plan;
     std::vector<std::size_t> order;
     std::vector<Attempt> failures;
-    std::unique_ptr<RouteReply> reply;
+    port::Owner<RouteReply> reply;
     std::vector<std::string> texts;
     std::optional<std::string> digest;
     std::size_t dimension;
 };
 inline void dispatch(PoolAccess, Work) noexcept;
-struct Receipt final : Completion {
+struct Receipt final {
     flux_foundry::inplace_t<Work> pending;
     explicit Receipt(Work incoming) noexcept : pending(transfer::move(incoming)) {}
-    void finish(PoolAccess pool, Outcome result) noexcept override {
+    void finish(PoolAccess pool, Outcome result) noexcept {
         auto work = pending.steal();
         auto index = work.order[work.failures.size()];
         std::optional<std::size_t> selected;
@@ -141,13 +142,13 @@ inline void dispatch(PoolAccess pool, Work work) noexcept {
                 work.failures.size() + 1 == work.order.size() ? std::exchange(work.texts, {})
                                                               : work.texts,
                 work.dimension};
-    auto resume = std::make_unique<Receipt>(transfer::move(work));
+    auto resume = port::make<Completion, Receipt>(transfer::move(work));
     submit(transfer::move(pool), transfer::move(batch), transfer::move(resume));
 }
 }
 inline void submit(PoolAccess pool, Routes plan, std::vector<std::string> texts,
                    std::optional<std::string> digest, std::size_t dimension,
-                   std::unique_ptr<RouteReply> reply) noexcept {
+                   port::Owner<RouteReply> reply) noexcept {
     auto order = plan.candidates(Clock::now());
     if (order.empty())
         return reply->finish(transfer::move(pool),

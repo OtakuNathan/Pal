@@ -9,8 +9,9 @@
 
 namespace pal::native_v1::transport_detail {
 template <class Output> struct Receiver {
-    virtual void resume(Output) noexcept = 0;
-    virtual ~Receiver() = default;
+    // Address tag only. A pin always releases the exact concrete type.
+  protected:
+    ~Receiver() = default;
 };
 
 // Admission consumes one delivery right. An FF frame already has its own
@@ -18,14 +19,27 @@ template <class Output> struct Receiver {
 // Rejection, cancellation and completed delivery each consume the same pin.
 template <class Output> class ReceiverPin {
     using Sink = Receiver<Output>;
-    struct Credit {
-        Sink* target{};
-        void (*release)(Sink*) noexcept {};
+    struct Operations {
+        void (*resume)(Sink*, Output) noexcept;
+        void (*release)(Sink*) noexcept;
     };
-    std::unique_ptr<Sink> once_;
-    Credit credit_{};
-    ReceiverPin(std::unique_ptr<Sink> once, Credit credit) noexcept
-        : once_(transfer::move(once)), credit_(credit) {}
+    template <class T, bool Intrusive>
+    static constexpr Operations ops{
+        [](Sink* target, Output value) noexcept {
+            static_assert(noexcept(static_cast<T*>(target)->resume(transfer::move(value))));
+            static_cast<T*>(target)->resume(transfer::move(value));
+        },
+        [](Sink* target) noexcept {
+            if constexpr (Intrusive)
+                static_cast<T*>(target)->release();
+            else {
+                std::unique_ptr<T> retiring(static_cast<T*>(target));
+            }
+        }};
+    Sink* target_{};
+    Operations const* operations_{};
+    ReceiverPin(Sink* target, Operations const* operations) noexcept
+        : target_(target), operations_(operations) {}
 
   public:
     ReceiverPin() noexcept = default;
@@ -33,25 +47,25 @@ template <class Output> class ReceiverPin {
     ReceiverPin& operator=(ReceiverPin const&) = delete;
     ReceiverPin& operator=(ReceiverPin&&) = delete;
     ReceiverPin(ReceiverPin&& other) noexcept
-        : once_(std::exchange(other.once_, nullptr)), credit_(std::exchange(other.credit_, {})) {}
+        : target_(std::exchange(other.target_, nullptr)), operations_(other.operations_) {}
     ~ReceiverPin() noexcept {
-        if (credit_.target)
-            credit_.release(credit_.target);
+        if (target_)
+            operations_->release(target_);
     }
     explicit operator bool() const noexcept {
-        return once_ || credit_.target;
+        return target_ != nullptr;
     }
     template <class T>
         requires std::derived_from<T, Sink>
     static ReceiverPin own(std::unique_ptr<T> sink) noexcept {
-        return ReceiverPin(transfer::move(sink), {});
+        return ReceiverPin(sink.release(), &ops<T, false>);
     }
     template <class F> static ReceiverPin callback(F fn) noexcept {
         static_assert(std::is_nothrow_move_constructible_v<F>);
         struct Callback final : Sink {
             F handler;
             explicit Callback(F f) noexcept : handler(transfer::move(f)) {}
-            void resume(Output value) noexcept override {
+            void resume(Output value) noexcept {
                 handler(transfer::move(value));
             }
         };
@@ -67,20 +81,18 @@ template <class Output> class ReceiverPin {
         if (!frame)
             return {};
         frame->retain();
-        return ReceiverPin({},
-                           Credit{frame, [](Sink* s) noexcept { static_cast<T*>(s)->release(); }});
+        return ReceiverPin(frame, &ops<T, true>);
     }
     // Detach before invoking arbitrary code. A callback may admit another
     // operation or close the original pool on this very stack.
     [[nodiscard]] ReceiverPin take() noexcept {
-        return ReceiverPin(std::exchange(once_, nullptr), std::exchange(credit_, {}));
+        return ReceiverPin(std::exchange(target_, nullptr), operations_);
     }
     void resume(Output value) && noexcept {
         auto keep = take();
         if (!keep)
             std::terminate();
-        auto* target = keep.once_ ? keep.once_.get() : keep.credit_.target;
-        target->resume(transfer::move(value));
+        keep.operations_->resume(keep.target_, transfer::move(value));
     }
 };
 }

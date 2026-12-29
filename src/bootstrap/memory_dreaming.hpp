@@ -72,7 +72,7 @@ inline NativeToolSpec declaration(std::string root, NativeToolExecutionHost::Rev
                                     terminal = transfer::move(terminal)](ToolCallRequest request,
                                                                          NativeToolDone done) {
         auto finish = [call = std::exchange(request.call_id, {}), done = transfer::move(done)](
-                          std::string text, InvocationReceipt receipt, bool missing = false) {
+                          std::string text, InvocationReceipt receipt, bool missing) {
             BuiltinToolReply output{"builtin:memory", call, "manage_memory_dreaming"};
             if (receipt.kind == InvocationKind::complete) {
                 auto display = "Dreaming:\n" + text;
@@ -102,7 +102,8 @@ inline NativeToolSpec declaration(std::string root, NativeToolExecutionHost::Rev
         if (auto detail = invalid_argument(&args); !detail.empty())
             return finish("manage_memory_dreaming: " + std::string(detail),
                           {InvocationKind::rejected, ir::Effect::not_started,
-                           execution::Retry::correct_input});
+                           execution::Retry::correct_input},
+                          false);
         auto op = args.value("operation", std::string("status"));
         bool read = op == "config" || op == "report" || op == "status";
         bool preview = op == "start" && args.value("dry_run", false);
@@ -112,7 +113,8 @@ inline NativeToolSpec declaration(std::string root, NativeToolExecutionHost::Rev
             if (RAND_bytes(bytes.data(), bytes.size()) != 1)
                 return finish("Preview identity unavailable.",
                               {InvocationKind::failed, ir::Effect::not_started,
-                               execution::Retry::reconcile_first});
+                               execution::Retry::reconcile_first},
+                              false);
             std::string id;
             constexpr char digits[] = "0123456789abcdef";
             for (auto b : bytes) {
@@ -128,7 +130,7 @@ inline NativeToolSpec declaration(std::string root, NativeToolExecutionHost::Rev
              path = transfer::move(path)](PluginControlReply reply) {
                 if (reply.ok && !path.empty())
                     return finish(Json{{"status", "started"}, {"dry_run_root", path}}.dump(),
-                                  {InvocationKind::complete, ir::Effect::applied});
+                                  {InvocationKind::complete, ir::Effect::applied}, false);
                 auto record = Json::parse(reply.text, nullptr, false);
                 if (reply.ok && record.is_object()) {
                     if (resume && record.contains("status") && record["status"] == "not_found")
@@ -143,23 +145,27 @@ inline NativeToolSpec declaration(std::string root, NativeToolExecutionHost::Rev
                                      (resume && record["status"] == "completed"));
                     return finish(record.dump(),
                                   {InvocationKind::complete,
-                                   read || observed ? ir::Effect::none : ir::Effect::applied});
+                                   read || observed ? ir::Effect::none : ir::Effect::applied},
+                                  false);
                 }
                 if (reply.ok && reply.text.starts_with("Invalid dreaming configuration:"))
                     return finish(std::exchange(reply.text, {}),
                                   {InvocationKind::rejected, ir::Effect::not_started,
-                                   execution::Retry::correct_input});
+                                   execution::Retry::correct_input},
+                                  false);
                 finish("Dreaming operation failed.",
                        {InvocationKind::failed,
                         read ? ir::Effect::not_started : ir::Effect::unknown,
-                        execution::Retry::reconcile_first});
+                        execution::Retry::reconcile_first},
+                       false);
             },
             preview ? terminal : PluginControlDone{});
         if (code != Enqueue::queued)
             finish(code == Enqueue::closed ? "Dreaming is only available on the main Pal runtime."
                                            : "Dreaming service busy.",
                    {InvocationKind::failed, ir::Effect::not_started,
-                    execution::Retry::reconcile_first});
+                    execution::Retry::reconcile_first},
+                   false);
     }};
     NativeToolSpec tool{ToolSchedule::serial,
                         {alias, description, transfer::move(schema)},

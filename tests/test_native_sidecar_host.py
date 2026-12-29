@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 
 import pytest
@@ -41,6 +42,46 @@ print(json.dumps([
 """, prefix / "lib/pal-native",
         ])
         assert json.loads(manifest) == [methods, functions]
+
+
+def test_sidecar_typed_arguments_and_binary_receipts():
+    if prefix := os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX"):
+        python = Path(prefix) / "bin/python"
+        directory = Path(prefix) / "lib/pal-native"
+    elif build := os.environ.get("PAL_NATIVE_MODEL_BUILD"):
+        python = Path(sys.executable)
+        directory = Path(build)
+        if not (directory / "_pal_sidecar.so").exists():
+            pytest.skip("requires native sidecar image")
+    else:
+        pytest.skip("requires native sidecar image")
+    subprocess.run([python, "-I", "-B", "-c", r"""
+import sys
+sys.path.insert(0, sys.argv[1])
+import _pal_sidecar as api
+
+channel, serial, payload = 2**64 - 2, 2**63 + 1, b"before\x00after\xff"
+packet = api.peer_request(channel, serial, payload)
+assert api.unpack(packet) == (api.Peer, channel, serial, payload)
+for success in (True, False):
+    response = api.respond(api.Peer, channel, serial, success, payload)
+    accepted, body = api.peer_receipt(channel, serial, response)
+    assert accepted is success and body == payload
+
+def rejected(expected, method, *args):
+    try:
+        method(*args)
+    except expected:
+        return
+    raise AssertionError(method.__name__)
+
+rejected(TypeError, api.peer_request, channel, serial)
+for invalid in ("text", bytearray(payload), memoryview(payload)):
+    rejected(TypeError, api.peer_request, channel, serial, invalid)
+rejected(ValueError, api.peer_request, channel, serial, b"x" * 1048577)
+rejected(ValueError, api.peer_receipt, channel, serial + 1, response)
+rejected(ValueError, api.unpack, b"invalid")
+""", directory.absolute()], check=True, timeout=15)
 
 
 def install(root, config, *, source=FIXTURE):
@@ -179,24 +220,24 @@ def test_installed_builtin_services(tmp_path, scenario):
         items = [item if isinstance(item, str) else "".join(part["text"] for part in item) for item in replies]
         assert len(items) == len(actions), items
         if scenario == "file":
-            assert "+after" in items[0] and "after" in items[2] and "EDIT_FAILED" in items[3], items
+            assert items[0] == "Done" and "after" in items[2] and "EDIT_FAILED" in items[3], items
             assert "NOT_READ" in items[1] or "PARTIAL_READ" in items[1], items
-            assert "+replaced" in items[5] and path.read_text() == "replaced\n", items
+            assert items[5] == "Done" and path.read_text() == "replaced\n", items
         if scenario == "guard":
             assert "multiple matches" in items[0] and "around line 999" in items[0], items
             assert "immutable_result_snapshot" in items[1] and snapshot.read_text() == "before\n", items
-            assert "multiple matches" in items[2] and "+middle" in items[2], items
+            assert "multiple matches" in items[2] and "+middle" not in items[2] and '"index":0' in items[2], items
             assert path.read_text() == "before\nmiddle\nbefore\n"
         if scenario == "long":
             assert "snapshot_id" in items[0] and "before" not in items[0]
-            assert "+after" in items[1] and "after" in items[2] and "EDIT_FAILED" in items[3], items[1:]
+            assert items[1] == "Done" and "after" in items[2] and "EDIT_FAILED" in items[3], items[1:]
         if scenario == "stale":
-            assert "+after" in items[1] and "external edit" in items[2], items
+            assert items[1] == "Done" and "external edit" in items[2], items
             assert path.read_text() == "after\nexternal edit\n"
         if scenario == "shell":
-            assert "first" in items[0] and "warning" in items[0] and "exit_code: 7" in items[1], items
+            assert items[0] == "stdout:\nfirst\nstderr:\nwarning" and "exit_code: 7" in items[1], items
             assert "timed out" in items[2] and all("never" not in item for item in items[3:6]), items
-            assert "command exited with code 0" in items[-1], items
+            assert items[-1] == "Done", items
     finally:
         server.shutdown()
         server.server_close()

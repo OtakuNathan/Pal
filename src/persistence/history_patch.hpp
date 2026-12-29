@@ -196,7 +196,7 @@ inline Outcome<HistoryPatch> prepare_history(Json shell, Json capture, Json cons
             patch.operations.push_back(Json::array(
                 {static_cast<unsigned>(DeltaKind::set), transfer::move(path), item->second}));
         else
-            changes(&*old, &item->second, &path, &patch.operations);
+            changes(&*old, &item->second, &path, &patch.operations, DeltaScope::complete);
     }
     return {{}, transfer::move(patch)};
 }

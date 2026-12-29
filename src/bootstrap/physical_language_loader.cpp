@@ -1,4 +1,7 @@
+#include "../include/pal_native/stdio_line.hpp"
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/interop/posix/symbol.hpp"
+#include "../include/pal_native/interop/posix/loader/credit.hpp"
 #include "../include/pal_native/storage/owner.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "mounted_review.hpp"
@@ -26,11 +29,11 @@ constexpr std::size_t max_descriptor = 1024 * 1024, max_count = 64;
 struct Registry {
     LanguageRuntimeOptions runtime;
     std::vector<PythonProviderRegistration> providers;
-    std::vector<ReviewProviderRegistration> reviews;
+    std::vector<ReviewProviderRegistration> reviews{};
 };
 std::optional<std::string> read_descriptor(std::string path) noexcept {
-    persistence::Descriptor file(
-        ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW));
+    persistence::Descriptor file(::pal::native_v1::posix::open_file(
+        path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW));
     struct stat info{};
     if (!file.valid() || ::fstat(file.get(), &info) || !S_ISREG(info.st_mode) || info.st_size < 0 ||
         static_cast<std::uint64_t>(info.st_size) > max_descriptor)
@@ -180,11 +183,11 @@ std::optional<Registry> parse_registry(std::string text) {
 }
 // The host owns this lazy loader; it never links or initializes CPython
 // without a selected physical provider, even with a configured registry.
-class DynamicLanguagePorts final : public LanguagePortFactory {
+class DynamicLanguagePorts final {
     std::string image_;
     LanguageRuntimeOptions options_;
-    void* library_ = nullptr; // OS dynamic loader ABI handle
-    std::unique_ptr<LanguagePortFactory> ports_;
+    interop::Library library_;
+    port::Owner<LanguagePortFactory> ports_;
     bool failed_ = false;
     bool initialize() noexcept {
         if (ports_)
@@ -192,27 +195,27 @@ class DynamicLanguagePorts final : public LanguagePortFactory {
         if (failed_)
             return false;
         failed_ = true;
-        persistence::Descriptor pinned(
-            ::open(image_.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW));
+        persistence::Descriptor pinned(::pal::native_v1::posix::open_file(
+            image_.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW));
         struct stat before{};
         if (!pinned.valid() || ::fstat(pinned.get(), &before) || !S_ISREG(before.st_mode) ||
             before.st_size <= 0)
             return refuse("image missing or not regular");
         // CPython extension modules resolve libpython symbols through the
         // process namespace; only this fixed bundle image is promoted.
-        library_ = ::dlopen(image_.c_str(), RTLD_NOW | RTLD_GLOBAL);
-        if (!library_)
+        if (!library_.open(image_.c_str(), RTLD_NOW | RTLD_GLOBAL))
             return refuse("image load refused");
         // libpython may register thread-specific destructors at dlopen, even
         // before make or interpreter initialization. Keep only the runtime code
         // mapped through thread exit. The adapter still follows ordinary dlclose.
         // Resolve the actual dependency, never a guessed Python path or version.
-        if (auto* symbol = ::dlsym(library_, "Py_IsInitialized")) {
+        if (auto symbol = library_.entry<int (*)()>("Py_IsInitialized")) {
             Dl_info python{};
-            void* runtime = nullptr;
-            if (::dladdr(symbol, &python) && python.dli_fname)
-                runtime = ::dlopen(python.dli_fname, RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE);
-            if (!runtime || ::dlclose(runtime)) {
+            interop::Library runtime;
+            if (!interop::image_location(symbol, &python) || !python.dli_fname ||
+                !runtime.open(python.dli_fname, RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE) ||
+                !runtime.close()) {
+                library_.quarantine();
                 // Unloading now could invalidate a destructor. Refuse startup and
                 // retain this handle until process exit just as for an unjoined port.
                 std::fputs(
@@ -221,7 +224,7 @@ class DynamicLanguagePorts final : public LanguagePortFactory {
                 return false;
             }
         }
-        auto entry = interop::symbol<PhysicalLanguageEntry>(library_, physical_language_symbol);
+        auto entry = library_.entry<PhysicalLanguageEntry>(physical_language_symbol);
         if (!entry)
             return refuse("entry symbol absent");
         Dl_info loaded{};
@@ -245,36 +248,37 @@ class DynamicLanguagePorts final : public LanguagePortFactory {
         return true;
     }
     bool refuse(char const* reason) noexcept {
-        std::fprintf(stderr, "Native physical language: %s\n", reason);
-        if (library_ && ::dlclose(std::exchange(library_, nullptr)))
+        stdio::line(stderr, {"Native physical language: ", reason});
+        if (!library_.close())
             std::fputs("Native physical language: image cleanup refused\n", stderr);
         return false;
     }
 
   public:
+    bool observes() const noexcept {
+        return true;
+    }
     DynamicLanguagePorts(std::string image, LanguageRuntimeOptions options)
         : image_(transfer::move(image)), options_(transfer::move(options)) {}
-    std::unique_ptr<HumanQueuePort> create(std::string module, std::string ticket,
-                                           channel::CommandMenu menu,
-                                           ChannelGeneration generation) noexcept override {
+    port::Owner<HumanQueuePort> create(std::string module, std::string ticket,
+                                       channel::CommandMenu menu,
+                                       ChannelGeneration generation) noexcept {
         if (!initialize())
             return {};
         return ports_->create(transfer::move(module), transfer::move(ticket), transfer::move(menu),
                               transfer::move(generation));
     }
-    bool refresh_channel_menu(ChannelGeneration generation,
-                              channel::CommandMenu menu) noexcept override {
+    bool refresh_channel_menu(ChannelGeneration generation, channel::CommandMenu menu) noexcept {
         return ports_ &&
                ports_->refresh_channel_menu(transfer::move(generation), transfer::move(menu));
     }
-    ChannelRelease release_channel(std::string module,
-                                   ChannelGeneration generation) noexcept override {
+    ChannelRelease release_channel(std::string module, ChannelGeneration generation) noexcept {
         return ports_ ? ports_->release_channel(transfer::move(module), transfer::move(generation))
                       : ChannelRelease::failed;
     }
-    std::unique_ptr<ReviewProviderFactory> create_review(std::string module,
-                                                         ReviewProviderSelection selection,
-                                                         bool index_refresh) noexcept override {
+    port::Owner<ReviewProviderFactory> create_review(std::string module,
+                                                     ReviewProviderSelection selection,
+                                                     bool index_refresh) noexcept {
         if (!initialize())
             return {};
         if (!has_native_review_image(module, selection.provider))
@@ -283,34 +287,33 @@ class DynamicLanguagePorts final : public LanguagePortFactory {
         return mounted_review::mount(transfer::move(selection), index_refresh,
                                      ports_->archive_tokenizer());
     }
-    std::unique_ptr<ReviewSourceOperation>
-    create_bunshin_review_source(std::string root) noexcept override {
+    port::Owner<ReviewSourceOperation> create_bunshin_review_source(std::string root) noexcept {
         if (!initialize())
             return {};
         return ports_->create_bunshin_review_source(transfer::move(root));
     }
-    std::function<bool(std::string)> observation_port(std::string root) noexcept override {
+    std::function<bool(std::string)> observation_port(std::string root) noexcept {
         if (!initialize())
             return {};
         return ports_->observation_port(transfer::move(root));
     }
-    ArchiveTokenizer archive_tokenizer() noexcept override {
+    ArchiveTokenizer archive_tokenizer() noexcept {
         if (!initialize())
             return {};
         return ports_->archive_tokenizer();
     }
-    ToolFacetScope create_tool_facet(std::string root, ToolFacetMount mount) noexcept override {
+    ToolFacetScope create_tool_facet(std::string root, ToolFacetMount mount) noexcept {
         if (!initialize())
             return {};
         return ports_->create_tool_facet(transfer::move(root), transfer::move(mount));
     }
-    std::unique_ptr<PluginTextPort> create_text(std::string token) noexcept override {
+    port::Owner<PluginTextPort> create_text(std::string token) noexcept {
         // A text mailbox belongs to an already attached facet.
         if (!ports_)
             return {};
         return ports_->create_text(transfer::move(token));
     }
-    bool retire(bool all_joined) noexcept override {
+    bool retire(bool all_joined) noexcept {
         if (!ports_)
             return all_joined && !failed_;
         if (!ports_->retire(all_joined)) {
@@ -319,13 +322,16 @@ class DynamicLanguagePorts final : public LanguagePortFactory {
             return false;
         }
         ports_.reset();
-        if (library_ && ::dlclose(std::exchange(library_, nullptr))) {
+        if (!library_.close()) {
             std::fputs("Native physical language: image retirement refused\n", stderr);
             return false;
         }
         return true;
     }
-    ~DynamicLanguagePorts() override = default;
+    ~DynamicLanguagePorts() {
+        if (library_)
+            library_.quarantine();
+    }
 };
 }
 LanguageLoad load_physical_language_registry(std::string descriptor) noexcept {
@@ -340,8 +346,8 @@ LanguageLoad load_physical_language_registry(std::string descriptor) noexcept {
         return LanguageLoadCode::bundle;
     auto path = fs::path(std::get<std::string>(transfer::move(located))) /
                 PAL_NATIVE_PHYSICAL_LANGUAGE_FILENAME;
-    auto ports = storage::try_owner<DynamicLanguagePorts>(path.string(),
-                                                          std::exchange(registry->runtime, {}));
+    auto ports = port::create<LanguagePortFactory, DynamicLanguagePorts>(
+        path.string(), std::exchange(registry->runtime, {}));
     if (!ports)
         return LanguageLoadCode::allocation;
     auto factory = make_registered_language_factory(std::exchange(registry->providers, {}),

@@ -1,3 +1,5 @@
+#include "../include/pal_native/interop/posix/open/flags.hpp"
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "pal_native/read_range.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include "../include/pal_native/transfer.hpp"
@@ -20,7 +22,7 @@ namespace fs = std::filesystem;
 constexpr std::string_view protocol = "pal.sidecar.v1";
 constexpr std::size_t bound = 1048576;
 
-bool text(Json const* object, std::string_view key, std::size_t limit = 16384) noexcept {
+bool text(Json const* object, std::string_view key, std::size_t limit) noexcept {
     auto field = object->find(key);
     if (field == object->end() || !field->is_string())
         return false;
@@ -28,6 +30,10 @@ bool text(Json const* object, std::string_view key, std::size_t limit = 16384) n
     return name->size() <= limit && name->find('\0') == std::string::npos &&
            name->find_first_not_of(" \t\r\n") != std::string::npos;
 }
+bool text(Json const* object, std::string_view key) noexcept {
+    return text(object, key, 16384);
+}
+
 bool one_of(Json const* object, std::string_view key,
             std::initializer_list<std::string_view> allowed) noexcept {
     auto it = object->find(key);
@@ -150,8 +156,7 @@ bool authorized(Json const* row, std::string_view id, bool trusted) noexcept {
 }
 struct LaunchPaths {
     std::string root, site, python;
-    Plan prepare(ToolServiceProviders::Candidate installed, Json settings,
-                 bool physical = false) const {
+    Plan prepare(ToolServiceProviders::Candidate installed, Json settings, bool physical) const {
         auto const* id = &installed.id;
         auto third = installed.community_observer || installed.execution_extension;
         auto directory = physical ? root + "/channel/providers/" + *id
@@ -370,8 +375,8 @@ struct LaunchPaths {
 };
 }
 static std::optional<std::string> read_resource(std::string path) noexcept {
-    persistence::Descriptor file(
-        ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+    persistence::Descriptor file(::pal::native_v1::posix::open_file(
+        path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
     struct stat meta{};
     if (!file.valid() || ::fstat(file.get(), &meta) || !S_ISREG(meta.st_mode) ||
         meta.st_size <= 0 || static_cast<std::uint64_t>(meta.st_size) > bound)
@@ -454,7 +459,7 @@ Plan recheck(Installation const* state, ToolServiceProviders::Candidate const* o
     }
     auto candidate =
         LaunchPaths{state->root, state->site, state->runtime.python_executable}.prepare(
-            *owner, (*config)["providers"][*id]);
+            *owner, (*config)["providers"][*id], false);
     if (*id == state->tasks && state->model_access && std::holds_alternative<Provider>(candidate)) {
         auto* spec = &std::get<Provider>(candidate).spec;
         auto models = state->root + "/sidecars/.models";
@@ -509,7 +514,7 @@ std::variant<Declaration, std::string> tokenizer_launch(std::string root,
     }
     ToolServiceProviders::Candidate tokenizer{"archive_terms", "1"};
     auto plan = LaunchPaths{transfer::move(root), *site, runtime.python_executable}.prepare(
-        transfer::move(tokenizer), transfer::move(policy));
+        transfer::move(tokenizer), transfer::move(policy), false);
     if (std::holds_alternative<std::string>(plan))
         return std::get<std::string>(transfer::move(plan));
     auto spec = std::get<Provider>(transfer::move(plan)).spec;
@@ -589,7 +594,7 @@ Inventory discover(std::string root, LanguageRuntimeOptions runtime,
                     ::getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &bytes) ||
                     type != SOCK_SEQPACKET || ::getpeername(fd, &address, &size) ||
                     size < offsetof(sockaddr, sa_data) || address.sa_family != AF_UNIX ||
-                    ::fcntl(fd, F_SETFD, FD_CLOEXEC))
+                    !posix::close_on_exec(fd))
                     return "invalid private assignment editor capability";
                 cmd.assignment_fd = fd;
                 cmd.environment.emplace_back("PAL_BWRAP_COMPANION_FD=5");
@@ -752,7 +757,7 @@ Inventory discover(std::string root, LanguageRuntimeOptions runtime,
         }
         if (id == "execution")
             return "reserved provider identity";
-        auto value = paths.prepare(*entry, grant);
+        auto value = paths.prepare(*entry, grant, false);
         if (std::holds_alternative<std::string>(value))
             return std::get<std::string>(transfer::move(value));
         auto candidate = std::get<Provider>(transfer::move(value));

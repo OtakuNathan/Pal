@@ -2,7 +2,9 @@
 #include <Python.h>
 #include "../plugins/dreaming_image.hpp"
 #include "python_object.hpp"
+#include "python_arguments.hpp"
 #include "../include/pal_native/interop/posix/symbol.hpp"
+#include "../include/pal_native/interop/posix/loader/credit.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include <optional>
 #include <memory>
@@ -11,8 +13,7 @@ namespace {
 using namespace pal::native_v1::dreaming;
 using portal::image::Object;
 namespace transfer = pal::native_v1::transfer;
-using portal::image::Callback;
-constexpr auto tag = "pal.dreaming.v4";
+constexpr auto tag = "pal.dreaming.v5";
 PyObject* reply_text(std::string_view text) noexcept {
     if (text.size() > static_cast<std::size_t>(PY_SSIZE_T_MAX)) {
         PyErr_SetString(PyExc_OverflowError, "Dreaming reply too large");
@@ -21,18 +22,20 @@ PyObject* reply_text(std::string_view text) noexcept {
     return PyUnicode_FromStringAndSize(text.data(), static_cast<Py_ssize_t>(text.size()));
 }
 struct Mount {
-    void* handle{};
+    pal::native_v1::interop::Library handle;
     std::optional<Contract> contract;
     // The bound capsule pins Mount. Count physical calls under the GIL so a
     // concurrent release cannot unload the code while SQLite runs without it.
     std::size_t calls{};
-    explicit Mount(std::string path) : handle(dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL)) {}
+    explicit Mount(std::string path) : handle(path.c_str(), RTLD_NOW | RTLD_LOCAL) {}
     Mount(Mount const&) = delete;
     Mount& operator=(Mount const&) = delete;
     bool close() noexcept {
-        if (handle && dlclose(handle))
+        // A consumed loader credit with a surviving contract records a failed release.
+        if (!handle)
+            return !contract;
+        if (!handle.close())
             return false;
-        handle = nullptr;
         contract.reset();
         return true;
     }
@@ -46,10 +49,10 @@ struct Mount {
 void release(PyObject* capsule) noexcept {
     std::unique_ptr<Mount> reclaim(static_cast<Mount*>(PyCapsule_GetPointer(capsule, tag)));
 }
-constexpr auto plan_tag = "pal.dreaming.batch.v4";
+constexpr auto plan_tag = "pal.dreaming.batch.v5";
 struct BoundPlan {
     Object owner;
-    std::unique_ptr<BatchPlan> plan;
+    PlanOwner plan;
     void finish() noexcept {
         if (!plan)
             return;
@@ -72,7 +75,7 @@ PyObject* step_plan(PyObject* capsule, PyObject* arg) noexcept {
         return nullptr;
     if (arg == Py_None) {
         bound->finish();
-        return Py_BuildValue("");
+        return ::portal::image::none().release();
     }
     if (!bound->plan) {
         PyErr_SetString(PyExc_RuntimeError, "Dreaming plan retired");
@@ -83,7 +86,11 @@ PyObject* step_plan(PyObject* capsule, PyObject* arg) noexcept {
     if (!text)
         return nullptr;
     // Pure receipt reduction. No I/O, callbacks or GIL handoff.
-    auto result = bound->plan->resume(std::string(text, static_cast<std::size_t>(size)));
+    auto* mount = static_cast<Mount*>(PyCapsule_GetPointer(bound->owner.get(), tag));
+    if (!mount)
+        return nullptr;
+    auto result = mount->contract->resume(bound->plan.get(),
+                                          std::string(text, static_cast<std::size_t>(size)));
     if (result.status != Status::ok) {
         PyErr_SetString(result.status == Status::invalid ? PyExc_ValueError : PyExc_RuntimeError,
                         result.text.c_str());
@@ -97,20 +104,25 @@ PyObject* open_plan(PyObject* owner) noexcept {
     if (!plan)
         return PyErr_NoMemory();
     ++mount->calls;
-    auto bound = std::make_unique<BoundPlan>(Object(Py_NewRef(owner)), transfer::move(plan));
-    static Callback method{"resume", step_plan, METH_O};
-    return method.bind(transfer::move(bound), plan_tag, release_plan).release();
+    auto bound = ::pal::native_v1::storage::try_owner<BoundPlan>(portal::image::retain(owner),
+                                                                 transfer::move(plan));
+    if (!bound) {
+        --mount->calls;
+        return PyErr_NoMemory();
+    }
+    static constexpr PyMethodDef method{"resume", step_plan, METH_O, nullptr};
+    return ::portal::image::bind<&method>(transfer::move(bound), plan_tag, release_plan).release();
 }
-constexpr auto pin_tag = "pal.dreaming.pin.v4";
+constexpr auto pin_tag = "pal.dreaming.pin.v5";
 struct BoundPin {
     Object owner;
-    std::unique_ptr<CandidatePin> pin;
+    ReaderOwner pin;
     Receipt close() noexcept {
         if (!pin)
             return {Status::ok, {}};
-        auto result = pin->close();
-        pin.reset();
         auto* mount = static_cast<Mount*>(PyCapsule_GetPointer(owner.get(), tag));
+        auto result = mount->contract->close(pin.get());
+        pin.reset();
         --mount->calls;
         owner.reset();
         return result;
@@ -133,7 +145,7 @@ PyObject* close_pin(PyObject* capsule, PyObject*) noexcept {
         return nullptr;
     auto result = bound->close();
     if (result.status == Status::ok)
-        return Py_BuildValue("");
+        return ::portal::image::none().release();
     PyErr_SetString(PyExc_RuntimeError, result.text.c_str());
     return nullptr;
 }
@@ -149,19 +161,29 @@ PyObject* open_pin(PyObject* owner, std::string request) noexcept {
                         failure->text.c_str());
         return nullptr;
     }
-    auto bound =
-        std::make_unique<BoundPin>(Object(Py_NewRef(owner)), std::get<0>(transfer::move(result)));
-    static Callback method{"close", close_pin, METH_NOARGS};
-    return method.bind(transfer::move(bound), pin_tag, release_pin).release();
+    auto bound = ::pal::native_v1::storage::try_owner<BoundPin>(
+        portal::image::retain(owner), std::get<0>(transfer::move(result)));
+    if (!bound) {
+        --mount->calls;
+        return PyErr_NoMemory();
+    }
+    static constexpr PyMethodDef method{"close", close_pin, METH_NOARGS, nullptr};
+    return ::portal::image::bind<&method>(transfer::move(bound), pin_tag, release_pin).release();
 }
 PyObject* dispatch(PyObject* capsule, PyObject* args) noexcept {
     auto* mount = static_cast<Mount*>(PyCapsule_GetPointer(capsule, tag));
     if (!mount)
         return nullptr;
-    int action{};
-    char const* body{};
-    Py_ssize_t length{};
-    if (!PyArg_ParseTuple(args, "is#", &action, &body, &length))
+    namespace args_api = ::portal::image::arguments;
+    if (!args_api::arity(args, 2))
+        return nullptr;
+    auto selected = args_api::integer(PyTuple_GetItem(args, 0));
+    if (!selected)
+        return nullptr;
+    int action = *selected;
+    auto* raw = PyTuple_GetItem(args, 1);
+    auto body = args_api::text_or_bytes(raw);
+    if (!body)
         return nullptr;
     if (action == 0) {
         if (mount->calls) {
@@ -172,7 +194,7 @@ PyObject* dispatch(PyObject* capsule, PyObject* args) noexcept {
             PyErr_SetString(PyExc_RuntimeError, "Dreaming unload failed");
             return nullptr;
         }
-        return Py_BuildValue("");
+        return ::portal::image::none().release();
     }
     if (!mount->handle) {
         PyErr_SetString(PyExc_RuntimeError, "Dreaming generation retired");
@@ -180,7 +202,7 @@ PyObject* dispatch(PyObject* capsule, PyObject* args) noexcept {
     }
     if (action == static_cast<int>(Action::plan))
         return open_plan(capsule);
-    auto request = std::string(body, static_cast<std::size_t>(length));
+    auto request = *transfer::move(body);
     if (action == static_cast<int>(Action::pin_candidate))
         return open_pin(capsule, transfer::move(request));
     auto invoke = mount->contract->invoke;
@@ -223,27 +245,32 @@ PyObject* open_image(PyObject*, PyObject*) noexcept {
         PyErr_SetString(PyExc_ImportError, "Missing Dreaming image");
         return nullptr;
     }
-    auto owner = std::make_unique<Mount>(path);
+    auto owner = ::pal::native_v1::storage::try_owner<Mount>(path);
+    if (!owner)
+        return PyErr_NoMemory();
     if (!owner->handle) {
         PyErr_SetString(PyExc_ImportError, "Missing Dreaming image");
         return nullptr;
     }
     Dl_info loaded{};
-    auto entry = pal::native_v1::interop::symbol<Entry>(owner->handle, "pal_dreaming_v4", &loaded);
-    auto* table = entry && loaded.dli_fname && path == loaded.dli_fname ? entry() : nullptr;
-    if (!table || table->version != 4 || table->size != sizeof(Contract) || !table->invoke ||
-        !table->plan || !table->pin) {
+    auto entry = owner->handle.entry<Entry>("pal_dreaming_v5");
+    auto* table = entry && pal::native_v1::interop::image_location(entry, &loaded) &&
+                          loaded.dli_fname && path == loaded.dli_fname
+                      ? entry()
+                      : nullptr;
+    if (!table || table->version != contract_version || table->size != sizeof(Contract) ||
+        !table->invoke || !table->plan || !table->pin || !table->resume || !table->close) {
         PyErr_SetString(PyExc_ImportError, "Incompatible Dreaming image");
         return nullptr;
     }
     owner->contract.emplace(*table);
-    static Callback invoke{"invoke", dispatch, METH_VARARGS};
-    return invoke.bind(transfer::move(owner), tag, release).release();
+    static constexpr PyMethodDef invoke{"invoke", dispatch, METH_VARARGS, nullptr};
+    return ::portal::image::bind<&invoke>(transfer::move(owner), tag, release).release();
 }
-PyMethodDef methods[] = {{"open_image", open_image, METH_NOARGS, nullptr},
-                         {nullptr, nullptr, 0, nullptr}};
-portal::image::Module module{"_pal_dreaming", methods};
+constexpr std::array<PyMethodDef, 2> methods = {
+    {{"open_image", open_image, METH_NOARGS, nullptr}, {nullptr, nullptr, 0, nullptr}}};
+const portal::image::Module module{"_pal_dreaming", portal::image::abi::methods<&methods>()};
 }
 PyMODINIT_FUNC PyInit__pal_dreaming() {
-    return module.create().release();
+    return portal::image::instantiate<&module>().release();
 }

@@ -26,8 +26,8 @@ struct Step {
     Action action = Action::failed;
     std::uint64_t ticket{};
     std::size_t index{};
-    std::string module;
-    std::vector<std::string> failures;
+    std::string module{};
+    std::vector<std::string> failures{};
 };
 struct Receipt {
     Action action;

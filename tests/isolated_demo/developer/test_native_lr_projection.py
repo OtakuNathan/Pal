@@ -1083,3 +1083,344 @@ def test_responses_switch_reuses_only_admitted_closed_ranges(build, destination)
         assert rows[1]["reused"] >= 120000 and rows[1]["sealed"] < 10000
     else:
         assert rows[1]["reused"] == 0 and rows[1]["sealed"] >= 120000
+
+
+def satellite_fixture(build, repeats=1, body="你好 😀\n\"\\", *, timings=None):
+    from pal.shared.result_snapshot import ResultSnapshotRef
+    from pal.shared.tool_outcomes import EffectOutcome
+
+    early, late = "2026-12-28T15:59:59+00:00", "2026-12-28T16:00:01+00:00"
+
+    def dated(msg, when, **metadata):
+        return replace(msg, metadata={"conversation_timestamp": when, **metadata})
+
+    left = (dated(replace(text(MessageRole.USER, body, "u1"), semantic_kind="user_request"), early,
+                  conversation_origin="user"),
+            dated(text(MessageRole.ASSISTANT, "Authorization: Bearer fixture", "a1"), early))
+    sources = [{"message_id": f"src-{i}", "metadata": {"conversation_timestamp": when}, "conversation_text": word}
+               for i, (when, word) in enumerate(((early, "first"), (late, "second")))]
+    more = [dated(replace(text(MessageRole.USER, "first + second", "u2"), semantic_kind="user_interjection"),
+                  late, interjection_sources=sources)]
+    for i in range(repeats):
+        a, b = f"direct{i}", f"indirect{i}"
+        ref = ResultSnapshotRef(f"snapshot{i}", f"/fixture/{i}", "digest", 42, b, "partial")
+        more.extend([
+            dated(LLMMessageIR(MessageRole.ASSISTANT, (
+                ToolCallIR(a, "lookup", {"x": i}),
+                ToolCallIR(b, "call_tool", {"name": "read_file", "args": {"path": "test"}})),
+                message_id=f"call{i}"), late),
+            dated(LLMMessageIR(MessageRole.TOOL, (
+                ToolResultIR(a, "lookup", "ok", effect=EffectOutcome.NONE),
+                ToolResultIR(b, "call_tool", f"preview\nOutput snapshot: {ref.path}\nCoverage: partial.",
+                             ok=False, status="failed", effect=EffectOutcome.UNKNOWN, snapshot_refs=(ref,))),
+                message_id=f"result{i}"), late)])
+    more.append(dated(text(MessageRole.ASSISTANT, "complete reply", "a2"), late))
+    fields = {"conversation_tracking": True, "conversation_replies": [
+        {"source_message_id": "a2", "message_id": "delivery", "timestamp": late, "partial": True, "text": "complete"}]}
+    right = replace(tool_request(), messages=(text(MessageRole.USER, "summarize", "r"),))
+    steps = [entry("seal", right, segment=left, left_stamp=stamp(1)),
+             entry("extend", right, segment=tuple(more), left_stamp=stamp(2)),
+             dict(entry("reuse", right), capture_prefix=True), entry("full", right),
+             entry("full", replace(right, messages=left + tuple(more) + right.messages))]
+    if timings is not None:
+        steps.extend([entry("reuse", right), steps[4]] * 10)
+    metrics, seen = exchange(build, WireShape.OPENAI_RESPONSE, steps)
+    if timings is not None:
+        timings.extend((a["prepare_cpu_ns"], b["prepare_cpu_ns"])
+                       for a, b in zip(metrics[5::2], metrics[6::2], strict=True))
+        assert all(raw == seen[4] for raw in seen[5:])
+    assert seen[2] == seen[4]
+    blocks = [dict(chunk, segment=steps[i]["segment"], turn_id=f"turn-{i}", fields=fields if i else {})
+              for i, chunk in enumerate(metrics[2]["prefix_chunks"])]
+    assert len(blocks) == 2
+    return blocks, json.loads(seen[3]), seen[4]
+
+
+def satellite_source(blocks):
+    return [{k: block[k] for k in ("turn_id", "fields", "segment")} for block in blocks]
+
+
+def satellite_probe(build, root, action, data, *, driver="native_closed_wire_checkpoint_driver"):
+    result = subprocess.run([build / driver, action, root],
+                            input=json.dumps(data, ensure_ascii=False), text=True, capture_output=True, timeout=45)
+    assert result.returncode == 0, (action, result.stderr)
+    return json.loads(result.stdout)
+
+
+@pytest.mark.parametrize("reset", [False, True])
+def test_responses_satellite_archive(build, tmp_path, reset):
+    if not (build / "native_closed_wire_checkpoint_driver").exists():
+        pytest.skip("requires closed wire checkpoint driver")
+    blocks, right, full = satellite_fixture(build)
+    expected = []
+    for mode in ("ir", "sat", "checked", "receipt"):
+        root = tmp_path / mode
+        root.mkdir()
+
+        def invoke(action, data):
+            return satellite_probe(build, root, action, data)
+
+        if mode == "sat":
+            wrong = dict(blocks[0], wire=blocks[0]["wire"].replace("你好", "再见"))
+            assert invoke("sat-write", {"blocks": [wrong]}) == {"refusal": "unmatched"}
+        rail = "ir" if mode == "ir" else "sat"
+        source = blocks if mode == "sat" else satellite_source(blocks)
+        sizes = invoke(mode + "-write", {"blocks": source})
+        assert len(sizes) == 2
+        assert invoke(rail + "-load", {})["restore_ns"] > 0
+        if rail == "sat":
+            restored = invoke("read", right)
+            assert restored["request"].encode() == full
+            if mode == "sat":
+                oracle = (sizes, restored["index"])
+            else:
+                assert (sizes, restored["index"]) == oracle
+            first, second = [b["satellite"] for b in restored["index"]]
+            assert all("item" in row and "text" not in row for row in first["archive"])
+            assert {row["message_id"] for row in second["archive"] if "text" in row} == {
+                "src-0", "src-1", "delivery", "result0:indirect0"}
+            assert first["messages"][0]["origin"] == "user"
+            assert first["messages"][0]["timestamp"] == first["archive"][0]["timestamp"]
+            assert "snapshot0" not in restored["request"] and "src-0" not in restored["request"]
+            assert second["messages"][1]["end"] - second["messages"][1]["begin"] == 2
+            direct, indirect = second["tools"]
+            assert direct["ok"] and direct["alias"] == "lookup" and direct["effect"] == "none"
+            assert not indirect["ok"] and indirect["alias"] == "read_file" and indirect["effect"] == "unknown"
+            assert indirect["refs"][0]["snapshot_id"] == "snapshot0"
+        archive = root / "data/conversation-history"
+        rows = invoke(rail + "-stage", {"reset": reset})
+        assert not list(archive.glob("*.jsonl"))
+        assert invoke("advance", {"reset": reset})
+        if rail == "sat":
+            if archive.exists():
+                archive.rmdir()
+            archive.write_bytes(b"blocked")
+            assert not invoke("publish", {})["complete"]
+            archive.unlink()
+        assert invoke("publish", {})["complete"]
+        files = {f.name: f.read_bytes() for f in archive.glob("*.jsonl")}
+        assert len(files) == 2
+        assert invoke("publish", {})["complete"]
+        assert files == {f.name: f.read_bytes() for f in archive.glob("*.jsonl")}
+        normalized = {}
+        for name, raw in files.items():
+            header, records = raw.split(b"\n", 1)
+            info = json.loads(header)
+            assert info.pop("recorded_at")
+            normalized[name] = (info, records)
+        expected.append((rows, normalized))
+    assert all(pair == expected[0] for pair in expected[1:])
+    by_id = {row["message_id"]: row for row in rows}
+    assert by_id["u1"]["text"].startswith("你好")
+    assert by_id["a1"]["redacted"]
+    assert by_id["src-0"]["text"] == "first" and by_id["src-1"]["text"] == "second"
+    assert by_id["delivery"]["partial"] and by_id["delivery"]["text"] == "complete"
+    assert "External snapshot omitted" in by_id["result0:indirect0"]["text"]
+
+
+def test_satellite_semantic_handoff(build, tmp_path):
+    """Only the validated summary crosses the shape boundary."""
+    from http.client import HTTPConnection
+
+    if not (build / "native_closed_wire_checkpoint_driver").exists():
+        pytest.skip("requires closed wire checkpoint driver")
+    blocks, right, full = satellite_fixture(build)
+    assert len(satellite_probe(build, tmp_path, "receipt-write", {"blocks": satellite_source(blocks)})) == 2
+    restored = satellite_probe(build, tmp_path, "read", right)
+    document = {"schema": "pal.compaction.continuity.v1", "kind": "pal",
+                "summary": {"summary": "offline handoff"},
+                "continuity": {"constraints": [], "state": [], "decisions": [], "references": []},
+                "retained_result_refs": ["snapshot0"]}
+
+    class Summary(BaseHTTPRequestHandler):
+        def do_POST(self):
+            received = self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200 if received == full else 400)
+            self.end_headers()
+            self.wfile.write(json.dumps(document).encode())
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Summary) as server:
+        thread = threading.Thread(target=server.handle_request, daemon=True)
+        thread.start()
+        client = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        try:
+            client.request("POST", "/summary", body=restored["request"].encode())
+            response = client.getresponse()
+            assert response.status == 200
+            result = json.loads(response.read())
+        finally:
+            client.close()
+            thread.join(5)
+    invalid = result | {"retained_result_refs": ["missing"]}
+    assert "refusal" in satellite_probe(build, tmp_path, "summary", invalid)
+    assert satellite_probe(build, tmp_path, "read", right) == restored
+    rendered = satellite_probe(build, tmp_path, "summary", result)["summary"]
+    request = replace(tool_request(), messages=(text(MessageRole.USER, rendered, "summary"),))
+    _, (wire,) = exchange(build, WireShape.ANTHROPIC_MESSAGES, [entry("full", request)])
+    assert b"offline handoff" in wire and b"snapshot0" in wire and b"/fixture/" not in wire
+
+
+@pytest.mark.parametrize("shape", [WireShape.GEMINI_INTERACTIONS, WireShape.ANTHROPIC_MESSAGES,
+                                   WireShape.OPENAI_COMPLETION])
+def test_satellite_shape_receipts(build, tmp_path, shape):
+    from pal.llm.serde import message_from_payload
+
+    driver = f"native_closed_wire_{shape.value}_driver"
+    if not (build / driver).is_file():
+        pytest.skip("build native_closed_wire_probes")
+    blocks = satellite_source(satellite_fixture(build)[0])
+    # Keep both nested tool results indexable, including a non-ASCII string.
+    block = blocks[1]["segment"]
+    result = message_from_payload(block[2])
+    block[2] = message_to_payload(replace(result, parts=(result.parts[0],
+        replace(result.parts[1], content="结果 👋", snapshot_refs=()))))
+    left = tuple(message_from_payload(msg) for source in blocks for msg in source["segment"])
+    next_user = text(MessageRole.USER, "follow up", "right")
+    right = replace(tool_request(), messages=(next_user,))
+    _, (shell, full) = exchange(build, shape, [entry("full", right),
+                                              entry("full", replace(right, messages=left + (next_user,)))])
+    root = tmp_path / "wire"
+    root.mkdir()
+
+    def invoke(action, data):
+        return satellite_probe(build, root, action, data, driver=driver)
+
+    # A final user row can still merge with the next request.
+    unfinished = dict(blocks[0], segment=blocks[0]["segment"][:1])
+    assert invoke("receipt-write", {"blocks": [unfinished]}) == {"refusal": "unsupported"}
+    assert len(invoke("receipt-write", {"blocks": blocks})) == 2
+    if shape == WireShape.ANTHROPIC_MESSAGES:
+        assert invoke("read", {"messages": [{"role": "assistant"}]}) == {"refusal": "open_seam"}
+    restored = invoke("read", json.loads(shell))
+    assert restored["request"].encode() == full
+    second = restored["index"][1]["satellite"]
+    assert [t["alias"] for t in second["tools"]] == ["lookup", "read_file"]
+    assert all("item" in row for row in second["archive"] if row["role"] == "tool")
+    if shape == WireShape.ANTHROPIC_MESSAGES:
+        assert [(t["item"], t["block"]) for t in second["tools"]] == [(2, 0), (2, 1)]
+    original = tmp_path / "original"
+    original.mkdir()
+    assert len(satellite_probe(build, original, "ir-write", {"blocks": blocks})) == 2
+    rows = invoke("sat-stage", {"reset": False})
+    assert rows == satellite_probe(build, original, "ir-stage", {"reset": False})
+    assert any(row["text"] == "结果 👋" for row in rows)
+
+
+def receipt_driver(build, shape):
+    suffix = "checkpoint" if shape == WireShape.OPENAI_RESPONSE else shape.value
+    name = f"native_closed_wire_{suffix}_driver"
+    if not (build / name).is_file():
+        pytest.skip("build native_closed_wire_probes")
+    return name
+
+
+def receipt_turn(number, payload):
+    stamp = f"2026-12-29T06:00:{number:02d}+00:00"
+    fields = {"conversation_timestamp": stamp}
+    user = replace(text(MessageRole.USER, payload, f"user{number}"), semantic_kind="user_request", metadata=fields)
+    answer = replace(text(MessageRole.ASSISTANT, payload, f"answer{number}"), metadata=fields)
+    return {"turn_id": f"turn{number}", "fields": {}, "segment": list(map(message_to_payload, (user, answer)))}
+
+
+@pytest.mark.parametrize("shape", list(WireShape))
+def test_satellite_many_cuts_utf8_and_changed_tail(build, tmp_path, shape):
+    """Distinct positions with identical payloads must never collapse to a text lookup."""
+    from random import Random
+    from pal.llm.serde import message_from_payload
+
+    driver = receipt_driver(build, shape)
+    rng = Random(0xC105ED)
+    alphabet = ('中', '👩🏽‍💻', 'e\u0301', 'é', '\t', '\n', '\r', '"', '\\', '},{', ']}', '</item>', '🧪')
+    blocks = [receipt_turn(i, "same" if i % 3 == 0 else "".join(rng.choices(alphabet, k=i * 23)))
+              for i in range(13)]
+    left = tuple(message_from_payload(msg) for b in blocks for msg in b["segment"])
+    steps = []
+    for tail in ("right", "替换 R 🐈"):
+        right = (text(MessageRole.USER, tail, "new"),)
+        steps.extend(entry("full", replace(tool_request(), messages=messages)) for messages in (right, left + right))
+    _, bodies = exchange(build, shape, steps)
+
+    def invoke(action, data):
+        return satellite_probe(build, tmp_path, action, data, driver=driver)
+
+    sizes = invoke("receipt-write", {"blocks": blocks})
+    assert len(sizes) == len(blocks) and all(n > 0 for n in sizes)
+    for shell, full in zip(bodies[::2], bodies[1::2], strict=True):
+        restored = invoke("read", json.loads(shell))
+        assert restored["request"].encode() == full
+        assert len(restored["index"]) == len(blocks)
+        for i, row in enumerate(restored["index"]):
+            assert row["ordinal"] == i
+            assert row["parent"] == (f"cut-{i - 1}" if i else "")
+            assert row["satellite"]["turn"] == blocks[i]["turn_id"]
+            assert [record["item"] for record in row["satellite"]["archive"]] == [0, 1]
+    rows = invoke("sat-stage", {"reset": True})
+    assert [(r["message_id"], r["text"]) for r in rows] == [(m.message_id, m.parts[0].text) for m in left]
+    assert invoke("advance", {"reset": True})
+    assert invoke("publish", {})["complete"]
+
+
+@pytest.mark.parametrize("shape", list(WireShape))
+def test_satellite_rejected_extension_preserves_previous_cut(build, tmp_path, shape):
+    driver = receipt_driver(build, shape)
+    first = receipt_turn(0, "already committed")
+    bad = receipt_turn(1, "never committed")
+    bad["segment"][1]["message_id"] = bad["segment"][0]["message_id"]
+
+    def invoke(action, data):
+        return satellite_probe(build, tmp_path, action, data, driver=driver)
+
+    assert invoke("receipt-write", {"blocks": [first, bad]}) == {"refusal": "unmatched"}
+    assert invoke("sat-load", {})["restore_ns"] > 0
+    rows = invoke("sat-stage", {"reset": False})
+    assert [row["message_id"] for row in rows] == ["user0", "answer0"]
+    assert invoke("advance", {"reset": False})
+    assert invoke("publish", {})["complete"]
+    (daily,) = (tmp_path / "data/conversation-history").glob("*.jsonl")
+    assert b"never committed" not in daily.read_bytes()
+
+
+@pytest.mark.parametrize("shape", list(WireShape))
+def test_satellite_refuses_mispaired_tools_and_invalid_sources(build, tmp_path, shape):
+    from copy import deepcopy
+
+    driver = receipt_driver(build, shape)
+
+    def invoke(action, data):
+        return satellite_probe(build, tmp_path, action, data, driver=driver)
+
+    block = receipt_turn(0, "closed")
+    calls = LLMMessageIR(MessageRole.ASSISTANT, (
+        TextPartIR("inspect"), ToolCallIR("a", "lookup", {}), ToolCallIR("b", "lookup", {})), message_id="call")
+    results = LLMMessageIR(MessageRole.TOOL, (
+        ToolResultIR("a", "lookup", ""), ToolResultIR("b", "lookup", "ok")), message_id="result")
+    block["segment"][1:1] = [message_to_payload(calls), message_to_payload(results)]
+    assert invoke("receipt-write", {"blocks": []}) == {"refusal": "empty"}
+    assert invoke("receipt-write", {"blocks": [{}]}) == {"refusal": "invalid_source"}
+    for fault in ("missing", "unknown", "wrong_name", "duplicate", "reversed", "duplicate_call"):
+        broken = deepcopy(block)
+        parts = broken["segment"][2]["parts"]
+        if fault == "missing":
+            parts.pop()
+        elif fault == "unknown":
+            parts[1]["call_id"] = "missing"
+        elif fault == "wrong_name":
+            parts[1]["name"] = "different"
+        elif fault == "duplicate":
+            parts[1]["call_id"] = "a"
+        elif fault == "reversed":
+            parts.reverse()
+        else:
+            broken["segment"][1]["parts"][2]["call_id"] = "a"
+        assert invoke("receipt-write", {"blocks": [broken]}) == {"refusal": "unmatched"}, fault
+
+    assert len(invoke("receipt-write", {"blocks": [block]})) == 1
+    other = WireShape.OPENAI_RESPONSE if shape != WireShape.OPENAI_RESPONSE else WireShape.GEMINI_INTERACTIONS
+    assert satellite_probe(build, tmp_path, "sat-load", {}, driver=receipt_driver(build, other)) == {"refusal": "incompatible"}
+    rows = invoke("sat-stage", {"reset": False})
+    assert [row["text"] for row in rows if row["role"] == "tool"] == ["", "ok"]
+    assert next(row["text"] for row in rows if row["message_id"] == "call") == "inspect"
+    baseline = tmp_path / "baseline"
+    baseline.mkdir()
+    assert len(satellite_probe(build, baseline, "ir-write", {"blocks": [block]})) == 1
+    assert rows == satellite_probe(build, baseline, "ir-stage", {"reset": False})

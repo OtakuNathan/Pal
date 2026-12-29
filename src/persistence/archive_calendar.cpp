@@ -94,7 +94,7 @@ std::optional<DatePrefix> date_prefix(std::string_view value) noexcept {
 struct Clock {
     unsigned h{}, m{}, s{}, micros{};
 };
-std::optional<Clock> clock(std::string_view value, bool empty_fraction = false) noexcept {
+std::optional<Clock> clock(std::string_view value, bool empty_fraction) noexcept {
     auto h = digits(value, 0, 2);
     if (!h)
         return {};
@@ -171,7 +171,7 @@ std::optional<sys_time<microseconds>> instant(std::string_view value) noexcept {
         if (zone + 1 != tail.size())
             return {};
     } else {
-        auto parsed = clock(tail.substr(zone + 1));
+        auto parsed = clock(tail.substr(zone + 1), false);
         if (!parsed)
             return {};
         // Historical datetime normalizes offset components, but ignores a

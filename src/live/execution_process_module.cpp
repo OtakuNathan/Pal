@@ -90,11 +90,11 @@ template <> struct Codec<process::Poll> {
 };
 }
 namespace {
-portal::image::Module definition{"_pal_execution_process", nullptr, 0};
+const portal::image::Module definition{"_pal_execution_process", nullptr, 0};
 }
 PyMODINIT_FUNC PyInit__pal_execution_process() {
     return portal::image::create<portal::exports::LocalProcess>(
-        definition.create(), [](PyObject* module) {
+        portal::image::instantiate<&definition>(), [](PyObject* module) {
             return PyModule_AddIntConstant(module, "EXECUTION_PROCESS_VERSION", 1) == 0;
         });
 }

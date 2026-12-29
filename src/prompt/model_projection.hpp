@@ -14,7 +14,7 @@ struct ModelProjectionInput {
     std::string source, turn;
     history::TableNumber active;
     history::ProjectionScope scope = history::ProjectionScope::ordinary;
-    std::string dynamic_id;
+    std::string dynamic_id{};
 };
 struct ModelPreparationInput {
     ModelProjectionInput history;

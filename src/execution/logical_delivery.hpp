@@ -24,7 +24,7 @@ struct MergedFragments {
     Fragments fragments;
     std::vector<Line> completed;
 };
-inline Ranges merge_ranges(Ranges input, bool zero_based = false) {
+inline Ranges merge_ranges(Ranges input, bool zero_based) {
     Ranges normalized;
     normalized.reserve(input.size());
     for (auto [start, end] : input) {
@@ -94,9 +94,9 @@ struct Delivery {
     Line total_lines;
     std::vector<Span> spans;
     bool empty_file = false, complete_file = false;
-    std::string operation, before_digest;
-    Ranges inherited;
-    std::vector<std::string> parents;
+    std::string operation, before_digest{};
+    Ranges inherited{};
+    std::vector<std::string> parents{};
 };
 struct Grant {
     std::string file_key, digest;
@@ -164,7 +164,7 @@ inline std::optional<Grant> grant(Leases const* leases, std::string file, std::s
     auto merged = merge_fragments(transfer::move(fragments));
     for (auto line : merged.completed)
         ranges.emplace_back(line, line);
-    auto covered = merge_ranges(transfer::move(ranges));
+    auto covered = merge_ranges(transfer::move(ranges), false);
     if (covered.empty() && !empty && !has_fragments)
         return {};
     return Grant{transfer::move(file),
@@ -217,14 +217,14 @@ inline DeliveryPlan prepare_delivery(Delivery const* d, Leases const* leases,
     }
     std::sort(parents.begin(), parents.end());
     parents.erase(std::unique(parents.begin(), parents.end()), parents.end());
-    auto covered = merge_ranges(transfer::move(ranges));
+    auto covered = merge_ranges(transfer::move(ranges), false);
     bool delivered = d->empty_file || d->complete_file || complete(&covered, d->total_lines);
     Lease lease{d->result_id,
                 d->file_key,
                 d->digest,
                 d->total_lines,
                 transfer::move(covered),
-                merge_ranges(transfer::move(inherited)),
+                merge_ranges(transfer::move(inherited), false),
                 transfer::move(parents),
                 d->empty_file || (merge && previous->second.empty_file),
                 d->complete_file || (merge && previous->second.complete_file),

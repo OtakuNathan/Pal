@@ -33,13 +33,13 @@ using LocalCataloguePort = std::function<Enqueue(HumanLine, LocalCatalogueDone)>
 struct ReviewAction {
     std::string revision, decision, candidate, field;
     bool input_required = false;
-    std::optional<std::string> input;
+    std::optional<std::string> input{};
 };
 struct ReviewRequest {
     std::string batch;
     std::optional<ReviewAction> action;
     bool interactive = false;
-    std::optional<std::variant<CompactProposalDraft, TaskProposal>> stage;
+    std::optional<std::variant<CompactProposalDraft, TaskProposal>> stage{};
 };
 struct ReviewBinding {
     std::string batch;
@@ -105,31 +105,49 @@ struct PreferenceReceipt {
 };
 using PreferenceDone = std::function<void(PreferenceReceipt)>;
 using AttachmentReady = std::function<void(PreparedAttachment)>;
-class LocalResidentTextChannel final : public DialogueTextSink {
+class LocalResidentTextChannel final {
     class Impl;
     std::unique_ptr<Impl> impl_;
 
   public:
-    [[nodiscard]] int bind_tool_observations(std::unique_ptr<TaskEventSource>) const noexcept;
+    [[nodiscard]] int bind_tool_observations(port::Owner<TaskEventSource>) const noexcept;
     void wake_observations() const noexcept;
     void bind_observations(BackgroundIngress, LocalObservationSource) const;
-    std::optional<ObservationOpening> take_observation(BackgroundInput) noexcept override;
+    std::optional<ObservationOpening> take_observation(BackgroundInput) noexcept;
     LocalResidentTextChannel();
     ~LocalResidentTextChannel();
     LocalResidentTextChannel(LocalResidentTextChannel const&) = delete;
+    // A single registration. Draining the last immediate route retires
+    // this whole set, including the optional panel hooks.
+    struct ControlPorts {
+        LocalCataloguePort catalogue;
+        LocalReviewPort review;
+        LocalControlResolver classify;
+        LocalHumanBoundary retire_advice;
+        LocalStatusPort status;
+        LocalSidePort side_port;
+        LocalConfigurationPort configuration_port;
+        LocalTurnSettlementRender terminal_render;
+        LocalPanelResolver panel;
+        LocalPanelView panel_view;
+        [[nodiscard]] bool connected() const noexcept {
+            return catalogue && review && classify && retire_advice && status && side_port.begin &&
+                   side_port.interrupt && configuration_port && terminal_render;
+        }
+    };
     [[nodiscard]] bool start(uv_loop_s*, std::string root, channel::ConfiguredChannelPlan,
-                             channel::HubDirectoryAccess, HumanLoopIngress, LocalCataloguePort,
-                             LocalReviewPort, LocalControlResolver, LocalHumanBoundary,
-                             LocalStatusPort, LocalSidePort, LocalConfigurationPort,
-                             LocalTurnSettlementRender, ExternalChannelFactory = {},
-                             LocalCacheReminderPort = {}, LocalPanelResolver = {},
-                             LocalPanelView = {}) const noexcept;
+                             channel::HubDirectoryAccess, HumanLoopIngress, ControlPorts,
+                             ExternalChannelFactory, LocalCacheReminderPort) const noexcept;
     // A null source requests withdrawal at the route publication boundary.
     void prepare_attachment(std::string turn, TaskAttachment, AttachmentReady) const;
     [[nodiscard]] LocalDeliveryCode send_attachment(std::string turn, std::string id,
                                                     TaskAttachment) const;
     [[nodiscard]] channel::MessageAdmission send_message(channel::ActiveMessage) const;
-    [[nodiscard]] channel::HubObservation channel_inventory(std::string detail = {}) const;
+    [[nodiscard]] channel::HubObservation channel_inventory(std::string detail) const;
+    [[nodiscard]] channel::HubObservation channel_inventory() const {
+        return channel_inventory({});
+    }
+
     [[nodiscard]] channel::TaskDestinations task_destinations() const noexcept;
     void bind_plugin_control(LocalPluginControl) const;
     void change_provider(std::string, ToolPluginAction, PluginChangeDone) const;
@@ -138,33 +156,36 @@ class LocalResidentTextChannel final : public DialogueTextSink {
     void save_auth(std::string, std::string, channel::AuthChange, PreferenceDone) const;
     void save_endpoint(std::string, std::string, ToolPluginAction, PreferenceDone) const;
     [[nodiscard]] bool refresh_menu(channel::CommandMenu) const noexcept;
-    [[nodiscard]] int change_events(std::unique_ptr<TaskEventSource>) const noexcept;
-    Reply::Result enqueue(DialogueTextDelivery) noexcept override;
-    OpeningContext take_opening_context(std::string_view, std::string_view) noexcept override;
-    bool compact_pending(std::string_view, std::string_view) const noexcept override;
-    void compact_settled(std::string_view, std::string_view,
-                         DialogueCompactReport) noexcept override;
-    void interject(std::string_view, std::string_view, InterjectionAccess) noexcept override;
-    void preview(DialogueTextDelivery) noexcept override;
-    bool tool_activity(std::string_view, std::string_view) const noexcept override;
-    void tool_echo(std::string_view, std::string_view, channel::ToolEcho) noexcept override;
-    bool finish_tool_message(DialogueTextDelivery) noexcept override;
-    void diagnose(DialogueTextDiagnostic) noexcept override;
-    void settled(DialogueTextSettlement) noexcept override;
+    [[nodiscard]] int change_events(port::Owner<TaskEventSource>) const noexcept;
+    Reply::Result enqueue(DialogueTextDelivery) noexcept;
+    OpeningContext take_opening_context(std::string_view, std::string_view) noexcept;
+    bool compact_pending(std::string_view, std::string_view) const noexcept;
+    void compact_settled(std::string_view, std::string_view, DialogueCompactReport) noexcept;
+    void interject(std::string_view, std::string_view, InterjectionAccess) noexcept;
+    void preview(DialogueTextDelivery) noexcept;
+    bool tool_activity(std::string_view, std::string_view) const noexcept;
+    void tool_echo(std::string_view, std::string_view, channel::ToolEcho) noexcept;
+    bool finish_tool_message(DialogueTextDelivery) noexcept;
+    void diagnose(DialogueTextDiagnostic) noexcept;
+    void settled(DialogueTextSettlement) noexcept;
     Enqueue stage_compact_proposal(std::string binding, std::string message, CompactProposalDraft,
-                                   std::function<void()>) noexcept override;
+                                   std::function<void()>) noexcept;
     Enqueue retry_compact_proposals(std::string binding, std::string message,
-                                    std::function<void()>) noexcept override;
-    bool maintenance_notice(channel::UserRoute, std::function<void(bool)>) noexcept override;
+                                    std::function<void()>) noexcept;
+    bool maintenance_notice(channel::UserRoute, std::function<void(bool)>) noexcept;
     CacheNoticeSubmission cache_notice(channel::UserRoute, CacheNoticeProjection,
-                                       std::function<void(bool)>) noexcept override;
+                                       std::function<void(bool)>) noexcept;
     CacheNoticeSubmission cache_hot_result(channel::UserRoute, CacheHotResult,
                                            std::optional<CompactProposalDraft>,
-                                           std::function<void(bool)>) noexcept override;
-    void quiesce() noexcept override;
+                                           std::function<void(bool)>) noexcept;
+    void quiesce() noexcept;
     // Called on the owner loop. Physical outbox receipts and socket
     // retirement drain asynchronously; the channel outlives loop join.
-    void begin_shutdown(std::function<void(LocalResidentChannelReport)> = {}) noexcept;
+    void begin_shutdown(std::function<void(LocalResidentChannelReport)>) const noexcept;
+    void begin_shutdown() noexcept {
+        return begin_shutdown({});
+    }
+
     [[nodiscard]] LocalResidentChannelReport report() const;
 };
 }

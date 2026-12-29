@@ -90,7 +90,7 @@ class Owner final {
         return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
             .count();
     }
-    void warn(std::string text, bool unresolved = false) {
+    void warn(std::string text, bool unresolved) {
         if (unresolved)
             clean_ = false;
         if (report_)
@@ -148,7 +148,7 @@ class Owner final {
         if (receipt.disposition != TimerDisposition::due || current >= entry_->plan.expires_at)
             return retire();
         if (current < entry_->armed_at) {
-            warn("Paid cache timer arrived before deadline.");
+            warn("Paid cache timer arrived before deadline.", false);
             return retire();
         }
         advance<E::Due>();
@@ -235,7 +235,7 @@ class Owner final {
         if (result == Enqueue::full)
             return retry();
         if (result != Enqueue::queued) {
-            warn("Paid cache action admission refused.");
+            warn("Paid cache action admission refused.", false);
             return retire();
         }
         entry_->action_admitted = true;
@@ -267,17 +267,21 @@ class Owner final {
             entry_->cancel_admitted = true;
         else {
             entry_->cancel_decided = true;
-            warn("Paid cache cancellation intent refused.");
+            warn("Paid cache cancellation intent refused.", false);
         }
     }
 
   public:
     Owner(TimerPort schedule, CancelTimer cancel_timer, Run run, Cancel cancel, Report report,
-          HotRun hot_run = {}, HotCancel hot_cancel = {})
+          HotRun hot_run, HotCancel hot_cancel)
         : schedule_(transfer::move(schedule)), cancel_timer_(transfer::move(cancel_timer)),
           run_(transfer::move(run)), cancel_(transfer::move(cancel)),
           hot_run_(transfer::move(hot_run)), hot_cancel_(transfer::move(hot_cancel)),
           report_(transfer::move(report)) {}
+    Owner(TimerPort schedule, CancelTimer cancel_timer, Run run, Cancel cancel, Report report)
+        : Owner(transfer::move(schedule), transfer::move(cancel_timer), transfer::move(run),
+                transfer::move(cancel), transfer::move(report), {}, {}) {}
+
     Owner(Owner const&) = delete;
     Owner& operator=(Owner const&) = delete;
     bool open(Plan plan) {
@@ -299,7 +303,7 @@ class Owner final {
         entry_.emplace(transfer::move(plan));
         if (!arm(entry_->plan.notice_at)) {
             retire();
-            warn("Paid cache deadline timer refused.");
+            warn("Paid cache deadline timer refused.", false);
             return false;
         }
         return true;
@@ -324,7 +328,7 @@ class Owner final {
     }
     // Demand is stronger than idle: it retires the old anchor rather than
     // granting a renewal between the pending user message and its turn.
-    void pump(bool idle, bool demand = false) {
+    void pump(bool idle, bool demand) {
         if (!on_owner() || !entry_)
             return;
         if (demand)
@@ -348,6 +352,10 @@ class Owner final {
                 retry();
         }
     }
+    void pump(bool idle) {
+        return pump(idle, false);
+    }
+
     std::optional<Joined> take_joined() {
         if (!on_owner() || !entry_ || entry_->phase.state() != S::Closed || entry_->timer ||
             entry_->cancel_admitted || timer_receipt_ || action_receipt_ || hot_receipt_ ||

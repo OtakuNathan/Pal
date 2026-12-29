@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/port.hpp"
 #include <memory>
 #include <string>
 #include <string_view>
@@ -41,9 +42,31 @@ struct Binding {
     }
 };
 class Operation {
+    struct Operations {
+        Binding (*binding)(Operation const*) noexcept;
+        Reply (*invoke)(Operation*, Request) noexcept;
+
+        void (*destroy)(Operation*) noexcept;
+    };
+    Operations const* const ops_;
+    template <class, class> friend class port::Instance;
+    friend struct port::Release<Operation>;
+    explicit Operation(Operations const* ops) noexcept : ops_(ops) {}
+    ~Operation() = default;
+    template <class Box> static consteval Operations bind() {
+        using Impl = typename Box::Target;
+        return {Box::template method<&Impl::binding>(), Box::template method<&Impl::invoke>(),
+                Box::destroy};
+    }
+
   public:
-    virtual Binding binding() const noexcept = 0;
-    virtual Reply invoke(Request) noexcept = 0;
-    virtual ~Operation() = default;
+    Operation(Operation const&) = delete;
+    Operation& operator=(Operation const&) = delete;
+    Binding binding() const noexcept {
+        return ops_->binding(this);
+    }
+    Reply invoke(Request request) noexcept {
+        return ops_->invoke(this, transfer::move(request));
+    }
 };
 }

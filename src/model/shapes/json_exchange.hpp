@@ -3,6 +3,7 @@
 #include <utility>
 #include "../../include/pal_native/transfer.hpp"
 #include "model_failure.hpp"
+#include "pal_native/model_instance.hpp"
 #include "shape_validation.hpp"
 #include <type_traits>
 #include <openssl/crypto.h>
@@ -31,16 +32,45 @@ static_assert(JsonExchangeMachine::validate_rulebook());
 
 // The operation is owned by its admission owner. Each lower next gets a
 // distinct move-owned receiver containing only that owner's exact route.
-class JsonExchangeBase {
+class JsonExchangePort {
+    template <class, class> friend class ::pal::native_v1::model::image::Instance;
+    friend struct image::Release<JsonExchangePort>;
+    struct Operations {
+        void (*start)(JsonExchangePort*, http::RequestId) noexcept;
+        void (*resume)(JsonExchangePort*, http::Observation) noexcept;
+        bool (*settled)(JsonExchangePort const*) noexcept;
+        void (*destroy)(JsonExchangePort*) noexcept;
+    };
+    Operations const* const ops_;
+    explicit JsonExchangePort(Operations const* ops) noexcept : ops_(ops) {}
+    ~JsonExchangePort() = default;
+    template <class Box> static consteval Operations bind() {
+        return {
+            [](JsonExchangePort* self, http::RequestId id) noexcept { Box::get(self)->start(id); },
+            [](JsonExchangePort* self, http::Observation event) noexcept {
+                Box::get(self)->resume(transfer::move(event));
+            },
+            [](JsonExchangePort const* self) noexcept { return Box::get(self)->settled(); },
+            Box::destroy};
+    }
+
   public:
-    virtual void start(http::RequestId) noexcept = 0;
-    virtual void resume(http::Observation) noexcept = 0;
-    virtual bool settled() const noexcept = 0;
-    virtual ~JsonExchangeBase() = default;
+    JsonExchangePort(JsonExchangePort const&) = delete;
+    JsonExchangePort& operator=(JsonExchangePort const&) = delete;
+    void start(http::RequestId id) noexcept {
+        ops_->start(this, id);
+    }
+    void resume(http::Observation event) noexcept {
+        ops_->resume(this, transfer::move(event));
+    }
+    bool settled() const noexcept {
+        return ops_->settled(this);
+    }
 };
+using JsonExchangeOwner = image::Owner<JsonExchangePort>;
 template <class Result, auto Decode, class Completion, class ReceiverFactory,
           bool Sensitive = false>
-class JsonExchange final : public JsonExchangeBase {
+class JsonExchange final {
     static_assert(std::is_nothrow_move_constructible_v<Completion>);
     static constexpr bool has_head =
         std::is_nothrow_invocable_v<Completion&, Result, JoinState, ExchangeHead>;
@@ -118,21 +148,21 @@ class JsonExchange final : public JsonExchangeBase {
     JsonExchange(IoPort<HttpIo> io, Completion completion, ReceiverFactory receiver)
         : io_(transfer::move(io)), complete_(transfer::move(completion)),
           receiver_(transfer::move(receiver)) {}
-    ~JsonExchange() override {
+    ~JsonExchange() {
         if constexpr (Sensitive)
             if (!body_.empty())
                 OPENSSL_cleanse(body_.data(), body_.size());
     }
-    bool settled() const noexcept override {
+    bool settled() const noexcept {
         return !complete_;
     }
-    void start(http::RequestId id) noexcept override {
+    void start(http::RequestId id) noexcept {
         if (id_.value || !id.value)
             json_exchange_invariant();
         id_.value = id.value;
         pull();
     }
-    void resume(http::Observation value) noexcept override {
+    void resume(http::Observation value) noexcept {
         if (!complete_)
             json_exchange_invariant();
         if (std::holds_alternative<http::End>(value) ||

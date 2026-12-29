@@ -1,4 +1,5 @@
 #pragma once
+#include "pal_native/drain.hpp"
 
 #include "../../include/pal_native/drain.hpp"
 #include "../../include/pal_native/json_write.hpp"
@@ -138,8 +139,7 @@ class MarkerIndex {
         prune_owners();
     }
     void observe(ir::MessageView message, std::optional<MarkerPath> last,
-                 std::optional<MarkerPath> continuity = {},
-                 std::optional<ir::Region> region_override = {}) {
+                 std::optional<MarkerPath> continuity, std::optional<ir::Region> region_override) {
         auto region = region_override.value_or(message.prompt_region);
         auto position = position_++;
         if (stopped_)
@@ -354,6 +354,20 @@ struct MarkerRun {
         return {};
     }
 };
+// Digest checkpoints are constructible but never assigned. Keep the common
+// unchanged and suffix-only cases in place. Only a hole needs new storage.
+template <class Row, class Keep> void retain_markers(std::vector<Row>* rows, Keep keep) {
+    static_assert(std::is_nothrow_move_constructible_v<Row>);
+    while (!rows->empty() && !keep(rows->back().path))
+        rows->pop_back();
+    if (std::ranges::all_of(*rows, keep, &Row::path))
+        return;
+    auto source = std::exchange(*rows, {});
+    rows->reserve(source.size());
+    for (auto row : transfer::Drain{transfer::move(source)})
+        if (keep(row.path))
+            rows->push_back(transfer::move(row));
+}
 struct FrozenMarkerSite {
     MarkerPath path;
     std::size_t chunk_index, offset;
@@ -375,10 +389,8 @@ class MarkerProjection {
     };
     std::vector<DigestCheckpoint> rollback_;
     void prune(std::span<MarkerPath const> possible) {
-        auto obsolete = std::ranges::remove_if(
-            sites_, [possible](MarkerPath p) { return !std::ranges::binary_search(possible, p); },
-            &FrozenMarkerSite::path);
-        sites_.erase(obsolete.begin(), obsolete.end());
+        retain_markers(
+            &sites_, [possible](MarkerPath p) { return std::ranges::binary_search(possible, p); });
     }
     static ir::Json* target(ir::Json* items, std::size_t frozen, MarkerPath path) {
         if (path.item < frozen || path.item - frozen >= items->size() || !items->is_array())
@@ -397,8 +409,7 @@ class MarkerProjection {
     MarkerProjection(MarkerPolicy policy, StrategyAccess strategy) noexcept
         : index_(policy, transfer::move(strategy)) {}
     void observe(ir::MessageView message, std::optional<MarkerPath> last,
-                 std::optional<MarkerPath> continuity = {},
-                 std::optional<ir::Region> region_override = {}) {
+                 std::optional<MarkerPath> continuity, std::optional<ir::Region> region_override) {
         index_.observe(message, last, continuity, region_override);
     }
     void invalidate_spans() {
@@ -416,7 +427,7 @@ class MarkerProjection {
     [[nodiscard]] std::size_t selected_count() const {
         return index_.select().paths.size();
     }
-    ShapeStatus begin(bool include, bool track_digest = true) noexcept {
+    ShapeStatus begin(bool include, bool track_digest) noexcept {
         include_ = include;
         track_digest_ = track_digest;
         if (!track_digest_) {
@@ -430,9 +441,7 @@ class MarkerProjection {
         return begun_ ? ShapeStatus{} : ShapeStatus(cache_digest_refused());
     }
     ShapeStatus discard_from(std::size_t first, std::size_t frozen) {
-        auto obsolete = std::ranges::remove_if(
-            sites_, [first](MarkerPath p) { return p.item >= first; }, &FrozenMarkerSite::path);
-        sites_.erase(obsolete.begin(), obsolete.end());
+        retain_markers(&sites_, [first](MarkerPath p) { return p.item < first; });
         if (frozen == digest_items_)
             return {};
         if (!track_digest_) {
@@ -446,7 +455,9 @@ class MarkerProjection {
             return invalid_shape_request("cache digest rollback coordinate missing");
         frozen_digest_.restore(&found->state);
         digest_items_ = frozen;
-        rollback_.erase(found, rollback_.end());
+        auto retained = static_cast<std::size_t>(found - rollback_.begin());
+        while (rollback_.size() > retained)
+            rollback_.pop_back();
         return {};
     }
     // Readdress the exact old sources before replacing their local inventory.
@@ -495,7 +506,7 @@ class MarkerProjection {
     // chunks and their exact pins are never re-read or re-serialized.
     ShapeStatus freeze(std::vector<http::UploadChunk>* chunks, std::size_t* frozen,
                        ir::Json const* values, std::size_t start, std::size_t count,
-                       WireStorage* storage, bool removable = false) {
+                       WireStorage* storage, bool removable) {
         auto possible = index_.possible_paths();
         prune(possible);
         if (!count)

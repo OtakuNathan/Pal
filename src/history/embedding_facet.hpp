@@ -1,6 +1,8 @@
 #pragma once
 #include "pal_native/runtime_config.hpp"
 #include <cstdint>
+#include <concepts>
+#include "pal_native/transfer.hpp"
 #include <optional>
 #include <string>
 namespace pal::native_v1::memory::embedding_resume {
@@ -20,9 +22,8 @@ struct Reply {
     std::string error{}, identity{}, digest{};
     std::uint64_t refreshed = 0;
 };
-class Facet {
-  public:
-    virtual ~Facet() = default;
-    virtual Reply invoke(Request request) = 0;
+template <class Provider>
+concept Facet = requires(Provider provider, Request request) {
+    { provider.invoke(transfer::move(request)) } noexcept -> std::same_as<Reply>;
 };
 }

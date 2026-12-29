@@ -84,7 +84,7 @@ inline std::optional<std::string> as_string(std::optional<std::string_view> raw)
     return text;
 }
 inline std::optional<std::uint64_t> unsigned_identity(std::optional<std::string_view> raw,
-                                                      bool allow_zero = false) {
+                                                      bool allow_zero) {
     if (!raw || raw->empty())
         return {};
     std::uint64_t value = 0;
@@ -169,7 +169,7 @@ inline EnvelopeOutcome decode_identity(ir::JsonObjectMembers const* fields, Code
     for (std::size_t i = 0; i < identity_names.size(); ++i) {
         auto raw = field(fields, identity_names[i]);
         if (i == 3 || i == 4) {
-            auto value = unsigned_identity(raw);
+            auto value = unsigned_identity(raw, false);
             if (!value)
                 return Receipt{failure, {}, identity_names[i]};
             selected.identity[i].assign(std::to_string(*value));
@@ -220,7 +220,7 @@ inline Receipt authenticate_envelope(PublicEnvelope envelope, fern::Key const* k
     for (std::size_t i = 0; i < identity_names.size(); ++i) {
         auto value = field(private_fields, identity_names[i]);
         if (i == 3 || i == 4) {
-            auto number = unsigned_identity(value);
+            auto number = unsigned_identity(value, false);
             if (!number || std::to_string(*number) != envelope.identity[i])
                 return {Code::identity_mismatch, {}, identity_names[i]};
         } else {

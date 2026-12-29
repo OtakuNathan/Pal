@@ -10,7 +10,7 @@ namespace pal::native_v1::memory::review_state {
 // The legacy provider independently hashes the decoded request dataclasses.
 struct BatchReply {
     Code code = Code::ok;
-    std::string diagnostic, requests, digest;
+    std::string diagnostic, requests{}, digest{};
     bool requires_source_validation = false;
     std::vector<std::string> source_refs{};
 };

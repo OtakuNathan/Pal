@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/drain.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include <utility>
@@ -25,7 +26,7 @@ using persistence::Descriptor;
 constexpr int observation_ms = 250;
 constexpr auto directory_flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW;
 template <class Read, class... Payload>
-ReviewBindingProof inspect(ReviewProviderSelection input, Read read, bool write = false,
+ReviewBindingProof inspect(ReviewProviderSelection input, Read read, bool write,
                            Payload... payload) noexcept {
     ReviewBindingProof refused{ReviewBindingCode::refused,
                                input.provider,
@@ -44,8 +45,9 @@ ReviewBindingProof inspect(ReviewProviderSelection input, Read read, bool write 
         (!input.generation.empty() && !db::generation_name(input.generation)))
         return refused;
     auto observe = [root = &input.root] {
-        return l3::providers(*root, Descriptor(::open(root->c_str(), directory_flags)),
-                             observation_ms);
+        return l3::providers(
+            *root, Descriptor(::pal::native_v1::posix::open_file(root->c_str(), directory_flags)),
+            observation_ms);
     };
     auto first = observe();
     auto* selected = std::get_if<l3::ProviderSnapshot>(&first);
@@ -58,10 +60,12 @@ ReviewBindingProof inspect(ReviewProviderSelection input, Read read, bool write 
     }
     if (selected->provider != input.provider || selected->generation != input.generation)
         return refused;
-    Descriptor root(::open(input.root.c_str(), directory_flags));
-    Descriptor memory(::openat(root.get(), "memory", directory_flags));
-    Descriptor generations(::openat(memory.get(), "generations", directory_flags));
-    Descriptor directory(::openat(generations.get(), input.generation.c_str(), directory_flags));
+    Descriptor root(::pal::native_v1::posix::open_file(input.root.c_str(), directory_flags));
+    Descriptor memory(::pal::native_v1::posix::open_at(root.get(), "memory", directory_flags));
+    Descriptor generations(
+        ::pal::native_v1::posix::open_at(memory.get(), "generations", directory_flags));
+    Descriptor directory(::pal::native_v1::posix::open_at(
+        generations.get(), input.generation.c_str(), directory_flags));
     if (!directory.valid())
         return unknown;
     auto readers = db::regular(directory.get(), "readers.lock");
@@ -74,9 +78,9 @@ ReviewBindingProof inspect(ReviewProviderSelection input, Read read, bool write 
     auto path = input.root + "/memory/generations/" + input.generation + "/memory.sqlite3";
     std::optional<sqlite::Database> connection;
     if (write) {
-        writer.reset(Descriptor(
-            ::openat(directory.get(), "writer.lock",
-                     O_WRONLY | O_APPEND | O_CREAT | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW, 0600)));
+        writer.reset(Descriptor(::pal::native_v1::posix::open_at(
+            directory.get(), "writer.lock",
+            O_WRONLY | O_APPEND | O_CREAT | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW, 0600)));
         struct stat lock{};
         if (!writer.valid() || ::fstat(writer.get(), &lock) || !S_ISREG(lock.st_mode) ||
             ::flock(writer.get(), LOCK_EX | LOCK_NB) ||
@@ -126,7 +130,7 @@ ReviewBindingProof inspect(ReviewProviderSelection input, Read read, bool write 
         ReviewBindingCode::complete, input.provider, input.generation, input.generation, true, {}};
 }
 ReviewBindingProof binding(ReviewProviderSelection input) noexcept {
-    return inspect(transfer::move(input), [](sqlite3*) noexcept { return true; });
+    return inspect(transfer::move(input), [](sqlite3*) noexcept { return true; }, false);
 }
 memory::recall::FacetReply exact(ReviewProviderSelection input,
                                  memory::recall::Query query) noexcept {
@@ -175,19 +179,22 @@ std::string join_terms(std::vector<std::string> values, char delimiter) noexcept
 std::optional<memory::vectors::Space> space_for(ReviewProviderSelection input,
                                                 memory::vectors::Identity identity) noexcept {
     std::optional<memory::vectors::Space> before;
-    auto admitted = inspect(input, [input = &input, before = &before,
-                                    identity = &identity](sqlite3* data) noexcept {
-        auto opened = db::open_read(input->root + "/memory/archive.sqlite3", l3::Stage::catalogue,
-                                    observation_ms);
-        auto* catalog = std::get_if<sqlite::Database>(&opened);
-        if (!catalog)
-            return false;
-        auto result = memory::vectors::check(data, catalog->get(), input->generation, *identity);
-        if (result)
-            before->emplace(*transfer::move(result));
-        return !db::close_read(std::get<sqlite::Database>(transfer::move(opened))) &&
-               before->has_value();
-    });
+    auto admitted = inspect(
+        input,
+        [input = &input, before = &before, identity = &identity](sqlite3* data) noexcept {
+            auto opened = db::open_read(input->root + "/memory/archive.sqlite3",
+                                        l3::Stage::catalogue, observation_ms);
+            auto* catalog = std::get_if<sqlite::Database>(&opened);
+            if (!catalog)
+                return false;
+            auto result =
+                memory::vectors::check(data, catalog->get(), input->generation, *identity);
+            if (result)
+                before->emplace(*transfer::move(result));
+            return !db::close_read(std::get<sqlite::Database>(transfer::move(opened))) &&
+                   before->has_value();
+        },
+        false);
     if (admitted.code != ReviewBindingCode::complete || !admitted.ready || !before)
         return {};
     return before;
@@ -395,19 +402,22 @@ RefreshPlan prepare(ReviewProviderSelection input, ix::Request request) noexcept
     if (!id || !ensure_space(input, &*id))
         return refused;
     RefreshBatch batch{transfer::move(request), {}, 0};
-    auto proof = inspect(input, [input = &input, batch = &batch, id = &id](sqlite3* data) {
-        auto opened = db::open_read(input->root + "/memory/archive.sqlite3", l3::Stage::catalogue,
-                                    observation_ms);
-        auto* catalog = std::get_if<sqlite::Database>(&opened);
-        if (!catalog)
-            return false;
-        auto space = memory::indexing::verify(data, catalog->get(), *input, **id);
-        if (!space || !space->available)
-            return false;
-        batch->dimension = space->dimension;
-        return memory::indexing::collect(data, catalog->get(), batch) &&
-               !db::close_read(std::get<sqlite::Database>(transfer::move(opened)));
-    });
+    auto proof = inspect(
+        input,
+        [input = &input, batch = &batch, id = &id](sqlite3* data) {
+            auto opened = db::open_read(input->root + "/memory/archive.sqlite3",
+                                        l3::Stage::catalogue, observation_ms);
+            auto* catalog = std::get_if<sqlite::Database>(&opened);
+            if (!catalog)
+                return false;
+            auto space = memory::indexing::verify(data, catalog->get(), *input, **id);
+            if (!space || !space->available)
+                return false;
+            batch->dimension = space->dimension;
+            return memory::indexing::collect(data, catalog->get(), batch) &&
+                   !db::close_read(std::get<sqlite::Database>(transfer::move(opened)));
+        },
+        false);
     if (!proof.ready)
         return refused;
     return batch;
@@ -465,12 +475,13 @@ ix::Receipt apply(ReviewProviderSelection input, RefreshBatch batch, RefreshVect
 namespace change = memory::changes;
 namespace mut = memory::mutation;
 bool clean_runs(std::string root) noexcept {
-    Descriptor base(::open(root.c_str(), directory_flags));
-    Descriptor memory_dir(::openat(base.get(), "memory", directory_flags));
+    Descriptor base(::pal::native_v1::posix::open_file(root.c_str(), directory_flags));
+    Descriptor memory_dir(::pal::native_v1::posix::open_at(base.get(), "memory", directory_flags));
     if (!memory_dir.valid())
         return false;
     for (auto name : {"runs", "dry_runs"}) {
-        Descriptor directory(::openat(memory_dir.get(), name, directory_flags));
+        Descriptor directory(
+            ::pal::native_v1::posix::open_at(memory_dir.get(), name, directory_flags));
         if (!directory.valid()) {
             if (errno == ENOENT)
                 continue;
@@ -619,7 +630,7 @@ namespace sf = memory::swap_facet;
 sf::Reply generation(ReviewProviderSelection input, sf::Source source, sf::Request request,
                      ArchiveTokenizer tokenize) noexcept {
     using Kind = sf::Kind;
-    auto fail = [provider = input.provider](std::string reason, sf::Code code = sf::Code::refused) {
+    auto fail = [provider = input.provider](std::string reason, sf::Code code) {
         return sf::Reply{code, provider, {}, {}, {}, transfer::move(reason)};
     };
     if (input.root != source.root || input.provider != "sqlite_vec_l3" ||
@@ -629,14 +640,16 @@ sf::Reply generation(ReviewProviderSelection input, sf::Source source, sf::Reque
         (request.kind == Kind::describe
              ? !request.candidate.empty()
              : !db::generation_name(request.candidate) || request.candidate == source.generation))
-        return fail("Invalid physical generation request.");
+        return fail("Invalid physical generation request.", sf::Code::refused);
     auto expected = request.kind == Kind::bind ? request.candidate : source.generation;
-    auto head = l3::providers(input.root, Descriptor(::open(input.root.c_str(), directory_flags)),
-                              observation_ms);
+    auto head = l3::providers(
+        input.root,
+        Descriptor(::pal::native_v1::posix::open_file(input.root.c_str(), directory_flags)),
+        observation_ms);
     auto* current = std::get_if<l3::ProviderSnapshot>(&head);
     if (!current || current->generation != expected ||
         current->provider != (request.kind == Kind::bind ? input.provider : source.provider))
-        return fail("Physical generation head changed.");
+        return fail("Physical generation head changed.", sf::Code::refused);
     if (request.kind == Kind::lexical) {
         auto encoded = memory::candidate_index::archive(std::exchange(request.payload, {}),
                                                         transfer::move(tokenize));
@@ -647,14 +660,14 @@ sf::Reply generation(ReviewProviderSelection input, sf::Source source, sf::Reque
                 *transfer::move(encoded), {}};
     }
     if (request.kind != Kind::replay && !request.payload.empty())
-        return fail("Unexpected physical generation payload.");
+        return fail("Unexpected physical generation payload.", sf::Code::refused);
     memory::data::detail::Files live;
     if (live.open(input.root, expected, false) || live.source_lock() || live.close())
-        return fail("Physical generation storage unavailable.");
+        return fail("Physical generation storage unavailable.", sf::Code::refused);
     auto id = memory::embedding_identity::from_configuration(
         memory::vectors::configuration(input.embedding));
     if (!id)
-        return fail("Physical generation embedding configuration unavailable.");
+        return fail("Physical generation embedding configuration unavailable.", sf::Code::refused);
     input.generation.assign(request.kind == Kind::describe ? source.generation : request.candidate);
     if (request.kind == Kind::bind) {
         auto proof = inspect(
@@ -683,9 +696,9 @@ sf::Reply generation(ReviewProviderSelection input, sf::Source source, sf::Reque
         if (request.kind == Kind::replay) {
             replay.emplace(ir::Json::parse(request.payload, nullptr, false));
             if (!replay->is_array())
-                return fail("Invalid physical replay documents.");
+                return fail("Invalid physical replay documents.", sf::Code::refused);
         } else if (request.kind != Kind::prepare)
-            return fail("Invalid physical generation request.");
+            return fail("Invalid physical generation request.", sf::Code::refused);
         if (!memory::candidate_index::prepare(input, transfer::move(source), &*id,
                                               transfer::move(replay), transfer::move(tokenize)))
             return fail("Physical generation operation unconfirmed; inspect before resuming.",

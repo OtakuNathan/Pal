@@ -18,7 +18,7 @@ import pytest
 
 from tests.isolated_demo.developer.portal_candidate import declare, register_fixture, stage_sdk
 from pal.foundation.sidecar import pack_sidecar_message, read_sidecar_message_sync
-from tests.isolated_demo.developer.test_native_bundle_deployment import _build, _seed
+from tests.isolated_demo.developer.test_native_bundle_deployment import _build, _seed, compact_gate, provider
 from tests.isolated_demo.developer.test_native_python_channel import _edge_environment, _installed_language_args
 
 
@@ -441,6 +441,37 @@ def _message_texts(req: dict) -> str:
         elif isinstance(content, list):
             parts.extend(str(item.get("text") or "") for item in content if isinstance(item, dict))
     return "\n".join(parts)
+
+
+@pytest.mark.parametrize("spill", [False, True])
+def test_repeated_search_results(tmp_path, spill):
+    from tests.native_service_fixture import installed_services
+
+    requests = []
+    query = "checklist" + (" " + "z" * 6000 if spill else "")
+
+    def model(req):
+        requests.append(req)
+        index = len(requests)
+        if index <= 4:
+            return _tool_calls_reply(f"r{index}", [(f"search-{index}", "search_tools", {"query": query})])
+        return _text_reply("stop", "Unexpected fourth search")
+
+    server, url = _start_model_server(model)
+    try:
+        with installed_services(tmp_path, url, "checklist"):
+            _send_socket_turn(tmp_path / "pal.sock", "Find the checklist")
+        assert len(requests) == 4
+        messages = requests[-1]["messages"]
+        assert messages[-1]["role"] == "user"  # finalization directive
+        results = [_message_texts({"messages": [msg]}) for msg in messages if msg["role"] == "tool"]
+        assert ["No new information" in text for text in results] == [False, True, False]
+        assert all(("spilled snapshot_id" in text) == spill for text in results)
+        if spill:
+            assert len({text.split('snapshot_id="')[1].split('"')[0] for text in results}) == 3
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_pal_native_runs_real_builtin_plugin_tools(tmp_path):
@@ -1306,3 +1337,93 @@ def test_manual_compact_at_round_fence(tmp_path, mode):
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.mark.parametrize("standard,expected", [(272000, 25000), (8192, 6144)])
+def test_semantic_compact_resumption_budget(tmp_path, standard, expected):
+    from tests.native_service_fixture import installed_services
+
+    seen = []
+
+    def respond(body):
+        seen.append(body)
+        if len(seen) == 1:
+            return _text_reply("first", "The file is ready.")
+        return _text_reply("summary", json.dumps({
+            "schema": "pal.compaction.continuity.v1", "kind": "pal",
+            "summary": {"summary": "The file is ready."},
+            "continuity": {"constraints": [], "state": [], "decisions": [], "references": []},
+            "retained_result_refs": [],
+        }))
+
+    def endpoint(conn):
+        caps = json.loads(conn.execute("SELECT capabilities_blob FROM llm_endpoints").fetchone()[0])
+        caps.update(compaction_strategy="semantic_checkpoint", strategy_options={"standard_input": standard})
+        conn.execute("UPDATE llm_endpoints SET context_window=320384, max_output_tokens=128000, supports_tools=1, capabilities_blob=?",
+                     (json.dumps(caps),))
+
+    server, url = _start_model_server(respond)
+    try:
+        root = tmp_path / "private"
+        with installed_services(root, url, execution=True, endpoint_fixture=endpoint):
+            assert _send_socket_turn(root / "pal.sock", "Finish the file", "first")[-1]["type"] == "llm_done"
+            assert _send_socket_turn(root / "pal.sock", "/compact UTC", "compact")[-1]["type"] == "done"
+        first, compact = seen
+        assert compact["tools"] == first["tools"] and first["tools"]
+        assert compact["tool_choice"] == first["tool_choice"] == "auto"
+        assert first["max_tokens"] == 65535 and compact["max_tokens"] == expected
+        assert compact["messages"][:len(first["messages"])] == first["messages"]
+        instruction = json.dumps(compact["messages"][-1])
+        assert "resume" in instruction and "latest correction" in instruction
+        assert "Do not call tools" in instruction and "rejected approaches" in instruction
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("provider", ["opaque_valid"], indirect=True)
+def test_native_compact_counts_tool_enabled_successor_once(tmp_path, provider):
+    root = tmp_path / "runtime"
+    url, seen = provider
+    db = _seed(root, url)
+    build = _build()
+
+    def artifact(identity):
+        return {"identity": identity, "path": str(next(build.glob(f"pal_model_{identity}.*"))), "revision": "compact-tools"}
+
+    manifest = root / "opaque.json"
+    manifest.write_text(json.dumps({
+        "schema": "pal.native.dialogue.v4", "modules": ["memory", "checklist", "execution"],
+        "shapes": [artifact("openai_response")], "assemblies": [artifact("fixture_opaque_assembly")],
+        "strategies": [artifact("common_strategies")], "transport": {"ca": "", "direct": True},
+    }))
+    with sqlite3.connect(db) as conn:
+        caps = json.loads(conn.execute("SELECT capabilities_blob FROM llm_endpoints").fetchone()[0])
+        caps["native_model"]["assembly"] = "fixture_opaque_assembly"
+        conn.execute("UPDATE llm_endpoints SET endpoint_id='fixture-gpt-6.2-sol', model_id='gpt-6.2-sol', wire_shape='openai_response', "
+                     "context_window=8192, supports_tools=1, capabilities_blob=?, default_thinking_level='low', thinking_levels_blob=?",
+                     (json.dumps(caps), json.dumps(["low", "high"])))
+        conn.execute("UPDATE pal_runtime_settings SET setting_value='fixture-gpt-6.2-sol' WHERE setting_key='active_llm_endpoint_id'")
+        conn.execute("DELETE FROM channel_endpoints")
+        conn.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                     ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0, "{}", "{}", "created", "original", None))
+    (root / "config").mkdir(exist_ok=True)
+    declare(root, "checklist")
+    cmd = _installed_language_args(build, root) + ["--enable-tools", "--deployment", str(manifest)]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=_edge_environment())
+    try:
+        _read_ready_event(proc)
+        for n, text in enumerate(("private left marker " + "alpha " * 3000, "private right marker " + "beta " * 2500)):
+            frames = _send_socket_turn(root / "pal.sock", text, f"sample-{n}")
+            assert frames[-1]["type"] == "llm_done", frames
+    finally:
+        if proc.poll() is None:
+            proc.send_signal(signal.SIGINT)
+        out, errors = proc.communicate(timeout=25)
+        assert proc.returncode == 0, (out, errors)
+    compact, = [b for b in seen if b["_fixture_path"].endswith("/compact")]
+    assert "tool_choice" not in compact and compact["tools"] == seen[-1]["tools"]
+    counts = [b for b in seen[seen.index(compact) + 1:] if b["_fixture_path"].endswith("/input_tokens")]
+    assert len(counts) == 1
+    assert counts[0]["tool_choice"] == seen[-1]["tool_choice"] == "auto"
+    assert counts[0]["tools"] == seen[-1]["tools"] and counts[0]["input"] == seen[-1]["input"]

@@ -9,6 +9,9 @@ struct LegacyRequestRecord {
     Json owner_metadata;
 };
 
-[[nodiscard]] Result<LegacyRequestRecord> decode_request_record(Json, std::size_t reserve_hint = 0);
+[[nodiscard]] Result<LegacyRequestRecord> decode_request_record(Json, std::size_t reserve_hint);
+[[nodiscard]] inline Result<LegacyRequestRecord> decode_request_record(Json input) {
+    return decode_request_record(transfer::move(input), 0);
+}
 [[nodiscard]] Result<Json> encode_request_record(Request const*, Json owner_metadata);
 }

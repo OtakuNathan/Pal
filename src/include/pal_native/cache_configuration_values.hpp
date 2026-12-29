@@ -24,6 +24,6 @@ struct Command {
 };
 struct Receipt {
     settings::Reply storage;
-    std::optional<View> previous, current;
+    std::optional<View> previous{}, current{};
 };
 }

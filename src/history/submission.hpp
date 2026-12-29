@@ -52,8 +52,8 @@ struct SubmissionProof {
     SubmissionFence fence;
     SubmissionPosition target;
     std::size_t count = 0;
-    SubmissionIds required;
-    std::vector<SubmissionSpan> spans;
+    SubmissionIds required{};
+    std::vector<SubmissionSpan> spans{};
 };
 struct SubmissionPin {
     flux_foundry::lite_ptr<SubmissionProof const> value;
@@ -392,8 +392,7 @@ inline bool model_context_equal(ir::Message const* a, ir::Message const* b) noex
 enum class MessageEquality { record, model };
 template <class Equal, class MetadataEqual>
 inline bool message_equal_with(ir::Message const* a, ir::Message const* b, Equal equal,
-                               MetadataEqual metadata_equal,
-                               MessageEquality scope = MessageEquality::record) noexcept {
+                               MetadataEqual metadata_equal, MessageEquality scope) noexcept {
     if (a == b)
         return true;
     return a->role == b->role && a->message_id == b->message_id && a->state == b->state &&
@@ -451,10 +450,10 @@ inline bool message_equal_with(ir::Message const* a, ir::Message const* b, Equal
            });
 }
 inline bool message_equal(ir::Message const* a, ir::Message const* b) noexcept {
-    return message_equal_with(a, b, json_equal, json_equal);
+    return message_equal_with(a, b, json_equal, json_equal, MessageEquality::record);
 }
 inline bool frozen_message_equal(ir::Message const* a, ir::Message const* b) noexcept {
-    return message_equal_with(a, b, frozen_json_equal, frozen_json_equal);
+    return message_equal_with(a, b, frozen_json_equal, frozen_json_equal, MessageEquality::record);
 }
 inline bool admitted(ir::Message const* message, SubmissionIds const* ids) noexcept {
     return message->state == ir::State::complete &&

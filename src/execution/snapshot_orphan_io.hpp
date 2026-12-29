@@ -1,4 +1,6 @@
 #pragma once
+#include "../include/pal_native/stdio_line.hpp"
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "snapshot_file_io.hpp"
 #include <dirent.h>
@@ -16,13 +18,15 @@ struct SweepEffect {
 struct DirectoryStreamDeleter {
     void operator()(DIR* value) const noexcept {
         if (::closedir(value) != 0)
-            std::fprintf(stderr, "native snapshot directory cleanup failed (%d)\n", errno);
+            stdio::line(stderr,
+                        {"native snapshot directory cleanup failed (", std::to_string(errno), ")"});
     }
 };
 inline SweepEffect sweep_orphans(std::string root, Ids retained) {
     std::vector<OrphanFailure> failures;
     std::uint64_t removed = 0;
-    int descriptor = ::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    int descriptor = ::pal::native_v1::posix::open_file(root.c_str(), O_RDONLY | O_DIRECTORY |
+                                                                          O_CLOEXEC | O_NOFOLLOW);
     if (descriptor < 0)
         return {errno == ENOENT ? Failure{} : system_failure(FileStage::directory)};
     std::unique_ptr<DIR, DirectoryStreamDeleter> stream(::fdopendir(descriptor));

@@ -9,12 +9,19 @@ struct ConnectionId {
 };
 // Bounded compatibility stage. Open is a distinct operation, so cancellation
 // can bind the staged handle before any DNS, connection or upgrade begins.
-class Bridge final : public LoopService {
+class Bridge final {
+  private:
+    ::pal::native_v1::ResidentSlot<::pal::native_v1::LoopService, Bridge> service_slot_{this};
+
   public:
-    explicit Bridge(std::size_t capacity = 16);
-    ~Bridge() override;
-    bool attach(uv_loop_s*) noexcept override;
-    void shutdown() noexcept override;
+    [[nodiscard]] auto bind_service() {
+        return service_slot_.bind_service();
+    }
+    Bridge() : Bridge(16) {}
+    explicit Bridge(std::size_t capacity);
+    ~Bridge();
+    bool attach(uv_loop_s*) noexcept;
+    void shutdown() noexcept;
     bool await_ready() noexcept;
     std::optional<ConnectionId> stage(Connect) noexcept;
     Result perform(ConnectionId, Action) noexcept;

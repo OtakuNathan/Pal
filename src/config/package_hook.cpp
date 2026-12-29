@@ -1,3 +1,5 @@
+#include "../include/pal_native/interop/posix/open/pidfd.hpp"
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
@@ -92,7 +94,7 @@ std::variant<int, Failure> join(pid_t child, std::stop_token stop, unsigned time
     auto until = Clock::now() + std::chrono::milliseconds(timeout_ms);
     Descriptor ready;
 #if defined(__linux__) && defined(SYS_pidfd_open)
-    ready.reset(Descriptor(static_cast<int>(::syscall(SYS_pidfd_open, child, 0))));
+    ready.reset(Descriptor(posix::pid_descriptor(child)));
 #endif
     for (;;) {
         int status{};
@@ -170,11 +172,12 @@ std::vector<std::string> child_environment(Child const* child) {
     return values;
 }
 Outcome invoke(Child child_spec, std::string cwd, std::stop_token stop, unsigned timeout_ms) {
-    Descriptor dir(::open(cwd.c_str(), O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
+    Descriptor dir(::pal::native_v1::posix::open_file(cwd.c_str(), O_DIRECTORY | O_RDONLY |
+                                                                       O_CLOEXEC | O_NOFOLLOW));
     if (!dir.valid())
         return Failure{"Child directory open failed", errno};
-    Descriptor output(
-        ::openat(dir.get(), "output", O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
+    Descriptor output(::pal::native_v1::posix::open_at(
+        dir.get(), "output", O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
     if (!output.valid())
         return Failure{"Hook output open failed", errno};
     if (::unlinkat(dir.get(), "output", 0))
@@ -236,8 +239,8 @@ bool leaf(std::string_view name) {
            name.find('\\') == name.npos && name.find('\0') == name.npos && ir::valid_utf8(name);
 }
 std::optional<Failure> write_private(int parent, std::string name, std::string_view bytes) {
-    Descriptor output(
-        ::openat(parent, name.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
+    Descriptor output(::pal::native_v1::posix::open_at(
+        parent, name.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
     if (!output.valid())
         return Failure{"Package workspace file unavailable", errno};
     if (!persistence::write_text(output.get(), bytes, 0) || ::fsync(output.get()))
@@ -246,8 +249,7 @@ std::optional<Failure> write_private(int parent, std::string name, std::string_v
         return Failure{"Package workspace file close failed", rc};
     return {};
 }
-using Work = std::function<Outcome(std::string)>;
-Outcome workspace(Work work) {
+template <class Work, class... Args> Outcome workspace(Work work, Args... inputs) {
     std::error_code ec;
     auto base = fs::temp_directory_path(ec);
     if (ec || !base.is_absolute())
@@ -255,7 +257,7 @@ Outcome workspace(Work work) {
     auto path = (base / "pal-install-hook-XXXXXX").string();
     if (!::mkdtemp(path.data()))
         return Failure{"Hook workspace unavailable", errno};
-    auto result = work(path);
+    auto result = work(path, transfer::move(inputs)...);
     fs::remove_all(path, ec);
     if (ec) {
         if (auto* failure = std::get_if<Failure>(&result))
@@ -270,48 +272,51 @@ Outcome run_hook(Distribution distribution, std::variant<HookRequest, FileHook> 
         return Failure{"Package preparation cancelled", ECANCELED};
     if (!absolute(distribution.python) || !absolute(distribution.source_root))
         return Failure{"Invalid hook distribution", EINVAL};
-    return workspace([host = transfer::move(distribution), op = transfer::move(operation),
-                      stop](std::string path) mutable -> Outcome {
-        Descriptor dir(::open(path.c_str(), O_DIRECTORY | O_CLOEXEC | O_RDONLY | O_NOFOLLOW));
-        if (!dir.valid())
-            return Failure{"Hook workspace unavailable", errno};
-        Json context;
-        Child child;
-        child.hook = true;
-        if (auto* builtin = std::get_if<HookRequest>(&op)) {
-            if (!absolute(builtin->root) || builtin->module.empty() ||
-                builtin->module.find('\0') != std::string::npos)
-                return Failure{"Invalid installation hook parameters", EINVAL};
-            wire_json::replace(&context, {{"runtime_root", builtin->root}});
-            child.stage.assign(builtin->stage);
-        } else {
-            auto* file = &std::get<FileHook>(op);
-            if (!leaf(file->filename) || !file->context.is_object() ||
-                ir::validate_wire_json(&file->context))
-                return Failure{"Invalid file hook", EINVAL};
-            if (auto error = write_private(dir.get(), file->filename, file->bytes))
-                return *transfer::move(error);
-            wire_json::replace(&context, std::exchange(file->context, {}));
-            child.stage.assign(std::exchange(file->stage, {}));
-            if (file->environment)
-                child.environment.emplace(*std::exchange(file->environment, std::nullopt));
-        }
-        if (child.stage != "check" && child.stage != "prepare" && child.stage != "verify")
-            return Failure{"Invalid hook stage", EINVAL};
-        if (auto failed = storage::publish(dir.get(), "context.json", context.dump(), true))
-            return failed->failure;
-        child.arguments.assign({child.environment ? child.environment->python() : host.python, "-I",
-                                "-B", host.source_root + "/pal/packages/hook_runner.py", "--stage",
-                                child.stage, "--context", path + "/context.json", "--result",
-                                path + "/result.json"});
-        if (auto* builtin = std::get_if<HookRequest>(&op))
-            child.arguments.insert(child.arguments.end(), {"--module", builtin->module,
-                                                           "--source-root", host.source_root});
-        else
-            child.arguments.insert(child.arguments.end(),
-                                   {"--file", path + "/" + std::get<FileHook>(op).filename});
-        return invoke(transfer::move(child), transfer::move(path), stop, host.timeout_ms);
-    });
+    return workspace(
+        [host = transfer::move(distribution),
+         stop](std::string path, std::variant<HookRequest, FileHook> op) -> Outcome {
+            Descriptor dir(::pal::native_v1::posix::open_file(
+                path.c_str(), O_DIRECTORY | O_CLOEXEC | O_RDONLY | O_NOFOLLOW));
+            if (!dir.valid())
+                return Failure{"Hook workspace unavailable", errno};
+            Json context;
+            Child child;
+            child.hook = true;
+            if (auto* builtin = std::get_if<HookRequest>(&op)) {
+                if (!absolute(builtin->root) || builtin->module.empty() ||
+                    builtin->module.find('\0') != std::string::npos)
+                    return Failure{"Invalid installation hook parameters", EINVAL};
+                wire_json::replace(&context, {{"runtime_root", builtin->root}});
+                child.stage.assign(builtin->stage);
+            } else {
+                auto* file = &std::get<FileHook>(op);
+                if (!leaf(file->filename) || !file->context.is_object() ||
+                    ir::validate_wire_json(&file->context))
+                    return Failure{"Invalid file hook", EINVAL};
+                if (auto error = write_private(dir.get(), file->filename, file->bytes))
+                    return *transfer::move(error);
+                wire_json::replace(&context, std::exchange(file->context, {}));
+                child.stage.assign(std::exchange(file->stage, {}));
+                if (file->environment)
+                    child.environment.emplace(*std::exchange(file->environment, std::nullopt));
+            }
+            if (child.stage != "check" && child.stage != "prepare" && child.stage != "verify")
+                return Failure{"Invalid hook stage", EINVAL};
+            if (auto failed = storage::publish(dir.get(), "context.json", context.dump(), true))
+                return failed->failure;
+            child.arguments.assign({child.environment ? child.environment->python() : host.python,
+                                    "-I", "-B", host.source_root + "/pal/packages/hook_runner.py",
+                                    "--stage", child.stage, "--context", path + "/context.json",
+                                    "--result", path + "/result.json"});
+            if (auto* builtin = std::get_if<HookRequest>(&op))
+                child.arguments.insert(child.arguments.end(), {"--module", builtin->module,
+                                                               "--source-root", host.source_root});
+            else
+                child.arguments.insert(child.arguments.end(),
+                                       {"--file", path + "/" + std::get<FileHook>(op).filename});
+            return invoke(transfer::move(child), transfer::move(path), stop, host.timeout_ms);
+        },
+        transfer::move(operation));
 }
 }
 Outcome file_hook(Distribution distribution, FileHook file, std::stop_token stop) {
@@ -324,7 +329,8 @@ std::optional<Failure> install_wheel(Distribution host, BackendWheel wheel, Envi
         return Failure{"Invalid backend wheel destination", EINVAL};
     auto result = workspace([host = transfer::move(host), wheel = transfer::move(wheel), env,
                              stop](std::string path) -> Outcome {
-        Descriptor dir(::open(path.c_str(), O_DIRECTORY | O_CLOEXEC | O_RDONLY | O_NOFOLLOW));
+        Descriptor dir(::pal::native_v1::posix::open_file(path.c_str(), O_DIRECTORY | O_CLOEXEC |
+                                                                            O_RDONLY | O_NOFOLLOW));
         if (!dir.valid())
             return Failure{"Backend wheel workspace unavailable", errno};
         if (auto failure = write_private(dir.get(), wheel.identity.filename, wheel.bytes))
@@ -351,7 +357,8 @@ std::optional<Failure> install_wheel(Distribution host, BackendWheel wheel, Envi
             return check;
         if (stop.stop_requested())
             return Failure{"Package preparation cancelled", ECANCELED};
-        Descriptor root(::open(env.root.c_str(), O_DIRECTORY | O_CLOEXEC | O_RDONLY | O_NOFOLLOW));
+        Descriptor root(::pal::native_v1::posix::open_file(
+            env.root.c_str(), O_DIRECTORY | O_CLOEXEC | O_RDONLY | O_NOFOLLOW));
         if (!root.valid())
             return Failure{"Backend environment unavailable", errno};
         if (auto failure = write_private(root.get(), ".wheel-installed", wheel.identity.sha256))
@@ -386,7 +393,8 @@ EnvironmentResult reserve_environment(Distribution host, BackendIdentity wheel,
     if (end == text.npos || end == 9 || text.find_first_not_of("0123456789", 9) != end)
         return Failure{"Invalid backend interpreter version", EINVAL};
     std::string name = wheel.sha256 + "-py" + text.substr(7, end - 7);
-    Descriptor base(::open(wheel.root.c_str(), O_DIRECTORY | O_CLOEXEC | O_RDONLY | O_NOFOLLOW));
+    Descriptor base(::pal::native_v1::posix::open_file(
+        wheel.root.c_str(), O_DIRECTORY | O_CLOEXEC | O_RDONLY | O_NOFOLLOW));
     if (!base.valid())
         return Failure{"Backend root unavailable", errno};
     auto parent = wheel.root;

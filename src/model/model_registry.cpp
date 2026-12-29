@@ -3,7 +3,7 @@
 #endif
 #include "pal_native/model_registry.hpp"
 #include "pal_native/thread_affinity.hpp"
-#include "pal_native/interop/posix/symbol.hpp"
+#include "pal_native/interop/posix/loader/credit.hpp"
 #include <lease/lease.hpp>
 #include <tuple>
 #include <functional>
@@ -72,9 +72,12 @@ class Generation final {
   public:
     // Local dynamic-image ABI resources. Nothing outside this owning
     // generation retains the descriptor or the service pointer.
-    void* library = nullptr;
-    void* assembly_library = nullptr;
-    void* strategy_library = nullptr;
+    interop::Library library, assembly_library, strategy_library;
+    void quarantine() noexcept {
+        strategy_library.quarantine();
+        assembly_library.quarantine();
+        library.quarantine();
+    }
     ServiceDestroy destroy_service{};
     Service* service = nullptr;
     bool access_only = false;
@@ -86,6 +89,7 @@ class Generation final {
     }
     ~Generation() {
         if (!on_owner()) {
+            quarantine();
             std::fputs("Pal model module: foreign-owner generation quarantined\n", stderr);
             return;
         }
@@ -94,22 +98,24 @@ class Generation final {
             // Rejected detached candidates may unload only when the module has
             // not started work. Dynamic code is called outside any Lease scope.
             if (service && !service->quiescent()) {
+                quarantine();
                 std::fputs("Pal model module: active bind candidate quarantined\n", stderr);
                 return;
             }
             if (!state_->advance<GenerationMachine::Event::Discard>())
                 invariant("Pal model candidate discard relation violated");
         } else if (state != GenerationMachine::State::Reclaimable) {
+            quarantine();
             std::fputs("Pal model module: unjoined generation quarantined\n", stderr);
             return;
         }
         if (service)
             destroy_service(service);
-        if (strategy_library && ::dlclose(strategy_library) != 0)
+        if (!strategy_library.close())
             std::fputs("Pal model strategy: loader close failed\n", stderr);
-        if (assembly_library && ::dlclose(assembly_library) != 0)
+        if (!assembly_library.close())
             std::fputs("Pal model assembly: loader close failed\n", stderr);
-        if (library && ::dlclose(library) != 0)
+        if (!library.close())
             std::fputs("Pal model module: loader close failed\n", stderr);
     }
     bool phase_is(GenerationMachine::State phase) const noexcept {
@@ -167,36 +173,11 @@ void leave(Generation* generation) noexcept {
 }
 namespace {
 using Pin = LanePin<Generation>;
-// The assembly instance lives for one call. Only complete value receipts
-// cross the image boundary. No method returns a view of its assembler.
-class Assembler {
-    std::unique_ptr<ModelAssembler, void (*)(ModelAssembler*) noexcept> owner_;
-
-  public:
-    explicit Assembler(ModelAssemblyV1 descriptor)
-        : owner_(descriptor.create(), descriptor.destroy) {}
-    explicit operator bool() const noexcept {
-        return bool(owner_);
-    }
-    template <class Method, class... Args> auto invoke(Method method, Args... args) && noexcept {
-        using Result = std::invoke_result_t<Method, ModelAssembler*, Args...>;
-        static_assert(!std::is_reference_v<Result> && !std::is_pointer_v<Result>);
-        return std::invoke(method, owner_.get(), transfer::move(args)...);
-    }
-};
-class LoadedShapeFactory final : public ShapeFactory {
-    ModuleV1 const* descriptor_; // borrowed only inside the pinned generation's assembly call
-  public:
-    explicit LoadedShapeFactory(ModuleV1 const* descriptor) noexcept : descriptor_(descriptor) {}
-    ServiceBinding bind(EndpointConfig config, IoPorts ports) noexcept override {
-        if (config.shape.value != descriptor_->shape_id)
-            return {{RegistryCode::abi_mismatch}};
-        auto* service = descriptor_->create(transfer::move(config), transfer::move(ports));
-        if (!service)
-            return {{RegistryCode::bind_refused}};
-        return {{}, OwnedService(service, ServiceDestroy{descriptor_->destroy})};
-    }
-};
+bool valid_assembly(ModelAssemblyV1 const* image) noexcept {
+    return image && image->version == module_abi && image->size == sizeof(ModelAssemblyV1) &&
+           image->identity && *image->identity && image->bind && image->describe_cache &&
+           image->describe_binding && image->on_user_selected;
+}
 RegistryValue<Pin> load(std::filesystem::path assembly, std::filesystem::path path,
                         std::filesystem::path strategy, EndpointConfig config,
                         IoPorts ports) noexcept {
@@ -204,49 +185,40 @@ RegistryValue<Pin> load(std::filesystem::path assembly, std::filesystem::path pa
     if (!path.is_absolute() || !std::filesystem::is_regular_file(path, error))
         return {{RegistryCode::invalid_path, error}};
     auto generation = Pin::make();
-    generation->library = ::dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
-    if (!generation->library)
+    if (!generation->library.open(path.c_str(), RTLD_NOW | RTLD_LOCAL))
         return {{RegistryCode::open_failed}};
     ::dlerror();
-    auto entry = interop::symbol<ModuleEntry>(generation->library, "pal_model_module_v1");
+    auto entry = generation->library.entry<ModuleEntry>("pal_model_module_v1");
     if (::dlerror() || !entry)
         return {{RegistryCode::entry_missing}};
     auto* descriptor = entry();
     if (!descriptor || descriptor->version != module_abi || descriptor->size != sizeof(ModuleV1) ||
         !descriptor->shape_id || !descriptor->create || !descriptor->destroy)
         return {{RegistryCode::abi_mismatch}};
-    auto factory = std::make_unique<LoadedShapeFactory>(descriptor);
+    ShapeFactory factory(descriptor);
     std::optional<ServiceBinding> result;
     if (assembly.empty()) {
         // Explicit lower-level shape tests only. Production mounts require a
         // model image and cannot select this entry after a failed assembly.
-        result.emplace(factory->bind(transfer::move(config), transfer::move(ports)));
+        result.emplace(transfer::move(factory).bind(transfer::move(config), transfer::move(ports)));
     } else {
         if (!assembly.is_absolute() || !std::filesystem::is_regular_file(assembly, error))
             return {{RegistryCode::invalid_path, error}};
-        generation->assembly_library = ::dlopen(assembly.c_str(), RTLD_NOW | RTLD_LOCAL);
-        if (!generation->assembly_library)
+        if (!generation->assembly_library.open(assembly.c_str(), RTLD_NOW | RTLD_LOCAL))
             return {{RegistryCode::open_failed}};
         ::dlerror();
-        auto assemble =
-            interop::symbol<AssemblyEntry>(generation->assembly_library, "pal_model_assembly_v1");
+        auto assemble = generation->assembly_library.entry<AssemblyEntry>("pal_model_assembly_v1");
         if (::dlerror() || !assemble)
             return {{RegistryCode::entry_missing}};
         auto* model = assemble();
-        if (!model || model->version != module_abi || model->size != sizeof(ModelAssemblyV1) ||
-            !model->identity || !*model->identity || !model->create || !model->destroy)
+        if (!valid_assembly(model))
             return {{RegistryCode::abi_mismatch}};
-        auto owner = Assembler(*model);
-        if (!owner)
-            return {{RegistryCode::bind_refused}};
         if (!strategy.is_absolute() || !std::filesystem::is_regular_file(strategy, error))
             return {{RegistryCode::invalid_path, error}};
-        generation->strategy_library = ::dlopen(strategy.c_str(), RTLD_NOW | RTLD_LOCAL);
-        if (!generation->strategy_library)
+        if (!generation->strategy_library.open(strategy.c_str(), RTLD_NOW | RTLD_LOCAL))
             return {{RegistryCode::open_failed}};
         ::dlerror();
-        auto policies =
-            interop::symbol<StrategyEntry>(generation->strategy_library, "pal_model_strategy_v1");
+        auto policies = generation->strategy_library.entry<StrategyEntry>("pal_model_strategy_v1");
         if (::dlerror() || !policies)
             return {{RegistryCode::entry_missing}};
         auto* common = policies();
@@ -256,18 +228,15 @@ RegistryValue<Pin> load(std::filesystem::path assembly, std::filesystem::path pa
         auto policy = common->policy();
         if (!policy)
             return {{RegistryCode::bind_refused}};
-        result.emplace(transfer::move(owner).invoke(&ModelAssembler::bind, transfer::move(config),
-                                                    transfer::move(ports), transfer::move(factory),
-                                                    transfer::move(policy)));
+        result.emplace(model->bind(transfer::move(config), transfer::move(ports),
+                                   transfer::move(factory), transfer::move(policy)));
     }
     auto binding = *transfer::move(result);
     // A broken trusted image must not make the registry call a null
     // destructor or unload executable code from a service it cannot join.
     if (binding.value && !binding.value.get_deleter().destroy) {
         (void)binding.value.release();
-        generation->library = nullptr;
-        generation->assembly_library = nullptr;
-        generation->strategy_library = nullptr;
+        generation->quarantine();
         std::fputs("Pal model assembly: service without a destroy contract quarantined\n", stderr);
         return {{RegistryCode::bind_refused}};
     }
@@ -533,17 +502,11 @@ Result validate_descriptor(std::filesystem::path image, char const* symbol, Chec
     std::error_code error;
     if (!image.is_absolute() || !std::filesystem::is_regular_file(image, error))
         return Result{RegistryStatus{RegistryCode::invalid_path, error}};
-    struct Image {
-        void* library;
-        ~Image() {
-            if (library && ::dlclose(library) != 0)
-                std::fputs("Pal model descriptor loader close failed\n", stderr);
-        }
-    } handle{::dlopen(image.c_str(), RTLD_NOW | RTLD_LOCAL)};
-    if (!handle.library)
+    interop::Library handle(image.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!handle)
         return Result{RegistryStatus{RegistryCode::open_failed}};
     ::dlerror();
-    auto entry = interop::symbol<Entry>(handle.library, symbol);
+    auto entry = handle.entry<Entry>(symbol);
     if (::dlerror() || !entry)
         return Result{RegistryStatus{RegistryCode::entry_missing}};
     auto* descriptor = entry();
@@ -552,42 +515,31 @@ Result validate_descriptor(std::filesystem::path image, char const* symbol, Chec
     return check(descriptor);
 }
 template <class Result, class Query, class Describe>
-RegistryValue<Result> describe_loaded_assembly(void* library, Query query, Describe describe,
-                                               std::string expected_identity = {}) noexcept {
-    if (!library)
-        return {{RegistryCode::missing}};
-    ::dlerror();
-    auto entry = interop::symbol<AssemblyEntry>(library, "pal_model_assembly_v1");
-    if (::dlerror() || !entry)
+RegistryValue<Result> describe_loaded_assembly(AssemblyEntry entry, Query query, Describe describe,
+                                               std::string expected_identity) noexcept {
+    if (!entry)
         return {{RegistryCode::entry_missing}};
     auto* model = entry();
-    if (!model || model->version != module_abi || model->size != sizeof(ModelAssemblyV1) ||
-        !model->identity || !*model->identity || !model->create || !model->destroy)
+    if (!valid_assembly(model))
         return {{RegistryCode::abi_mismatch}};
     if (!expected_identity.empty() && expected_identity != model->identity)
         return {{RegistryCode::invalid_identity}};
-    auto owner = Assembler(*model);
-    if (!owner)
-        return {{RegistryCode::bind_refused}};
-    return {{}, transfer::move(owner).invoke(describe, transfer::move(query))};
+    return {{}, (model->*describe)(transfer::move(query))};
 }
 template <class Result, class Query, class Describe>
 RegistryValue<Result> describe_assembly(std::filesystem::path image, Query query, Describe describe,
-                                        std::string expected_identity = {}) noexcept {
+                                        std::string expected_identity) noexcept {
     std::error_code error;
     if (!image.is_absolute() || !std::filesystem::is_regular_file(image, error))
         return {{RegistryCode::invalid_path, error}};
-    struct Image {
-        void* library;
-        ~Image() {
-            if (library && ::dlclose(library) != 0)
-                std::fputs("Pal model descriptor loader close failed\n", stderr);
-        }
-    } handle{::dlopen(image.c_str(), RTLD_NOW | RTLD_LOCAL)};
-    if (!handle.library)
+    interop::Library handle(image.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!handle)
         return {{RegistryCode::open_failed}};
-    return describe_loaded_assembly<Result>(handle.library, transfer::move(query),
-                                            transfer::move(describe),
+    ::dlerror();
+    auto entry = handle.entry<AssemblyEntry>("pal_model_assembly_v1");
+    if (::dlerror())
+        return {{RegistryCode::entry_missing}};
+    return describe_loaded_assembly<Result>(entry, transfer::move(query), transfer::move(describe),
                                             transfer::move(expected_identity));
 }
 }
@@ -606,23 +558,16 @@ Registry::AccessSelection Registry::on_user_selected(std::filesystem::path image
     if (!image.is_absolute() || !std::filesystem::is_regular_file(image, error))
         return fail(FailureKind::invalid_request, "invalid model access image");
     auto generation = Pin::make();
-    generation->assembly_library = ::dlopen(image.c_str(), RTLD_NOW | RTLD_LOCAL);
-    if (!generation->assembly_library)
+    if (!generation->assembly_library.open(image.c_str(), RTLD_NOW | RTLD_LOCAL))
         return fail(FailureKind::unavailable, "model access image open failed");
     ::dlerror();
-    auto entry =
-        interop::symbol<AssemblyEntry>(generation->assembly_library, "pal_model_assembly_v1");
+    auto entry = generation->assembly_library.entry<AssemblyEntry>("pal_model_assembly_v1");
     if (::dlerror() || !entry)
         return fail(FailureKind::unsupported, "model access image entry missing");
     auto* model = entry();
-    if (!model || model->version != module_abi || model->size != sizeof(ModelAssemblyV1) ||
-        !model->identity || !*model->identity || !model->create || !model->destroy)
+    if (!valid_assembly(model))
         return fail(FailureKind::unsupported, "model access image ABI mismatch");
-    auto owner = Assembler(*model);
-    if (!owner)
-        return fail(FailureKind::unavailable, "model access image construction refused");
-    auto prepared = transfer::move(owner).invoke(&ModelAssembler::on_user_selected,
-                                                 transfer::move(input), transfer::move(ports));
+    auto prepared = model->on_user_selected(transfer::move(input), transfer::move(ports));
     if (std::holds_alternative<AccessSelectionResult>(prepared))
         return std::get<AccessSelectionResult>(transfer::move(prepared));
     // An access-only operation has no active generation mapping. Anchor its
@@ -661,7 +606,7 @@ RegistryValue<CacheLifetime> Registry::describe_cache(std::filesystem::path imag
     if (!state_->data.borrow_ro()->open())
         return {{RegistryCode::closed}};
     return validate_cache_descriptor(describe_assembly<CacheLifetime>(
-        transfer::move(image), transfer::move(query), &ModelAssembler::describe_cache));
+        transfer::move(image), transfer::move(query), &ModelAssemblyV1::describe_cache, {}));
 }
 RegistryValue<CacheLifetime>
 BoundService::describe_cache_descriptor(CacheLifetimeQuery value) const noexcept {
@@ -678,8 +623,14 @@ BoundService::describe_cache_descriptor(CacheLifetimeQuery value) const noexcept
     if (auto found = cached->find(key); found != cached->end())
         return {{}, found->second};
     detail::CallGuard guard(generation_.get());
+    if (!generation_->assembly_library)
+        return {{RegistryCode::missing}};
+    ::dlerror();
+    auto entry = generation_->assembly_library.entry<AssemblyEntry>("pal_model_assembly_v1");
+    if (::dlerror())
+        return {{RegistryCode::entry_missing}};
     auto result = validate_cache_descriptor(describe_loaded_assembly<CacheLifetime>(
-        generation_->assembly_library, transfer::move(value), &ModelAssembler::describe_cache));
+        entry, transfer::move(value), &ModelAssemblyV1::describe_cache, {}));
     if (result) {
         if (cached->size() >= 256)
             cached->clear();
@@ -714,17 +665,20 @@ Registry::resolve_shape_strategy(std::filesystem::path shape, std::string shape_
     if (!shape_status)
         return {shape_status};
     using Plan = RegistryValue<BindingStrategyPlan>;
-    return validate_descriptor<StrategyModuleV1, StrategyEntry, Plan>(
-        transfer::move(strategy), "pal_model_strategy_v1",
-        [id = transfer::move(strategy_id),
-         request = std::optional<BindingPolicyQuery>(transfer::move(query))](
-            StrategyModuleV1 const* policy) mutable -> Plan {
+    struct Resolve {
+        std::string id;
+        std::optional<BindingPolicyQuery> request;
+        Plan operator()(StrategyModuleV1 const* policy) noexcept {
             if (!policy->identity || !policy->policy || !policy->resolve)
                 return {{RegistryCode::abi_mismatch}};
             if (id != policy->identity)
                 return {{RegistryCode::invalid_identity}};
             return {{}, policy->resolve(*std::exchange(request, std::nullopt))};
-        });
+        }
+    };
+    return validate_descriptor<StrategyModuleV1, StrategyEntry, Plan>(
+        transfer::move(strategy), "pal_model_strategy_v1",
+        Resolve{transfer::move(strategy_id), transfer::move(query)});
 }
 RegistryValue<BindingPolicy>
 Registry::describe_binding(std::filesystem::path image, BindingPolicyQuery query,
@@ -734,7 +688,7 @@ Registry::describe_binding(std::filesystem::path image, BindingPolicyQuery query
     if (!state_->data.borrow_ro()->open())
         return {{RegistryCode::closed}};
     auto result = describe_assembly<BindingPolicy>(transfer::move(image), transfer::move(query),
-                                                   &ModelAssembler::describe_binding,
+                                                   &ModelAssemblyV1::describe_binding,
                                                    transfer::move(expected_identity));
     if (result && result.value.valid &&
         (!result.value.wire_options.is_object() || result.value.mode.empty() ||

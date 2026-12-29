@@ -10,14 +10,14 @@ class RecoveryClaim final {
     friend class RecoveryIssuer;
     using Protocol = jacquard::PublicationSlot;
     using Slot = std::optional<RecoveryBindingRef>;
-    mutable Slot slot_;
-    mutable lease::access::exclusive_access<Slot, lease::access::shared> access_;
-    mutable Protocol::Machine phase_;
-    void release_if_idle() const noexcept {
+    Slot slot_;
+    lease::access::exclusive_access<Slot, lease::access::shared> access_;
+    Protocol::Machine phase_;
+    void release_if_idle() noexcept {
         if (phase_.Reuse())
             access_->reset();
     }
-    void retire() const noexcept {
+    void retire() noexcept {
         if (!phase_.Retire())
             std::terminate();
         release_if_idle();
@@ -30,7 +30,7 @@ class RecoveryClaim final {
         if (!phase_.Open())
             std::terminate();
     }
-    RecoveryBindingRef lock() const noexcept {
+    RecoveryBindingRef lock() noexcept {
         if (!phase_.Read())
             return {};
         auto result = access_.borrow_ro()->value();

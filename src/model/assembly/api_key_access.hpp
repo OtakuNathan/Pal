@@ -1,4 +1,5 @@
 #pragma once
+#include "pending_command.hpp"
 #include "../../include/pal_native/storage/owner.hpp"
 #include <utility>
 #include "../../include/pal_native/transfer.hpp"
@@ -26,8 +27,11 @@ struct BindingMachine final : jacquard::ApiKeyBindingPhase::Machine<BindingMachi
 static_assert(ReadMachine::validate_rulebook());
 static_assert(BindingMachine::validate_rulebook());
 
-inline Failure refused(std::string diagnostic, FailureKind kind = FailureKind::unavailable) {
+inline Failure refused(std::string diagnostic, FailureKind kind) {
     return shapes::failure(kind, Extent::not_submitted, transfer::move(diagnostic));
+}
+inline Failure refused(std::string diagnostic) {
+    return refused(transfer::move(diagnostic), FailureKind::unavailable);
 }
 inline Failure missing_key() {
     auto value = refused("native API key unavailable or invalid");
@@ -129,7 +133,7 @@ class ReadRun final {
 // but above the resident's dumb transport. Shape validation happens at
 // mount, before the old published generation can be replaced. The only
 // runtime operation here is adding an already authorized typed header.
-class AuthorizedHttp final : public HttpIo {
+class AuthorizedHttp final {
     IoPort<HttpIo> lower_;
     std::optional<http::Header> header_;
 
@@ -145,7 +149,7 @@ class AuthorizedHttp final : public HttpIo {
         header_.emplace(transfer::move(value));
         return true;
     }
-    http::Admission submit(http::Request request) noexcept override {
+    http::Admission submit(http::Request request) noexcept {
         if (!header_)
             return http::Failure{http::FailureKind::unavailable,
                                  http::SubmissionExtent::not_connected};
@@ -167,10 +171,10 @@ class AuthorizedHttp final : public HttpIo {
         request.headers.push_back(*header_);
         return lower_->submit(transfer::move(request));
     }
-    http::NextAdmission next(http::RequestId id, http::ReceiverPin receiver) noexcept override {
+    http::NextAdmission next(http::RequestId id, http::ReceiverPin receiver) noexcept {
         return lower_->next(id, transfer::move(receiver));
     }
-    bool cancel(http::RequestId id) noexcept override {
+    bool cancel(http::RequestId id) noexcept {
         return lower_->cancel(id);
     }
 };
@@ -178,7 +182,7 @@ class AuthorizedHttp final : public HttpIo {
 // All first callers wait for a single credential resolution. The validated
 // shape never sees key material, and cannot submit until its model image
 // releases the secret transaction and publishes the immutable auth header.
-class AccessService final : public Service {
+class AccessService final {
     struct Context {
         using State = BindingMachine::State;
         using Event = BindingMachine::Event;
@@ -273,51 +277,54 @@ class AccessService final : public Service {
     template <class R, class A>
     lane::Invocation<R> route(A command, lane::Invocation<R> (Service::*method)(A)) {
         return lane::Invocation<R>::bind(
-            context_, [command = flux_foundry::inplace_t<A>(transfer::move(command)),
-                       method](LanePin<Context> ctx, auto done) mutable noexcept {
-                // A never-authorized service has no transport/cache carrier to retire.
-                if constexpr (std::is_same_v<A, DeactivateTransport> ||
-                              std::is_same_v<A, RetireCacheTurn>) {
-                    if (ctx->phase.state() != BindingMachine::State::Bound) {
-                        if constexpr (std::is_same_v<A, DeactivateTransport>)
-                            done.finish(portal::async_result<R>(R(Joined{})));
-                        else
-                            done.finish(portal::async_result<R>(R(CacheTurnRetired{})));
-                        return portal::async_submission::accept();
-                    }
-                }
-                if constexpr (std::is_same_v<A, Next> || std::is_same_v<A, Close> ||
-                              std::is_same_v<A, Cancel> || std::is_same_v<A, DropKeepalive> ||
-                              std::is_same_v<A, PrepareKeepalive>) {
-                    if (ctx->phase.state() != BindingMachine::State::Bound) {
-                        done.finish(portal::async_result<R>(
-                            R(refused("native API key service has no admitted operation",
-                                      FailureKind::invalid_request))));
-                        return portal::async_submission::accept();
-                    }
-                }
-                ctx->ready(ctx, [owner = ctx, command = flux_foundry::inplace_t<A>(command.steal()),
-                                 method, done = transfer::move(done)](
-                                    std::optional<Failure> error) mutable {
-                    if (error) {
-                        done.finish(portal::async_result<R>(R(*transfer::move(error))));
-                        return;
-                    }
-                    ++owner->forwarding;
-                    invoke(
-                        ((*owner->inner).*method)(command.steal()),
-                        [owner, done](auto value) mutable noexcept {
-                            --owner->forwarding;
-                            if (value.has_value())
-                                done.finish(portal::async_result<R>(transfer::move(value).value()));
+            context_,
+            assembly::PendingCommand{
+                transfer::move(command),
+                [method](A command, LanePin<Context> ctx, auto done) noexcept {
+                    // A never-authorized service has no transport/cache carrier to retire.
+                    if constexpr (std::is_same_v<A, DeactivateTransport> ||
+                                  std::is_same_v<A, RetireCacheTurn>) {
+                        if (ctx->phase.state() != BindingMachine::State::Bound) {
+                            if constexpr (std::is_same_v<A, DeactivateTransport>)
+                                done.finish(portal::async_result<R>(R(Joined{})));
                             else
-                                done.finish(portal::async_result<R>(
-                                    R(shapes::failure(FailureKind::unavailable, Extent::unknown,
-                                                      "native API key shape invocation refused"))));
-                        });
-                });
-                return portal::async_submission::accept();
-            });
+                                done.finish(portal::async_result<R>(R(CacheTurnRetired{})));
+                            return portal::async_submission::accept();
+                        }
+                    }
+                    if constexpr (std::is_same_v<A, Next> || std::is_same_v<A, Close> ||
+                                  std::is_same_v<A, Cancel> || std::is_same_v<A, DropKeepalive> ||
+                                  std::is_same_v<A, PrepareKeepalive>) {
+                        if (ctx->phase.state() != BindingMachine::State::Bound) {
+                            done.finish(portal::async_result<R>(
+                                R(refused("native API key service has no admitted operation",
+                                          FailureKind::invalid_request))));
+                            return portal::async_submission::accept();
+                        }
+                    }
+                    auto authorized = [owner = ctx, method, done = transfer::move(done)](
+                                          A command, std::optional<Failure> error) noexcept {
+                        if (error) {
+                            done.finish(portal::async_result<R>(R(*transfer::move(error))));
+                            return;
+                        }
+                        ++owner->forwarding;
+                        invoke(((*owner->inner).*method)(transfer::move(command)),
+                               [owner, done](auto value) noexcept {
+                                   --owner->forwarding;
+                                   if (value.has_value())
+                                       done.finish(
+                                           portal::async_result<R>(transfer::move(value).value()));
+                                   else
+                                       done.finish(portal::async_result<R>(R(shapes::failure(
+                                           FailureKind::unavailable, Extent::unknown,
+                                           "native API key shape invocation refused"))));
+                               });
+                    };
+                    ctx->ready(ctx, assembly::PendingCommand{transfer::move(command),
+                                                             transfer::move(authorized)});
+                    return portal::async_submission::accept();
+                }});
     }
 
   public:
@@ -326,24 +333,22 @@ class AccessService final : public Service {
         : context_(LanePin<Context>::make(transfer::move(service), transfer::move(secrets),
                                           transfer::move(carrier), transfer::move(access))) {}
 #define PAL_MODEL_RPC(Name, Result, Argument, Mode)                                                \
-    lane::Invocation<Result> Name(Argument command) override {                                     \
+    lane::Invocation<Result> Name(Argument command) {                                              \
         return route(transfer::move(command), &Service::Name);                                     \
     }
 #include "pal_native/model_service.def"
 #undef PAL_MODEL_RPC
-    bool quiescent() const noexcept override {
+    bool quiescent() const noexcept {
         return context_->drained();
     }
 };
 inline void destroy(Service* service) noexcept {
-    std::unique_ptr<Service> retired(service);
+    Service::destroy(service);
 }
-inline ServiceBinding bind(EndpointConfig config, IoPorts ports,
-                           std::unique_ptr<ShapeFactory> shape) noexcept {
+inline ServiceBinding bind(EndpointConfig config, IoPorts ports, ShapeFactory shape) noexcept {
     auto option = config.model_options.find("api_key_access");
     if (option == config.model_options.end())
-        return std::invoke(&ShapeFactory::bind, transfer::move(shape), transfer::move(config),
-                           transfer::move(ports));
+        return transfer::move(shape).bind(transfer::move(config), transfer::move(ports));
     if (!ports.secrets || !ports.http || config.generation_transport != GenerationTransport::http ||
         !config.headers.empty() || !option->is_object() || option->size() != 5)
         return {{RegistryCode::bind_refused}};
@@ -366,15 +371,14 @@ inline ServiceBinding bind(EndpointConfig config, IoPorts ports,
     IoPorts guarded{IoPort<HttpIo>(authorized), std::exchange(ports.websocket, {}),
                     std::exchange(ports.wire_storage, {}), ports.secrets};
     auto store = ports.secrets;
-    auto binding = std::invoke(&ShapeFactory::bind, transfer::move(shape), transfer::move(config),
-                               transfer::move(guarded));
+    auto binding = transfer::move(shape).bind(transfer::move(config), transfer::move(guarded));
     if (!binding || !binding.value)
         return binding;
     auto instance =
-        storage::try_owner<AccessService>(transfer::move(binding).value, transfer::move(store),
-                                          transfer::move(authorized), transfer::move(access));
+        Service::create<AccessService>(transfer::move(binding).value, transfer::move(store),
+                                       transfer::move(authorized), transfer::move(access));
     if (!instance)
         return {{RegistryCode::capacity}};
-    return {{}, OwnedService(instance.release(), {destroy})};
+    return {{}, OwnedService(instance, {destroy})};
 }
 }

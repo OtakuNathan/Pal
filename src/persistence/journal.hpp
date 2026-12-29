@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "io.hpp"
 #include "background_inbox.hpp"
 #include "history_patch.hpp"
@@ -111,8 +112,13 @@ template <class Sync = HeadSync> class JournalOwner {
     Json indexed_;
     std::optional<HistoryCursor> history_{std::in_place};
     bool read_only_;
-    Reply reply(Failure failure = {}, bool changed = false, std::uint64_t bytes = 0,
-                Bytes snapshot = {}) const {
+    Reply reply() const {
+        return reply({});
+    }
+    Reply reply(Failure failure) const {
+        return reply(failure, false, 0, {});
+    }
+    Reply reply(Failure failure, bool changed, std::uint64_t bytes, Bytes snapshot) const {
         return {failure, cursor_ ? cursor_->sequence : 0,
                 bytes,   cursor_ ? spec(&indexed_) : std::string{},
                 changed, transfer::move(snapshot)};
@@ -169,8 +175,8 @@ template <class Sync = HeadSync> class JournalOwner {
         if (!cursor_)
             return verify_absent(dir);
         auto name = log_name(cursor_->generation);
-        Descriptor file(
-            ::openat(dir, name.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK));
+        Descriptor file(::pal::native_v1::posix::open_at(
+            dir, name.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK));
         if (!file.valid())
             return io_failure();
         auto stamp = fingerprint(file.get(), cursor_->extent);
@@ -245,7 +251,10 @@ template <class Sync = HeadSync> class JournalOwner {
   public:
     JournalOwner(std::string root, Key key, bool read_only)
         : root_(transfer::move(root)), key_(transfer::move(key)), read_only_(read_only) {}
-    [[nodiscard]] Reply read(SnapshotReadView view = SnapshotReadView::durable) {
+    [[nodiscard]] Reply read() {
+        return read(SnapshotReadView::durable);
+    }
+    [[nodiscard]] Reply read(SnapshotReadView view) {
         auto dir = directory(root_, false);
         if (!dir.failure.ok())
             return failed_read(dir.failure);
@@ -298,10 +307,13 @@ template <class Sync = HeadSync> class JournalOwner {
             indexed_.swap(candidate.value);
             history_.emplace();
         }
-        return reply(publication.failure, publication.applied, publication.bytes);
+        return reply(publication.failure, publication.applied, publication.bytes, {});
+    }
+    [[nodiscard]] Reply save_history(HistoryShellValue shell, PackedValue capture, bool rebase) {
+        return save_history(transfer::move(shell), transfer::move(capture), rebase, {});
     }
     [[nodiscard]] Reply save_history(HistoryShellValue shell, PackedValue capture, bool rebase,
-                                     std::optional<memory_metadata::WriteQuery> metadata = {}) {
+                                     std::optional<memory_metadata::WriteQuery> metadata) {
         if (read_only_ || phase_.state() == JournalMachine::State::Closed)
             return reply({Code::unavailable});
         if (phase_.state() == JournalMachine::State::Faulted)
@@ -357,7 +369,7 @@ template <class Sync = HeadSync> class JournalOwner {
             history_.emplace(std::exchange(patch.cursor, {}));
             install_history(&indexed_, &patch);
         }
-        return reply(publication.failure, publication.applied, publication.bytes);
+        return reply(publication.failure, publication.applied, publication.bytes, {});
     }
     // A separately authorized operator reset may replace an invalid head
     // or log, but never treats its unauthenticated payload as a recovery point.
@@ -414,7 +426,7 @@ template <class Sync = HeadSync> class JournalOwner {
         stamp_.emplace(result.value.fingerprint);
         indexed_.swap(candidate.value);
         history_.emplace();
-        return reply(result.failure, true, result.value.bytes);
+        return reply(result.failure, true, result.value.bytes, {});
     }
     // An archive effect may depend on exactly the last authenticated
     // checkpoint. Keep the existing shared core-directory fence alive

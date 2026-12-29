@@ -20,8 +20,7 @@ struct SourceTicket {
 class FacetReadWindow {
     struct Slot {
         exec::file_cancellation::Control control = exec::file_cancellation::make();
-        FilePoll<SourceReceipt> result;
-        FileReply<SourceReceipt> reply{lease::access::make_rw(result)};
+        ::pal::native_v1::LoopInbox<SourceReceipt> reply;
     };
     std::array<Slot, 4> slots_;
     uv_loop_t loop_{};
@@ -55,10 +54,9 @@ class FacetReadWindow {
         initialized_ = true;
         ticket = id;
         for (unsigned i = 0; i < width_; ++i) {
-            auto sink =
-                [reply = lease::access::make_ro(slots_[i].reply)](SourceReceipt value) noexcept {
-                    reply->send(::pal::native_v1::transfer::move(value));
-                };
+            auto sink = [reply = slots_[i].reply.route()](SourceReceipt value) noexcept {
+                reply->send(::pal::native_v1::transfer::move(value));
+            };
             inputs[i].speculative = i != 0;
             using Op = read_view::SourceOperation;
             exec::file_backend::start<Op>(&loop_, std::exchange(inputs[i], {}),
@@ -76,13 +74,13 @@ class FacetReadWindow {
             return {};
         ticket = 0;
         for (unsigned i = 0; i < width_; ++i) {
-            auto const* result = &slots_[i].result.result;
-            if (!*result)
+            auto slot = slots_[i].reply.read();
+            if (!slot->result)
                 return static_cast<unsigned>(logical::Code::indeterminate);
-            if ((*result)->code != logical::Code::ok)
-                return static_cast<unsigned>((*result)->code);
-            bool ok = (*result)->value.failure == read_view::Failure::none &&
-                      !(*result)->value.deferred_to_invoke;
+            if (slot->result->code != logical::Code::ok)
+                return static_cast<unsigned>(slot->result->code);
+            bool ok = slot->result->value.failure == read_view::Failure::none &&
+                      !slot->result->value.deferred_to_invoke;
             if (gate_.receive(i, ok ? rw::Outcome::success : rw::Outcome::failed) ==
                 rw::Receipt::invalid)
                 return static_cast<unsigned>(logical::Code::indeterminate);
@@ -93,17 +91,18 @@ class FacetReadWindow {
         if (ticket || batch != batch_ || index < first_ || index - first_ != next_ ||
             next_ >= width_)
             return false;
-        auto const* slot = &slots_[next_].result.result;
-        if (!*slot)
+        auto slot = slots_[next_].reply.read();
+        if (!slot->result)
             return false;
-        auto const* prior = &(*slot)->value.request;
-        if (prior->session != input->session || prior->file_key != input->file_key ||
-            prior->default_offset != input->default_offset || prior->multi != input->multi ||
-            prior->blocks.size() != input->blocks.size())
+        if (slot->result->value.request.session != input->session ||
+            slot->result->value.request.file_key != input->file_key ||
+            slot->result->value.request.default_offset != input->default_offset ||
+            slot->result->value.request.multi != input->multi ||
+            slot->result->value.request.blocks.size() != input->blocks.size())
             return false;
         for (std::size_t i = 0; i < input->blocks.size(); ++i)
-            if (prior->blocks[i].offset != input->blocks[i].offset ||
-                prior->blocks[i].limit != input->blocks[i].limit)
+            if (slot->result->value.request.blocks[i].offset != input->blocks[i].offset ||
+                slot->result->value.request.blocks[i].limit != input->blocks[i].limit)
                 return false;
         return true;
     }
@@ -111,7 +110,7 @@ class FacetReadWindow {
         auto claim = gate_.claim();
         if (!claim || claim->index != next_)
             return {logical::Code::indeterminate};
-        auto value = slots_[next_].reply.take();
+        FilePoll<SourceReceipt> value{slots_[next_].reply.take()};
         // Settlement here is transfer to the scalar read pipeline only.
         // Delivery evidence still requires the resident's distinct L1 ACK.
         if (!value.result ||

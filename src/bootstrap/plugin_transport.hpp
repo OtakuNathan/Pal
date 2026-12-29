@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/stdio_line.hpp"
 #include "../include/pal_native/storage/owner.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include <pal_native/plugin_service.hpp>
@@ -59,7 +60,7 @@ class Socket {
     }
     void reset() noexcept {
         if (fd_ >= 0 && ::close(std::exchange(fd_, -1)) != 0)
-            std::fprintf(stderr, "sidecar socket close failed (%d)\n", errno);
+            stdio::line(stderr, {"sidecar socket close failed (", std::to_string(errno), ")"});
     }
     void reset(Socket next) noexcept {
         reset();
@@ -69,7 +70,7 @@ class Socket {
 struct Pair {
     Socket host, child;
 };
-inline std::variant<Pair, int> open_pair(int kind = SOCK_STREAM) noexcept {
+inline std::variant<Pair, int> open_pair(int kind) noexcept {
     int pair[2];
     if (int rc = uv_socketpair(kind, 0, pair, UV_NONBLOCK_PIPE, 0))
         return rc;
@@ -80,6 +81,9 @@ inline std::variant<Pair, int> open_pair(int kind = SOCK_STREAM) noexcept {
         return uv_translate_sys_error(errno);
 #endif
     return Pair{transfer::move(host), transfer::move(child)};
+}
+inline std::variant<Pair, int> open_pair() noexcept {
+    return open_pair(SOCK_STREAM);
 }
 using Demand = std::function<void(sidecar::Request)>;
 struct Watch final : uv_poll_t {
@@ -124,7 +128,7 @@ struct Watch final : uv_poll_t {
     static void dispose(uv_handle_t* handle) noexcept {
         std::unique_ptr<Watch> reclaim(static_cast<Watch*>(uv_handle_get_data(handle)));
     }
-    void fail(int code, wire::errc protocol = wire::errc::transport_failed) noexcept {
+    void fail(int code, wire::errc protocol) noexcept {
         disconnect_code = code;
         uv_poll_stop(this);
         uv_timer_stop(alarm.get());
@@ -133,6 +137,10 @@ struct Watch final : uv_poll_t {
         for (auto call = batch.begin(); call != batch.end(); ++call)
             call->fail(Trouble{code, protocol, call->sent != 0});
     }
+    void fail(int code) noexcept {
+        return fail(code, wire::errc::transport_failed);
+    }
+
     static void timeout(uv_timer_t* handle) noexcept {
         auto* self = static_cast<Watch*>(handle->data);
         // Untyped single-flight transports cannot correlate a late reply.
@@ -293,7 +301,7 @@ class Channel final {
     };
     std::unique_ptr<Watch, Close> watch_;
     int enqueue(Bytes frame, std::uint64_t serial, Deadline deadline_ms, Done done,
-                ResponsePort* typed = nullptr) noexcept {
+                ResponsePort* typed) noexcept {
         if (!watch_ || !watch_->socket)
             return UV_ENOTCONN;
         if ((!done && !typed) || deadline_ms == 0)
@@ -327,8 +335,8 @@ class Channel final {
     }
 
   public:
-    [[nodiscard]] int bind(uv_loop_t* loop, Socket socket, std::uint64_t attachment = 0,
-                           Demand demand = {}) noexcept {
+    [[nodiscard]] int bind(uv_loop_t* loop, Socket socket, std::uint64_t attachment,
+                           Demand demand) noexcept {
         if (!loop || !socket || watch_)
             return UV_EINVAL;
         auto watch = storage::try_owner<Watch>(transfer::move(socket), transfer::move(demand));
@@ -343,8 +351,15 @@ class Channel final {
         watch->inbound.resize(rpc::header_size);
         watch->attachment = attachment;
         watch_.reset(watch.release());
-        watch_->alarm->data = watch_.get();
+        uv_handle_set_data(interop::uv_handle(static_cast<uv_timer_t*>(watch_->alarm.get())),
+                           watch_.get());
         return 0;
+    }
+    [[nodiscard]] int bind(uv_loop_t* loop, Socket socket, std::uint64_t attachment) noexcept {
+        return bind(loop, transfer::move(socket), attachment, {});
+    }
+    [[nodiscard]] int bind(uv_loop_t* loop, Socket socket) noexcept {
+        return bind(loop, transfer::move(socket), 0, {});
     }
     void close() noexcept {
         watch_.reset();
@@ -354,7 +369,7 @@ class Channel final {
             return UV_ENOTCONN;
         if (watch_->attachment || !watch_->pending.empty())
             return UV_EBUSY;
-        return enqueue(transfer::move(frame), 0, deadline_ms, transfer::move(done));
+        return enqueue(transfer::move(frame), 0, deadline_ms, transfer::move(done), nullptr);
     }
     bool connected() const noexcept {
         return watch_ && watch_->socket;
@@ -378,8 +393,12 @@ class Channel final {
         return watch_->last;
     }
     template <class M>
+    [[nodiscard]] int request(std::string body, Deadline deadline_ms, Done done) noexcept {
+        return request<M>(transfer::move(body), deadline_ms, transfer::move(done), nullptr);
+    }
+    template <class M>
     [[nodiscard]] int request(std::string body, Deadline deadline_ms, Done done,
-                              ResponsePort* typed = nullptr) noexcept {
+                              ResponsePort* typed) noexcept {
         if (!watch_ || !watch_->socket)
             return UV_ENOTCONN;
         if (!watch_->attachment)

@@ -47,13 +47,18 @@ ToolFacetInvokeReply finish(Json request, local::Result result) {
         if (display.empty())
             display.assign("command exited with code " + status);
     }
-    std::string body = "exit_code: " + status;
-    if (display != stdout_text && display != stderr_text)
-        body += "\n" + display;
+    std::string body;
+    if (!code.empty()) {
+        body.assign("exit_code: " + status);
+        if (display != stdout_text && display != stderr_text)
+            body += "\n" + display;
+    }
     if (!stdout_text.empty())
-        body += "\nstdout:\n" + stdout_text;
+        body += (body.empty() ? "stdout:\n" : "\nstdout:\n") + stdout_text;
     if (!stderr_text.empty())
-        body += "\nstderr:\n" + stderr_text;
+        body += (body.empty() ? "stderr:\n" : "\nstderr:\n") + stderr_text;
+    if (body.empty())
+        body.assign("Done");
     Json facts = {{"target", 0},
                   {"cmd", request["cmd"]},
                   {"cwd", request["cwd"]},
@@ -85,24 +90,26 @@ ToolFacetInvokeReply finish(Json request, local::Result result) {
 }
 // The libuv timer owns this operation until its close callback. LocalProcess
 // supplies the generated lifecycle and runs launch/collection on FF.
-class Child final : public ProcessHandle {
+}
+class Child final {
     struct Close {
         static void dispose(uv_handle_t* handle) noexcept {
             std::unique_ptr<uv_poll_t> retired(static_cast<uv_poll_t*>(handle->data));
         }
         void operator()(uv_poll_t* watcher) const noexcept {
             uv_poll_stop(watcher);
-            watcher->data = watcher;
+            uv_handle_set_data(interop::uv_handle(watcher), watcher);
             uv_close(interop::uv_handle(watcher), dispose);
         }
     };
-    mutable uv_timer_t timer_{};
+    uv_timer_t timer_{};
     std::unique_ptr<uv_poll_t, Close> watcher_;
-    mutable bool cancelled_{};
+    bool cancelled_{};
     Json args_;
     Done done_;
     local::LocalProcess process_;
-    CancelPort handle_ = lease::access::make_ro(*static_cast<ProcessHandle const*>(this));
+    ProcessHandle const cancellation_{this};
+    CancelPort handle_ = lease::access::make_ro(cancellation_);
     static void dispose(uv_handle_t* timer) noexcept {
         std::unique_ptr<Child> retired(static_cast<Child*>(timer->data));
     }
@@ -127,7 +134,7 @@ class Child final : public ProcessHandle {
         if (pending.descriptor >= 0) {
             auto fd = storage::try_owner<uv_poll_t>();
             if (fd && !uv_poll_init(timer_.loop, fd.get(), pending.descriptor)) {
-                fd->data = this;
+                uv_handle_set_data(interop::uv_handle(fd.get()), this);
                 watcher_.reset(fd.release());
                 if (uv_poll_start(watcher_.get(), UV_READABLE, poll))
                     watcher_.reset();
@@ -150,7 +157,7 @@ class Child final : public ProcessHandle {
     Child(Json args, Done done, std::string temp)
         : args_(transfer::move(args)), done_(transfer::move(done)), process_(transfer::move(temp)) {
     }
-    void cancel() const noexcept override {
+    void cancel() noexcept {
         cancelled_ = true;
         auto* timer = &timer_;
         if (!uv_is_closing(interop::uv_handle(timer)) && uv_timer_start(timer, expired, 0, 0))
@@ -167,7 +174,7 @@ class Child final : public ProcessHandle {
             return {};
         }
         auto* job = child.release();
-        job->timer_.data = job;
+        uv_handle_set_data(interop::uv_handle(&job->timer_), job);
         if (auto code = job->process_.start(transfer::move(input))) {
             uv_close(interop::uv_handle(&job->timer_), dispose);
             local::Result result;
@@ -180,6 +187,8 @@ class Child final : public ProcessHandle {
         return port;
     }
 };
+void ProcessHandle::cancel() const noexcept {
+    child_->cancel();
 }
 std::optional<CancelPort> run_shell(Loop loop, Json args, Done done) noexcept {
     auto refuse = [](Done complete, std::string text) -> std::optional<CancelPort> {

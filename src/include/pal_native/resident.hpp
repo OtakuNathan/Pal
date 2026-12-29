@@ -124,18 +124,58 @@ using Event = std::variant<UserInput, Interrupt, Barrier, TaskFinished, Backgrou
 // In-order bounded-cost observer on the resident loop, borrowed through join;
 // no wait or reentrant drive. Evidence is out of band; not L1 or a provider prefix.
 class Observer {
+    template <class, class> friend class ResidentSlot;
+    struct Operations {
+        void (*observe)(Observer* self, Trace trace) noexcept;
+        void (*view_changed)(Observer* self) noexcept;
+        void (*stopped)(Observer* self) noexcept;
+    };
+    Operations const* const ops_;
+    explicit Observer(Operations const* ops) noexcept : ops_(ops) {}
+    template <class Slot> static constexpr Operations bind() noexcept {
+        return {
+            [](Observer* self, Trace trace) noexcept -> void {
+                static_assert(noexcept(Slot::get(self)->observe(transfer::move(trace))));
+                return Slot::get(self)->observe(transfer::move(trace));
+            },
+            [](Observer* self) noexcept -> void {
+                if constexpr (requires { Slot::get(self)->view_changed(); }) {
+                    static_assert(noexcept(Slot::get(self)->view_changed()));
+                    return Slot::get(self)->view_changed();
+                }
+            },
+            [](Observer* self) noexcept -> void {
+                if constexpr (requires { Slot::get(self)->stopped(); }) {
+                    static_assert(noexcept(Slot::get(self)->stopped()));
+                    return Slot::get(self)->stopped();
+                }
+            },
+
+        };
+    }
+
+  protected:
+    ~Observer() = default;
+
   public:
+    Observer(Observer const&) = delete;
+    Observer& operator=(Observer const&) = delete;
     [[nodiscard]] lease::access::exclusive_access<Observer> bind_observer() {
         return lease::access::make_rw(*this);
     }
-    virtual void observe(Trace) noexcept = 0;
+    void observe(Trace trace) noexcept {
+        return ops_->observe(this, transfer::move(trace));
+    }
     // A new coherent snapshot has been published. An asynchronous owner may
     // coalesce this notification without polling the reducer.
-    virtual void view_changed() noexcept {}
+    void view_changed() noexcept {
+        return ops_->view_changed(this);
+    }
     // Owner-loop exit notification. No effects remain in flight; a separate
     // caller may join the worker without blocking on a business-owner await.
-    virtual void stopped() noexcept {}
-    virtual ~Observer() = default;
+    void stopped() noexcept {
+        return ops_->stopped(this);
+    }
 };
 struct Drain {
     bool clean;
@@ -206,19 +246,59 @@ struct HumanLoopIngress {
 // This capability belongs to the loop service, never to a human envelope.
 using BackgroundIngress = std::function<Enqueue(BackgroundOffer)>;
 class LoopService {
+    template <class, class> friend class ResidentSlot;
+    struct Operations {
+        bool (*attach)(LoopService* self, uv_loop_s* loop, HumanLoopIngress human,
+                       BackgroundIngress background) noexcept;
+        void (*shutdown)(LoopService* self) noexcept;
+    };
+    Operations const* const ops_;
+    explicit LoopService(Operations const* ops) noexcept : ops_(ops) {}
+    template <class Slot> static constexpr Operations bind() noexcept {
+        return {
+            [](LoopService* self, uv_loop_s* loop, HumanLoopIngress human,
+               BackgroundIngress background) noexcept -> bool {
+                if constexpr (requires {
+                                  Slot::get(self)->attach(loop, transfer::move(human),
+                                                          transfer::move(background));
+                              }) {
+                    static_assert(noexcept(Slot::get(self)->attach(loop, transfer::move(human),
+                                                                   transfer::move(background))));
+                    return Slot::get(self)->attach(loop, transfer::move(human),
+                                                   transfer::move(background));
+                } else if constexpr (requires {
+                                         Slot::get(self)->attach(loop, transfer::move(human));
+                                     }) {
+                    static_assert(noexcept(Slot::get(self)->attach(loop, transfer::move(human))));
+                    return Slot::get(self)->attach(loop, transfer::move(human));
+                } else {
+                    static_assert(noexcept(Slot::get(self)->attach(loop)));
+                    return Slot::get(self)->attach(loop);
+                }
+            },
+            [](LoopService* self) noexcept -> void {
+                static_assert(noexcept(Slot::get(self)->shutdown()));
+                return Slot::get(self)->shutdown();
+            },
+
+        };
+    }
+
+  protected:
+    ~LoopService() = default;
+
   public:
+    LoopService(LoopService const&) = delete;
+    LoopService& operator=(LoopService const&) = delete;
     [[nodiscard]] lease::access::exclusive_access<LoopService> bind_service() {
         return lease::access::make_rw(*this);
     }
-    virtual bool attach(uv_loop_s*) noexcept = 0;
-    virtual bool attach(uv_loop_s* loop, HumanLoopIngress) noexcept {
-        return attach(loop);
+    bool attach(uv_loop_s* loop, HumanLoopIngress human, BackgroundIngress background) noexcept {
+        return ops_->attach(this, loop, transfer::move(human), transfer::move(background));
     }
-    virtual void shutdown() noexcept = 0;
-    virtual bool attach(uv_loop_s* loop, HumanLoopIngress human, BackgroundIngress) noexcept {
-        return attach(loop, transfer::move(human));
+    void shutdown() noexcept {
+        return ops_->shutdown(this);
     }
-    virtual ~LoopService() = default;
 };
 
 enum class ResidentCreateCode {

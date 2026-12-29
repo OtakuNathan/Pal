@@ -141,9 +141,10 @@ inline std::variant<std::string, Failure> compact_seed_identity() {
     return identity;
 }
 // Reuse the retained semantic batches; only the new continuity seed is authored.
-inline ir::Result<ir::RequestRef>
-build_successor(ir::RequestRef base, bool pending, replay::CompactMarkerPin marker,
-                replay::CompactOutputPin output, std::string identity, ir::FrozenInput fixed = {}) {
+inline ir::Result<ir::RequestRef> build_successor(ir::RequestRef base, bool pending,
+                                                  replay::CompactMarkerPin marker,
+                                                  replay::CompactOutputPin output,
+                                                  std::string identity, ir::FrozenInput fixed) {
     if (!base || !base->messages || !marker.value || !output.value)
         return ir::Error{ir::ErrorKind::schema, "missing native compact successor base"};
     CompactEnvelope seed_payload;

@@ -1,3 +1,4 @@
+#include <utility>
 #pragma once
 #include "../../include/pal_native/transfer.hpp"
 #include "frozen_projection.hpp"
@@ -104,14 +105,14 @@ inline Restored restore(Binding const* binding, std::string_view cut, ir::Json t
         if (!valid_run(*bytes, ends, result->frozen.empty()) ||
             ends->size() > std::numeric_limits<std::size_t>::max() - result->frozen_items)
             return Refusal::invalid;
-        auto pin = storage->seal(std::move(*bytes));
+        auto pin = storage->seal(std::exchange(*bytes, {}));
         if (!pin)
             return Refusal::storage;
         result->frozen.push_back(transfer::move(pin));
         result->frozen_items += ends->size();
         parent.assign(id->get<std::string>());
         block->erase("wire");
-        candidate.index.push_back(std::move(*block));
+        candidate.index.push_back(std::exchange(*block, {}));
     }
     if (parent != cut)
         return Refusal::invalid;

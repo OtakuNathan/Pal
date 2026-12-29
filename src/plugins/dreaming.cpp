@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
@@ -295,8 +296,8 @@ static Receipt preview_candidate(J request) noexcept {
     };
     // A dry run never publishes a head. Its one private candidate and catalogue
     // are exclusive to the new run directory, even if an earlier attempt failed.
-    persistence::Descriptor directory(
-        ::open(target.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    persistence::Descriptor directory(::pal::native_v1::posix::open_file(
+        target.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     if (!directory.valid() || ::mkdirat(directory.get(), "memory", 0700) ||
         ::mkdirat(directory.get(), "memory/generations", 0700))
         return {Status::unavailable,
@@ -634,12 +635,12 @@ static Receipt transform(Action action, J input) noexcept {
 }
 // Keep only the shared reader lock across model awaits. The catalogue and
 // database handles used by individual operations are never retained here.
-class Reader final : public CandidatePin {
+class Reader final {
     persistence::Descriptor reader_;
 
   public:
     explicit Reader(persistence::Descriptor lock) noexcept : reader_(transfer::move(lock)) {}
-    Receipt close() noexcept override {
+    Receipt close() noexcept {
         if (auto error = reader_.close())
             return {Status::unavailable, "Dreaming reader release failed " + std::to_string(error)};
         return {Status::ok, {}};
@@ -669,10 +670,21 @@ static PinResult pin_candidate(std::string body) noexcept {
     auto checked = source_guard(transfer::move(input));
     if (checked.status != Status::ok)
         return checked;
-    return std::make_unique<Reader>(transfer::move(reader));
+    auto pin = storage::try_opaque<Reader>(transfer::move(reader));
+    if (!pin)
+        return Receipt{Status::unavailable, "Dreaming candidate pin allocation failed"};
+    return pin;
 }
-extern "C" __attribute__((visibility("default"))) const Contract* pal_dreaming_v4() noexcept {
-    static constexpr Contract table{4, sizeof(Contract), invoke, batch::make_plan, pin_candidate};
+extern "C" __attribute__((visibility("default"))) const Contract* pal_dreaming_v5() noexcept {
+    static constexpr Contract table{contract_version,
+                                    sizeof(Contract),
+                                    invoke,
+                                    batch::make_plan,
+                                    pin_candidate,
+                                    [](batch::Plan* plan, std::string wire) noexcept {
+                                        return plan->resume(transfer::move(wire));
+                                    },
+                                    [](Reader* pin) noexcept { return pin->close(); }};
     return &table;
 }
 }

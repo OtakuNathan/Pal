@@ -38,7 +38,7 @@ struct SpillFacts {
 struct SpillPlan {
     PreviewPlan preview;
     OutputCode proof = OutputCode::ok;
-    std::vector<Span> spans;
+    std::vector<Span> spans{};
 };
 
 [[nodiscard]] constexpr PreviewPlan head_tail(HeadTailFacts facts) noexcept {

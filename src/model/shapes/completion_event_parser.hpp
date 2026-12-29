@@ -97,8 +97,7 @@ inline ir::Result<TextValue> text_value(sw::Slot value) {
         return sw::schema("invalid completion text delta");
     return TextValue{TextKind::text, transfer::move(value).text};
 }
-inline ir::Result<Event> parse(std::string_view input,
-                               ir::JsonScanMode mode = ir::JsonScanMode::automatic) {
+inline ir::Result<Event> parse(std::string_view input, ir::JsonScanMode mode) {
     auto projected = sw::parse<Traits>(input, mode);
     if (std::holds_alternative<ir::Error>(projected))
         return std::get<ir::Error>(transfer::move(projected));
@@ -207,5 +206,8 @@ inline ir::Result<Event> parse(std::string_view input,
     }
     event.evidence_final |= implicit_event && bool(event.finish);
     return event;
+}
+inline ir::Result<Event> parse(std::string_view input) {
+    return parse(input, ir::JsonScanMode::automatic);
 }
 }

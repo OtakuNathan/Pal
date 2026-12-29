@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/static_flow.hpp"
 #include "../include/pal_native/storage/owner.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "logical_state.hpp"
@@ -96,20 +97,7 @@ class Awaitable final
     // backend hook requests cancellation without treating it as physical join.
     // FF's ordinary eager cancel handler would complete before libuv releases
     // work_; reuse its lifetime/resume machinery but publish only after-work.
-    struct Delegate : Base::access_delegate {
-        Awaitable* operation;
-        void provide_cancel_handler(
-            flux_foundry::detail::flow_async_cancel_handler_t* handler,
-            flux_foundry::detail::flow_async_notify_handler_dropped_t* dropped,
-            flux_foundry::detail::flow_async_cancel_param_t* parameter) noexcept {
-            operation->retain();
-            *parameter = operation;
-            *handler = [](void* value, flux_foundry::cancel_kind) noexcept {
-                static_cast<Awaitable*>(value)->cancel();
-            };
-            *dropped = [](void* value) noexcept { static_cast<Awaitable*>(value)->release(); };
-        }
-    };
+    using Delegate = interop::cancel::Binding<typename Base::access_delegate, Awaitable>;
     using access_delegate = Delegate;
     Delegate delegate() noexcept {
         return {Base::delegate(), this};
@@ -117,7 +105,7 @@ class Awaitable final
     int submit() noexcept {
         this->retain();
         job_.get().access->queue();
-        work_.data = this;
+        uv_req_set_data(interop::uv_request(&work_), this);
         const auto code =
             job_.get().loop ? uv_queue_work(job_.get().loop, &work_, work, joined) : UV_EINVAL;
         if (code) {
@@ -129,17 +117,14 @@ class Awaitable final
     }
 };
 
-inline constinit flux_foundry::flow_impl::inline_executor inline_resume{};
 // Collect the owning physical result directly at end(). A cancel-sensitive
 // node after await could replace an applied write's value with a bare error.
 template <class Operation>
-inline constexpr auto blueprint =
-    flux_foundry::make_blueprint<Job<Operation>, FlowFailure>() |
-    flux_foundry::via(&inline_resume) | flux_foundry::await<Awaitable<Operation>>(&inline_resume) |
-    flux_foundry::end();
+inline const auto blueprint = flux_foundry::make_blueprint<Job<Operation>, FlowFailure>() |
+                              ff_static::await_inline<Awaitable<Operation>>() | flux_foundry::end();
 template <class Operation, class Receiver>
 void start(uv_loop_t* loop, typename Operation::Request request, Receiver receiver,
-           file_cancellation::Control control = {}) noexcept {
+           file_cancellation::Control control) noexcept {
 #if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
     try {
 #endif
@@ -167,6 +152,11 @@ void start(uv_loop_t* loop, typename Operation::Request request, Receiver receiv
     }
 #endif
 }
+template <class Operation, class Receiver>
+void start(uv_loop_t* loop, typename Operation::Request request, Receiver receiver) noexcept {
+    return start<Operation>(loop, transfer::move(request), transfer::move(receiver), {});
+}
+
 template <class Operation, class Sink> struct Receiver {
     using value_type = Completion<Operation>;
     Sink sink;

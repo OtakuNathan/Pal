@@ -13,10 +13,10 @@ Work::Result Work::apply() {
     return request->transaction->finish(std::get<pub::Closed>(std::exchange(request->action, {})));
 }
 void Flow::Access::joined(Joined value) const {
-    owner->joined(transfer::move(value));
+    (*writer_)->joined(transfer::move(value));
 }
 void Flow::Access::changed(pub::Ticket ticket, Changed value) const {
-    owner->changed(transfer::move(ticket), transfer::move(value));
+    (*writer_)->changed(transfer::move(ticket), transfer::move(value));
 }
 Enqueue Flow::start(Open input, std::stop_token stop, lane::PrepareDone done) {
     if (active_)

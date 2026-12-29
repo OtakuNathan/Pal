@@ -185,7 +185,7 @@ bool Background::busy() const noexcept {
 bool Background::running(std::string_view id) const noexcept {
     return impl_ && impl_->busy() && impl_->id == id;
 }
-Enqueue Background::start(std::string id, std::unique_ptr<memory::index_refresh::Operation> facet,
+Enqueue Background::start(std::string id, port::Owner<memory::index_refresh::Operation> facet,
                           Done done,
                           std::optional<memory::swap::RecoverySelection> recovery) noexcept {
     if (!impl_ || impl_->stopping)

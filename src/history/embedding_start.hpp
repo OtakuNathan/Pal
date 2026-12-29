@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
@@ -10,7 +11,8 @@ inline std::variant<std::string, Receipt> read_patch(std::string path) {
     constexpr std::uint64_t limit = 1024 * 1024;
     if (path.empty() || path.find('\0') != path.npos)
         return Receipt{Stage::input, {}, "Embedding patch path invalid"};
-    p::Descriptor file(::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK));
+    p::Descriptor file(::pal::native_v1::posix::open_file(
+        path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK));
     if (!file.valid())
         return Receipt{Stage::input, {}, "Embedding patch unavailable", 0, errno};
     auto stamp = p::fingerprint(file.get(), 0);
@@ -27,7 +29,7 @@ inline std::variant<std::string, Receipt> read_patch(std::string path) {
         return Receipt{Stage::input, {}, "Embedding patch close failed", 0, error};
     return text;
 }
-inline std::optional<Json> parse_patch(std::string raw, bool allow_empty = false) {
+inline std::optional<Json> parse_patch(std::string raw, bool allow_empty) {
     if (!std::holds_alternative<ir::JsonObjectMembers>(ir::split_json_object_strict(raw)))
         return {};
     auto parsed = ir::parse_json(raw);
@@ -38,14 +40,14 @@ inline std::optional<Json> parse_patch(std::string raw, bool allow_empty = false
         return {};
     return std::get<Json>(transfer::move(parsed));
 }
-struct Declaration {
-    std::unique_ptr<Facet> facet;
+template <Facet Provider> struct Declaration {
+    lease::access::exclusive_access<Provider> facet;
     Receipt declare(std::string root, Json patch, std::string expected, bool remote_only) {
         auto source = current(root);
         if (!source)
             return {Stage::observation, {}, "Native current memory generation unavailable"};
-        p::Descriptor directory(
-            ::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+        p::Descriptor directory(::pal::native_v1::posix::open_file(
+            root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
         if (!directory.valid())
             return {Stage::observation, {}, "Native runtime directory unavailable", 0, errno};
         auto opened = cfg::read(directory.get());
@@ -117,12 +119,13 @@ struct Declaration {
         result.effects.declaration = p::Extent::committed;
         return result;
     }
-    Receipt begin(std::string root, Json patch, std::string expected, bool remote_only,
-                  unsigned batch) {
-        auto declared = declare(root, transfer::move(patch), transfer::move(expected), remote_only);
+    static Receipt begin(Declaration input, std::string root, Json patch, std::string expected,
+                         bool remote_only, unsigned batch) {
+        auto declared =
+            input.declare(root, transfer::move(patch), transfer::move(expected), remote_only);
         if (declared.stage != Stage::complete)
             return declared;
-        auto result = run(transfer::move(root), batch, std::exchange(facet, {}));
+        auto result = run(transfer::move(root), batch, transfer::move(input).facet);
         result.effects.declaration = declared.effects.declaration;
         return result;
     }
@@ -146,7 +149,8 @@ inline std::variant<bool, int> table(sqlite3* db, std::string name) {
                                : std::variant<bool, int>(SQLITE_CORRUPT);
 }
 inline std::variant<LegacyFacts, int> legacy_facts(std::string path) {
-    p::Descriptor file(::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK));
+    p::Descriptor file(::pal::native_v1::posix::open_file(
+        path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK));
     if (!file.valid() || !p::fingerprint(file.get(), 0).failure.ok())
         return SQLITE_CANTOPEN;
     auto opened = data::detail::open(transfer::move(path), true);
@@ -197,14 +201,15 @@ inline std::variant<LegacyFacts, int> legacy_facts(std::string path) {
     return LegacyFacts{};
 }
 }
+template <Facet Provider>
 inline Receipt migrate(std::string root, std::string patch_file, unsigned batch,
-                       std::unique_ptr<Facet> facet) {
+                       lease::access::exclusive_access<Provider> facet) {
     if (!facet || !batch || batch > 10000 || root.empty() || root.find('\0') != root.npos)
         return {Stage::input, {}, "Invalid embedding migration input"};
     auto loaded = detail::read_patch(transfer::move(patch_file));
     if (std::holds_alternative<Receipt>(loaded))
         return std::get<Receipt>(transfer::move(loaded));
-    auto patch = detail::parse_patch(std::get<std::string>(transfer::move(loaded)));
+    auto patch = detail::parse_patch(std::get<std::string>(transfer::move(loaded)), false);
     if (!patch)
         return {Stage::input, {}, "Supply at least one valid non-null embedding setting"};
     auto current = j::run(root, j::Operation::recover, {}, {});
@@ -218,12 +223,13 @@ inline Receipt migrate(std::string root, std::string patch_file, unsigned batch,
                 {},
                 "Embedding migration is incomplete; keep Pal stopped and run pal memory embedding resume"};
     }
-    return detail::Declaration{transfer::move(facet)}.begin(
-        transfer::move(root), transfer::move(patch).value(), transfer::move(current).token, false,
-        batch);
+    return detail::Declaration<Provider>::begin({transfer::move(facet)}, transfer::move(root),
+                                                transfer::move(patch).value(),
+                                                transfer::move(current).token, false, batch);
 }
+template <Facet Provider>
 inline Receipt upgrade(std::string root, std::string legacy_path, bool remote_only,
-                       std::unique_ptr<Facet> facet) {
+                       lease::access::exclusive_access<Provider> facet) {
     if (!facet || root.empty() || root.find('\0') != root.npos || legacy_path.empty() ||
         legacy_path.find('\0') != legacy_path.npos)
         return {Stage::input, {}, "Invalid legacy embedding migration input"};
@@ -272,7 +278,8 @@ inline Receipt upgrade(std::string root, std::string legacy_path, bool remote_on
     }
     if (!facts.unidentified)
         return {Stage::not_needed};
-    return detail::Declaration{transfer::move(facet)}.begin(
-        transfer::move(root), Json::object(), transfer::move(current).token, remote_only, 4);
+    return detail::Declaration<Provider>::begin({transfer::move(facet)}, transfer::move(root),
+                                                Json::object(), transfer::move(current).token,
+                                                remote_only, 4);
 }
 }

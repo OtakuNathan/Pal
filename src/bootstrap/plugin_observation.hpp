@@ -168,34 +168,31 @@ inline NativeToolSpec declaration(Query query, Observe observe, std::string root
             auto data = observe();
             auto run = inspection_handler(
                 "plugins",
-                [query, snapshot = ff_static::pending(transfer::move(data)),
-                 path = ff_static::pending(root)](
-                    ir::Json args, std::string timestamp) mutable -> ObservationPayload {
-                    if (!args.is_object() ||
-                        (!args.empty() &&
-                         (query == Query::list || args.size() != 1 || !args.contains("name"))))
-                        return ObservationRejected{"invalid_arguments",
-                                                   "Unexpected plugin inspection arguments."};
-                    std::string name;
-                    if (args.contains("name") && !args["name"].is_null()) {
-                        if (args["name"].is_string())
-                            name.assign(text::strip(args["name"].get<std::string>()));
-                        if (name.empty())
+                ff_static::bind_once(
+                    [query](std::optional<Snapshot> data, std::string path, ir::Json args,
+                            std::string timestamp) -> ObservationPayload {
+                        if (!args.is_object() ||
+                            (!args.empty() &&
+                             (query == Query::list || args.size() != 1 || !args.contains("name"))))
                             return ObservationRejected{"invalid_arguments",
-                                                       "Expected a nonempty plugin name."};
-                    }
+                                                       "Unexpected plugin inspection arguments."};
+                        std::string name;
+                        if (args.contains("name") && !args["name"].is_null()) {
+                            if (args["name"].is_string())
+                                name.assign(text::strip(args["name"].get<std::string>()));
+                            if (name.empty())
+                                return ObservationRejected{"invalid_arguments",
+                                                           "Expected a nonempty plugin name."};
+                        }
 
-                    auto data = snapshot.steal();
-                    if (!data)
-                        return Fault{FaultKind::unavailable, Extent::not_applied,
-                                     "resident plugin roster unavailable"};
-                    return render(transfer::move(data).value(), query, transfer::move(name),
-                                  transfer::move(timestamp), path.steal());
-                });
-            return [run = transfer::move(run),
-                    pending = ff_static::pending(transfer::move(request))]() mutable {
-                return run(pending.steal());
-            };
+                        if (!data)
+                            return Fault{FaultKind::unavailable, Extent::not_applied,
+                                         "resident plugin roster unavailable"};
+                        return render(transfer::move(data).value(), query, transfer::move(name),
+                                      transfer::move(timestamp), transfer::move(path));
+                    },
+                    transfer::move(data), root));
+            return prepared_inspection(transfer::move(run), transfer::move(request));
         }};
     NativeToolSpec tool{ToolSchedule::parallel,
                         {alias, description, transfer::move(schema)},

@@ -1,4 +1,5 @@
 #pragma once
+#include "pal_native/bind_once.hpp"
 #include "../include/pal_native/drain.hpp"
 #include "pal_native/variant_access.hpp"
 #include "pal_native/read_range.hpp"
@@ -29,8 +30,7 @@
 #include <array>
 #include "../detail/serial_number.hpp"
 #include <limits>
-#include <ostream>
-#include <streambuf>
+#include "checkpoint_msgpack.hpp"
 #include <list>
 #include <ranges>
 #include <map>
@@ -45,15 +45,6 @@ enum class TableChange : int { append = 1, replace = 2, replace_all = 3, compact
 struct TableNumber {
     std::uint64_t value = 0;
 };
-struct TurnKey {
-    std::string id;
-    std::uint64_t token;
-    friend bool operator==(TurnKey, TurnKey) = default;
-};
-struct CheckpointCursor {
-    std::uint64_t table = 0;
-    std::vector<TurnKey> keys;
-};
 struct TableCheckpoint {
     TableOutcome outcome;
     CheckpointCursor cursor{};
@@ -64,14 +55,14 @@ struct TableArchiveCheckpoint {
     TableCheckpoint checkpoint;
     TableOutcome archive_outcome;
     std::string archive_rows;
-    std::vector<std::string> compact_ids;
+    std::vector<std::string> compact_ids{};
     std::string archive_identities{};
     std::size_t index_projected{}, index_reused{};
     bool index_cache_hit{};
 };
 struct TableArchiveMembership {
     TableOutcome outcome{};
-    std::vector<std::string> live, compact_ids;
+    std::vector<std::string> live{}, compact_ids{};
 };
 struct TableCutExtent {
     TableOutcome outcome;
@@ -79,7 +70,7 @@ struct TableCutExtent {
 };
 struct TableRestoreStamp {
     TableOutcome outcome;
-    std::optional<OwnerStamp> stamp;
+    std::optional<OwnerStamp> stamp{};
 };
 struct TableRestoreComparison {
     TableOutcome outcome;
@@ -219,7 +210,7 @@ struct TableBoundaryRead {
 };
 struct TableRead {
     TableOutcome outcome;
-    std::string payload;
+    std::string payload{};
 };
 struct ConversationStampRead {
     TableOutcome outcome;
@@ -227,8 +218,13 @@ struct ConversationStampRead {
 };
 struct ProjectionFacts {
     [[nodiscard]] std::variant<ir::Message, TableOutcome>
-    project(ir::Message const* message, ir::Region region, bool active_generation = false,
-            HistoricalArtifactProjection artifacts = HistoricalArtifactProjection::refuse);
+    project(ir::Message const* message, ir::Region region, bool active_generation,
+            HistoricalArtifactProjection artifacts);
+    [[nodiscard]] std::variant<ir::Message, TableOutcome> project(ir::Message const* message,
+                                                                  ir::Region region) {
+        return project(message, transfer::move(region), false,
+                       HistoricalArtifactProjection::refuse);
+    }
 
     bool image = false, native_window = false, unbound_reasoning = false, effort_update = false,
          scoped_instruction = false;
@@ -319,21 +315,21 @@ struct SummaryIdentity {
 };
 struct TableSummaryIdentity {
     TableOutcome outcome;
-    SummaryIdentity value;
+    SummaryIdentity value{};
 };
 struct ModelContinuityState {
     TableOutcome outcome{};
     SummaryIdentity identity{};
     bool standalone = false;
-    std::string anchor;
+    std::string anchor{};
 };
 struct TableColdPrepared {
     TableOutcome outcome;
-    TableNumber ticket;
-    std::vector<std::uint64_t> tokens;
-    std::vector<std::string> conversation_turns;
-    std::string summary_turn;
-    std::optional<SummaryPresentation> summary;
+    TableNumber ticket{};
+    std::vector<std::uint64_t> tokens{};
+    std::vector<std::string> conversation_turns{};
+    std::string summary_turn{};
+    std::optional<SummaryPresentation> summary{};
 };
 struct TableColdSnapshotPrepared {
     TableColdPrepared records;
@@ -454,8 +450,8 @@ enum class CloseKind : int { settle = 1, interrupt = 2, abort = 3 };
 struct CloseAction {
     CloseKind kind;
     std::uint64_t keep_prefix = 0;
-    std::string reason, repair_root;
-    TurnInputs contexts;
+    std::string reason{}, repair_root{};
+    TurnInputs contexts{};
     bool filter_committed = false, capture_rollback = false;
 };
 using RecordAction = std::variant<DiscardAction, ReplyAction, CloseAction>;
@@ -469,8 +465,8 @@ struct RecordRollbackPin {
 };
 struct ToolReferenceValue {
     std::string turn_id;
-    std::vector<ir::SnapshotRef> refs;
-    std::optional<ir::Json> legacy;
+    std::vector<ir::SnapshotRef> refs{};
+    std::optional<ir::Json> legacy{};
 };
 struct ToolReferencePin {
     flux_foundry::lite_ptr<ToolReferenceValue const> value{};
@@ -491,7 +487,7 @@ struct ContinuityAnchorRequest {
 };
 struct TableContinuityAnchor {
     TableToolPrepared mutation{};
-    std::string anchor;
+    std::string anchor{};
 };
 struct InitialSnapshotReferences {
     TableOutcome outcome{};
@@ -533,11 +529,11 @@ struct LegacyPrefixToken {
     std::uint64_t generation, token;
 };
 struct PromptPlanInput {
-    prompt_context::Request request;
-    std::variant<std::string, ir::MessageBatch> stable_payload;
+    prompt_context::Request request{};
+    std::variant<std::string, ir::MessageBatch> stable_payload{};
     std::optional<LegacyPrefixToken> legacy{};
     std::vector<TableSelectionPin> settled;
-    TurnInputs portable_evidence;
+    TurnInputs portable_evidence{};
 };
 struct TablePromptPlanPrepared {
     TableOutcome outcome{};
@@ -679,8 +675,8 @@ struct TableModelProjection {
 };
 struct TableIdleProjection {
     TableOutcome outcome;
-    TableNumber selection;
-    ir::BatchSeries series;
+    TableNumber selection{};
+    ir::BatchSeries series{};
     bool handoff = false, incompatible = false;
 };
 struct TableControlSelection {
@@ -699,8 +695,8 @@ struct TableControlAdjustment {
 struct TableControlProjection {
     TableOutcome outcome{};
     bool handoff = false, unbound_opaque = false;
-    std::optional<TableSeedProjection> seed;
-    std::optional<TableControlAdjustment> adjustment;
+    std::optional<TableSeedProjection> seed{};
+    std::optional<TableControlAdjustment> adjustment{};
 };
 struct TurnTxn final : jacquard::TurnPublication::Machine<TurnTxn> {
 
@@ -908,44 +904,6 @@ inline ir::Json checkpoint_keys(std::vector<TurnKey> const* keys) {
     return result;
 }
 inline constexpr std::size_t max_checkpoint_capture_bytes = 256ull * 1024 * 1024;
-// Use the actual MessagePack writer against a bounded counting sink. It
-// never copies string bodies into a recovery buffer during preparation.
-class CheckpointCountingSink final : public std::streambuf {
-    std::size_t size_{};
-    std::size_t limit_;
-    bool exceeded_{};
-    void charge(std::size_t count) noexcept {
-        if (exceeded_ || count > limit_ - size_)
-            exceeded_ = true;
-        else
-            size_ += count;
-    }
-
-  protected:
-    std::streamsize xsputn(char const*, std::streamsize count) override {
-        if (count < 0)
-            return 0;
-        charge(static_cast<std::size_t>(count));
-        return count;
-    }
-    int_type overflow(int_type ch) override {
-        if (!traits_type::eq_int_type(ch, traits_type::eof()))
-            charge(1);
-        return traits_type::not_eof(ch);
-    }
-
-  public:
-    explicit CheckpointCountingSink(std::size_t limit) noexcept : limit_(limit) {}
-    std::optional<std::size_t> size() const noexcept {
-        return exceeded_ ? std::nullopt : std::optional<std::size_t>(size_);
-    }
-};
-inline std::optional<std::size_t> checkpoint_packed_size(ir::Json const* value, std::size_t limit) {
-    CheckpointCountingSink sink(limit);
-    std::ostream stream(&sink);
-    ir::Json::to_msgpack(*value, stream);
-    return stream.good() ? sink.size() : std::nullopt;
-}
 inline ir::Json checkpoint_payload(CheckpointCursor const* current, CheckpointCursor const* prior,
                                    ir::Json changed) {
     return {{"table", current->table},
@@ -955,138 +913,6 @@ inline ir::Json checkpoint_payload(CheckpointCursor const* current, CheckpointCu
             {"keys", checkpoint_keys(&current->keys)},
             {"changed", transfer::move(changed)}};
 }
-// The output sink owns its byte buffer and never allocates beyond the
-// transfer limit, even when a single encoded field would exceed it.
-class CheckpointBufferSink final : public std::streambuf {
-    std::vector<std::uint8_t> packed_;
-    std::size_t limit_;
-    bool exceeded_{};
-
-  protected:
-    std::streamsize xsputn(char const* source, std::streamsize count) override {
-        if (count < 0)
-            return 0;
-        auto size = static_cast<std::size_t>(count);
-        if (!size)
-            return 0;
-        if (exceeded_ || size > limit_ - packed_.size()) {
-            exceeded_ = true;
-            return 0;
-        }
-        auto required = packed_.size() + size;
-        if (required > packed_.capacity()) {
-            auto capacity = packed_.capacity();
-            auto growth = capacity > limit_ / 2 ? limit_ : capacity * 2;
-            packed_.reserve(
-                std::max(required, std::max(growth, std::min(limit_, std::size_t{4096}))));
-        }
-        auto chunk = std::string_view(source, size);
-        packed_.insert(packed_.end(), chunk.begin(), chunk.end());
-        return count;
-    }
-    int_type overflow(int_type ch) override {
-        if (traits_type::eq_int_type(ch, traits_type::eof()))
-            return traits_type::not_eof(ch);
-        char byte = traits_type::to_char_type(ch);
-        return xsputn(&byte, 1) == 1 ? ch : traits_type::eof();
-    }
-
-    bool bytes(std::string_view value) {
-        if (exceeded_ || value.size() > limit_ - packed_.size()) {
-            exceeded_ = true;
-            return false;
-        }
-        return xsputn(value.data(), static_cast<std::streamsize>(value.size())) ==
-               static_cast<std::streamsize>(value.size());
-    }
-    bool number(std::uint8_t tag, std::uint64_t value, unsigned extent) {
-        std::array<char, 9> data{};
-        data[0] = static_cast<char>(tag);
-        for (unsigned i = 0; i < extent; ++i)
-            data[i + 1] = static_cast<char>(value >> (8 * (extent - 1 - i)));
-        return bytes({data.data(), extent + 1});
-    }
-    bool integer(std::uint64_t value) {
-        if (value <= 0x7f)
-            return number(static_cast<std::uint8_t>(value), 0, 0);
-        if (value <= 0xff)
-            return number(0xcc, value, 1);
-        if (value <= 0xffff)
-            return number(0xcd, value, 2);
-        if (value <= 0xffffffff)
-            return number(0xce, value, 4);
-        return number(0xcf, value, 8);
-    }
-    bool array(std::size_t count) {
-        if (count <= 15)
-            return number(static_cast<std::uint8_t>(0x90 | count), 0, 0);
-        if (count <= 65535)
-            return number(0xdc, count, 2);
-        if (count <= std::numeric_limits<std::uint32_t>::max())
-            return number(0xdd, count, 4);
-        exceeded_ = true;
-        return false;
-    }
-    bool string(std::string_view value) {
-        auto size = value.size();
-        if (size <= 31) {
-            if (!number(static_cast<std::uint8_t>(0xa0 | size), 0, 0))
-                return false;
-        } else if (size <= 255) {
-            if (!number(0xd9, size, 1))
-                return false;
-        } else if (size <= 65535) {
-            if (!number(0xda, size, 2))
-                return false;
-        } else if (size <= std::numeric_limits<std::uint32_t>::max()) {
-            if (!number(0xdb, size, 4))
-                return false;
-        } else {
-            exceeded_ = true;
-            return false;
-        }
-        return bytes(value);
-    }
-    bool keys(std::vector<TurnKey> const* value) {
-        if (!array(value->size()))
-            return false;
-        for (auto key = (*value).cbegin(); key != (*value).cend(); ++key)
-            if (!array(2) || !string(key->id) || !integer(key->token))
-                return false;
-        return true;
-    }
-
-  public:
-    explicit CheckpointBufferSink(std::size_t limit, std::size_t initial = 0) : limit_(limit) {
-        packed_.reserve(std::min(limit, initial));
-    }
-    bool append(ir::Json const* value) {
-        std::ostream stream(this);
-        ir::Json::to_msgpack(*value, stream);
-        return stream.good() && !exceeded_;
-    }
-    bool begin(CheckpointCursor const* current, CheckpointCursor const* prior, std::size_t count) {
-        if (!packed_.empty() || exceeded_)
-            return false;
-        // Only this fixed ordered envelope is directly encoded; arbitrary
-        // record values still use the canonical library writer. The independent
-        // whole-DOM oracle checks bytes, including all MessagePack size classes.
-        bool same = current->table == prior->table;
-        return number(0x85, 0, 0) && string("table") && integer(current->table) &&
-               string("prior_table") && integer(same ? current->table : 0) && string("prior") &&
-               (same ? keys(&prior->keys) : array(0)) && string("keys") && keys(&current->keys) &&
-               string("changed") && array(count);
-    }
-    bool exceeded() const noexcept {
-        return exceeded_;
-    }
-    std::size_t size() const noexcept {
-        return packed_.size();
-    }
-    std::vector<std::uint8_t> finish() {
-        return std::exchange(packed_, {});
-    }
-};
 inline TableCheckpoint ResetRecoveryRead::encode() && {
     auto* proof = &checkpoint;
     if (!proof->outcome)
@@ -1306,7 +1132,7 @@ class TurnTable final {
         ProjectionFacts facts{};
         ir::ActiveInput active{};
         flux_foundry::lite_ptr<ActiveRuns const> runs{};
-        std::string dynamic_id;
+        std::string dynamic_id{};
     };
     struct Record {
         std::uint64_t token;
@@ -1323,7 +1149,7 @@ class TurnTable final {
         std::optional<visibility::Facts> active_view{};
         std::uint64_t active_view_token = 0;
         std::optional<prompt_context::ActiveIndex> prompt_index{};
-        std::optional<TableSelectionPin> selected_raw;
+        std::optional<TableSelectionPin> selected_raw{};
         std::uint64_t selected_token = 0;
         submission_detail::ProtocolIndex protocol{};
         bool has_effort_window = false, has_effort_update = false;
@@ -1500,7 +1326,7 @@ class TurnTable final {
         std::vector<std::string> compact_order{};
         std::set<std::string, std::less<>> compact_retained{};
     };
-    inline static pal::native_v1::detail::SerialNumber next_table_;
+    inline static pal::native_v1::detail::SerialIssuer const next_table_;
     static std::uint64_t allocate_table() noexcept {
         return next_table_.next().value_or(0);
     }
@@ -1554,7 +1380,7 @@ class TurnTable final {
         std::vector<TurnKey> control_keys;
         std::size_t control_count{};
         std::optional<SubmissionPosition> control_cut{};
-        std::optional<TableControlProjection> control_adjustment;
+        std::optional<TableControlProjection> control_adjustment{};
     };
     std::array<std::optional<SelectionCache>, 2> selections_{SelectionCache{}, SelectionCache{}};
     struct SettledChecklistCache {
@@ -1630,8 +1456,7 @@ class TurnTable final {
         return complete + (complete == base && record->draft &&
                            record->draft->message.state == ir::State::complete);
     }
-    static std::size_t closed_response_prefix(Record const* record,
-                                              std::size_t floor = 0) noexcept {
+    static std::size_t closed_response_prefix(Record const* record, std::size_t floor) noexcept {
         auto end = complete_extent(record);
         while (end > floor && !closed_at(record, end))
             --end;
@@ -1809,7 +1634,8 @@ class TurnTable final {
         }
     }
 
-    [[nodiscard]] static SeriesResult visible_series(Record const* record) {
+    // Publish the draft snapshot lazily, from the table owner only.
+    [[nodiscard]] static SeriesResult visible_series(Record* record) {
         if (!record->draft)
             return record->turn.messages;
         auto* round = &*record->draft;
@@ -2004,9 +1830,14 @@ class TurnTable final {
     }
 
   public:
-    explicit TurnTable(TableNumber initial = {}, HistoricalArtifactProjection artifact_projection =
-                                                     HistoricalArtifactProjection::refuse) noexcept
+    explicit TurnTable(TableNumber initial,
+                       HistoricalArtifactProjection artifact_projection) noexcept
         : artifact_projection_(artifact_projection), epoch_(initial.value) {}
+    TurnTable() noexcept : TurnTable({}, HistoricalArtifactProjection::refuse) {}
+
+    explicit TurnTable(TableNumber initial) noexcept
+        : TurnTable(transfer::move(initial), HistoricalArtifactProjection::refuse) {}
+
     [[nodiscard]] HistoricalArtifactProjection artifact_projection() const noexcept {
         return artifact_projection_;
     }
@@ -2371,6 +2202,11 @@ class TurnTable final {
                 return {{}, true};
         return {{}, false};
     }
+    // The summary is always the first new record of the compact install.
+    // Its prospective token is rechecked before publication, never reserved here.
+    [[nodiscard]] std::uint64_t compact_summary_token() const noexcept {
+        return on_owner() ? next_token_ : 0;
+    }
     [[nodiscard]] InitialSnapshotReferences initial_snapshot_references() const {
         if (!on_owner())
             return {{TableCode::wrong_owner, "foreign turn owner"}};
@@ -2410,7 +2246,7 @@ class TurnTable final {
         return {};
     }
     template <class Part>
-    [[nodiscard]] CompactReferences compact_references(std::size_t first = 0) const {
+    [[nodiscard]] CompactReferences compact_references(std::size_t first) const {
         static_assert(std::is_same_v<Part, ir::ToolResult> ||
                       std::is_same_v<Part, ir::ArtifactRef>);
         if (!on_owner())
@@ -2467,8 +2303,12 @@ class TurnTable final {
         }
         return result;
     }
+    template <class Part> [[nodiscard]] CompactReferences compact_references() const {
+        return compact_references<Part>(0);
+    }
+
     [[nodiscard]] std::variant<LogicalResultCut, TableOutcome>
-    logical_result_cut(std::optional<std::uint64_t> whole = {}) const {
+    logical_result_cut(std::optional<std::uint64_t> whole) const {
         if (!on_owner())
             return TableOutcome{TableCode::wrong_owner, "foreign turn owner"};
         if (whole && *whole > current_->records.size())
@@ -2497,6 +2337,10 @@ class TurnTable final {
         return LogicalResultCut{table_id_, epoch_, whole, transfer::move(before).ids,
                                 transfer::move(removed)};
     }
+    [[nodiscard]] std::variant<LogicalResultCut, TableOutcome> logical_result_cut() const {
+        return logical_result_cut({});
+    }
+
     [[nodiscard]] ConversationStampRead conversation_stamp(std::string id, std::string message,
                                                            ir::ConversationAnnotation offered) {
         if (!on_owner())
@@ -2585,7 +2429,7 @@ class TurnTable final {
     // Python object is required, and replacing the table record cannot revoke
     // an already acquired immutable batch.
     [[nodiscard]] std::variant<MessageSeries, TableOutcome> read_messages(std::string_view id,
-                                                                          TableNumber token) const {
+                                                                          TableNumber token) {
         auto key = lookup(id);
         if (!key.outcome)
             return key.outcome;
@@ -2608,9 +2452,9 @@ class TurnTable final {
                                    r->draft->revision};
         return VisibleMessages{r->turn.messages, r->turn.messages->size(), {}, r->turn.revision};
     }
-    static std::variant<bool, TableOutcome> wire_needs_normalization(
-        ir::Message const* message, ProjectionFacts* facts, bool active_generation = false,
-        HistoricalArtifactProjection artifacts = HistoricalArtifactProjection::refuse) {
+    static std::variant<bool, TableOutcome>
+    wire_needs_normalization(ir::Message const* message, ProjectionFacts* facts,
+                             bool active_generation, HistoricalArtifactProjection artifacts) {
         if (message->state != ir::State::complete)
             return TableOutcome{TableCode::unsupported, "unclosed projection message"};
         // Active requests preserve authored control text. The compact/source
@@ -2655,6 +2499,12 @@ class TurnTable final {
             return TableOutcome{TableCode::unsupported, "invalid private recovery replay"};
         return unavailable || detached_model_copy_needed(message);
     }
+    static std::variant<bool, TableOutcome> wire_needs_normalization(ir::Message const* message,
+                                                                     ProjectionFacts* facts) {
+        return wire_needs_normalization(message, facts, false,
+                                        HistoricalArtifactProjection::refuse);
+    }
+
     static ir::Message normalized_message(ir::Message const* source) {
         auto view = ir::MetadataView(lease::access::make_ro(std::as_const(*source)),
                                      ir::MetadataSelection::model);
@@ -2673,8 +2523,7 @@ class TurnTable final {
     }
     static std::variant<ir::Message, TableOutcome>
     wire_projection(ir::Message const* message, ir::Region region, ProjectionFacts* facts,
-                    bool active_generation = false,
-                    HistoricalArtifactProjection artifacts = HistoricalArtifactProjection::refuse) {
+                    bool active_generation, HistoricalArtifactProjection artifacts) {
         auto normalization = wire_needs_normalization(message, facts, active_generation, artifacts);
         if (std::holds_alternative<TableOutcome>(normalization))
             return std::get<TableOutcome>(transfer::move(normalization));
@@ -2691,8 +2540,7 @@ class TurnTable final {
     // Warm reads borrow only the immutable published cache. A cache miss
     // needs a new write lease and revalidates the record token before building.
     [[nodiscard]] std::optional<TableProjectionBatch>
-    cached_projection(std::string_view id, TableNumber token,
-                      ProjectionScope scope = ProjectionScope::ordinary) const {
+    cached_projection(std::string_view id, TableNumber token, ProjectionScope scope) const {
         auto key = lookup(id);
         if (!key.outcome)
             return TableProjectionBatch{key.outcome};
@@ -2708,6 +2556,11 @@ class TurnTable final {
                                         cache->ids, cache->projection, cache->facts};
         return {};
     }
+    [[nodiscard]] std::optional<TableProjectionBatch> cached_projection(std::string_view id,
+                                                                        TableNumber token) const {
+        return cached_projection(id, transfer::move(token), ProjectionScope::ordinary);
+    }
+
     [[nodiscard]] std::optional<TableSeedProjection>
     cached_request_seed(std::string_view id, TableNumber token, ProjectionHead head) const {
         auto key = lookup(id);
@@ -2876,9 +2729,8 @@ class TurnTable final {
         return project_request_seed(identity->turn_id, {identity->token}, transfer::move(head),
                                     transfer::move(project));
     }
-    [[nodiscard]] TableProjectionBatch
-    project_settled(std::string_view id, TableNumber token,
-                    ProjectionScope scope = ProjectionScope::ordinary) {
+    [[nodiscard]] TableProjectionBatch project_settled(std::string_view id, TableNumber token,
+                                                       ProjectionScope scope) {
         auto key = lookup(id);
         if (!key.outcome)
             return {key.outcome};
@@ -2961,6 +2813,10 @@ class TurnTable final {
                             transfer::move(ids), transfer::move(facts)});
         return {{}, table_id_, token, published->ids, published->projection, published->facts};
     }
+    [[nodiscard]] TableProjectionBatch project_settled(std::string_view id, TableNumber token) {
+        return project_settled(id, transfer::move(token), ProjectionScope::ordinary);
+    }
+
     [[nodiscard]] TableOutcome pin_active_record(Record* record) {
         if (record->selected_token == record->token && record->selected_raw &&
             record->selected_raw->value)
@@ -2985,7 +2841,7 @@ class TurnTable final {
         }
     }
     [[nodiscard]] TableActiveRecord active_record(std::string_view id, TableNumber token,
-                                                  bool metadata_facts = false) {
+                                                  bool metadata_facts) {
         auto key = lookup(id);
         if (!key.outcome)
             return {key.outcome};
@@ -3042,10 +2898,13 @@ class TurnTable final {
         });
         return facts;
     }
+    [[nodiscard]] TableActiveRecord active_record(std::string_view id, TableNumber token) {
+        return active_record(id, transfer::move(token), false);
+    }
+
     [[nodiscard]] std::optional<TableActiveProjection>
-    cached_active_projection(std::string_view id, TableNumber token,
-                             ProjectionScope scope = ProjectionScope::ordinary,
-                             std::string_view dynamic_id = {}) const {
+    cached_active_projection(std::string_view id, TableNumber token, ProjectionScope scope,
+                             std::string_view dynamic_id) const {
         auto key = lookup(id);
         if (!key.outcome)
             return TableActiveProjection{{key.outcome}};
@@ -3064,10 +2923,14 @@ class TurnTable final {
                                          cache->active};
         return {};
     }
-    [[nodiscard]] TableActiveProjection
-    project_active(std::string_view id, TableNumber token,
-                   ProjectionScope scope = ProjectionScope::ordinary,
-                   std::string_view dynamic_id = {}) {
+    [[nodiscard]] std::optional<TableActiveProjection>
+    cached_active_projection(std::string_view id, TableNumber token) const {
+        return cached_active_projection(id, transfer::move(token), ProjectionScope::ordinary, {});
+    }
+
+    [[nodiscard]] TableActiveProjection project_active(std::string_view id, TableNumber token,
+                                                       ProjectionScope scope,
+                                                       std::string_view dynamic_id) {
         auto cached = cached_active_projection(id, token, scope, dynamic_id);
         if (cached)
             return *transfer::move(cached);
@@ -3184,6 +3047,9 @@ class TurnTable final {
                 *record->selected_raw,
                 published->active};
     }
+    [[nodiscard]] TableActiveProjection project_active(std::string_view id, TableNumber token) {
+        return project_active(id, transfer::move(token), ProjectionScope::ordinary, {});
+    }
 
     // The selected projection and compatibility pin are issued by the same
     // native record authority; no Python L1 view is required as evidence.
@@ -3215,8 +3081,7 @@ class TurnTable final {
                                                        1) != input;
     }
     [[nodiscard]] std::optional<TableSelection>
-    cached_selection(std::string_view input, TableNumber known,
-                     ProjectionScope scope = ProjectionScope::ordinary) const {
+    cached_selection(std::string_view input, TableNumber known, ProjectionScope scope) const {
         if (!on_owner())
             return TableSelection{{TableCode::wrong_owner, "foreign turn owner"}};
         auto const* cache = &*selections_[projection_index(scope)];
@@ -3225,6 +3090,11 @@ class TurnTable final {
             return TableSelection{{}, known, true, {}};
         return {};
     }
+    [[nodiscard]] std::optional<TableSelection> cached_selection(std::string_view input,
+                                                                 TableNumber known) const {
+        return cached_selection(input, transfer::move(known), ProjectionScope::ordinary);
+    }
+
     [[nodiscard]] std::optional<SelectedSeedFacts>
     selected_seed_facts(TableNumber token, ProjectionScope scope) const {
         if (!on_owner() || !token.value)
@@ -3244,8 +3114,7 @@ class TurnTable final {
                                  cache->series && cache->series.size() ? cache->series.local(0)
                                                                        : ir::MessageBatch{}};
     }
-    [[nodiscard]] TableSelection select_history(std::string_view input,
-                                                ProjectionScope scope = ProjectionScope::ordinary) {
+    [[nodiscard]] TableSelection select_history(std::string_view input, ProjectionScope scope) {
         if (!on_owner())
             return {{TableCode::wrong_owner, "foreign turn owner"}};
         if (!next_selection_)
@@ -3378,6 +3247,10 @@ class TurnTable final {
                 std::exchange(result.summary, {}),
                 result.message_count};
     }
+    [[nodiscard]] TableSelection select_history(std::string_view input) {
+        return select_history(input, ProjectionScope::ordinary);
+    }
+
     [[nodiscard]] std::variant<std::vector<TableSelectionPin>, TableOutcome>
     ordinary_checklist_evidence() {
         if (!on_owner())
@@ -3393,10 +3266,13 @@ class TurnTable final {
     }
     // The stable preamble is obtained from the active record's committed
     // epoch, never reconstructed from a caller's request description.
-    [[nodiscard]] TableModelProjection
-    model_projection(std::string_view input, std::string_view id, TableNumber token,
-                     ProjectionScope scope = ProjectionScope::ordinary,
-                     std::string_view dynamic_id = {}) {
+    [[nodiscard]] TableModelProjection model_projection(std::string_view input, std::string_view id,
+                                                        TableNumber token) {
+        return model_projection(input, id, token, ProjectionScope::ordinary, {});
+    }
+    [[nodiscard]] TableModelProjection model_projection(std::string_view input, std::string_view id,
+                                                        TableNumber token, ProjectionScope scope,
+                                                        std::string_view dynamic_id) {
         auto projected = project_active(id, token, scope, dynamic_id);
         if (!projected.batch.outcome)
             return {projected.batch.outcome};
@@ -3734,8 +3610,7 @@ class TurnTable final {
             return {{TableCode::schema, "missing borrowed history projection"}};
         return {{}, {cache->token}, cache->series, cache->control_handoff, cache->control_unbound};
     }
-    [[nodiscard]] TableIdleProjection
-    idle_model_projection(ProjectionScope scope = ProjectionScope::preserve) {
+    [[nodiscard]] TableIdleProjection idle_model_projection(ProjectionScope scope) {
         if (!on_owner())
             return {{TableCode::wrong_owner, "foreign turn owner"}};
         auto const* cache = &*selections_[projection_index(scope)];
@@ -3751,9 +3626,12 @@ class TurnTable final {
             return {{TableCode::schema, "missing idle history projection"}};
         return {{}, {cache->token}, cache->series, cache->control_handoff, cache->control_unbound};
     }
-    [[nodiscard]] TableControlSelection
-    control_selection(TableNumber token,
-                      ProjectionScope scope = ProjectionScope::ordinary) const noexcept {
+    [[nodiscard]] TableIdleProjection idle_model_projection() {
+        return idle_model_projection(ProjectionScope::preserve);
+    }
+
+    [[nodiscard]] TableControlSelection control_selection(TableNumber token,
+                                                          ProjectionScope scope) const noexcept {
         if (!on_owner())
             return {{TableCode::wrong_owner, "foreign turn owner"}};
         auto const* cache = &*selections_[projection_index(scope)];
@@ -3764,6 +3642,10 @@ class TurnTable final {
             return {{TableCode::unsupported, "control history differs from settled projection"}};
         return {{}, cache->control_handoff, cache->control_unbound};
     }
+    [[nodiscard]] TableControlSelection control_selection(TableNumber token) const noexcept {
+        return control_selection(transfer::move(token), ProjectionScope::ordinary);
+    }
+
     // Preserve the canonical standalone seal on the common path. A
     // legacy anchored or leading-header placement adjusts only one batch
     // on a cold selection and retains that detached series for warm advice.
@@ -4006,7 +3888,7 @@ class TurnTable final {
         // A previously partial but now closed boundary becomes wholly L.
         for (; it != current_->records.end(); ++it, ++index) {
             if (it->turn.state == TurnState::active)
-                return {{}, {index, include_active ? closed_response_prefix(&*it) : 0}};
+                return {{}, {index, include_active ? closed_response_prefix(&*it, 0) : 0}};
         }
         return {{}, {index, 0}};
     }
@@ -4036,9 +3918,8 @@ class TurnTable final {
         }
         return result;
     }
-    [[nodiscard]] TableSubmission
-    prepare_submission(SubmissionFence fence, SubmissionIds available,
-                       std::optional<std::uint64_t> expected = {}) const {
+    [[nodiscard]] TableSubmission prepare_submission(SubmissionFence fence, SubmissionIds available,
+                                                     std::optional<std::uint64_t> expected) const {
         if (!on_owner())
             return {{TableCode::wrong_owner, "foreign turn owner"}};
         if (!table_id_)
@@ -4085,6 +3966,11 @@ class TurnTable final {
             {},
             {flux_foundry::make_lite_ptr<SubmissionProof const>(transfer::move(proof)), owner_}};
     }
+    [[nodiscard]] TableSubmission prepare_submission(SubmissionFence fence,
+                                                     SubmissionIds available) const {
+        return prepare_submission(transfer::move(fence), transfer::move(available), {});
+    }
+
     [[nodiscard]] TableSuccess validate_submission(SubmissionPin pin, SubmissionFence fence,
                                                    SubmissionPosition target,
                                                    SubmissionIds accepted) const {
@@ -4135,7 +4021,7 @@ class TurnTable final {
     using FrozenCapture = std::variant<TableOutcome, FrozenSpanProof>;
     [[nodiscard]] FrozenCapture freeze_prefix(SubmissionPosition cut, std::string_view stamp,
                                               std::optional<BorrowedTurnTokens> borrowed,
-                                              bool keep_borrows = false) const {
+                                              bool keep_borrows) const {
         if (!on_owner())
             return TableOutcome{TableCode::wrong_owner, "foreign frozen span owner"};
         if (!table_id_)
@@ -4238,7 +4124,7 @@ class TurnTable final {
     }
     [[nodiscard]] TableFrozenSpan capture_frozen_span(SubmissionPosition cut,
                                                       std::string stamp) const {
-        auto captured = freeze_prefix(cut, stamp, std::nullopt);
+        auto captured = freeze_prefix(cut, stamp, std::nullopt, false);
         if (std::holds_alternative<TableOutcome>(captured))
             return {std::get<TableOutcome>(transfer::move(captured))};
         return {{},
@@ -4255,7 +4141,7 @@ class TurnTable final {
         const auto key = "native-cut:" + stamp.incarnation + ":" +
                          std::to_string(stamp.generation) + ":" + std::to_string(stamp.revision) +
                          ":" + stamp.cut_id;
-        auto captured = freeze_prefix({stamp.whole, stamp.intra}, key, BorrowedTurnTokens{});
+        auto captured = freeze_prefix({stamp.whole, stamp.intra}, key, BorrowedTurnTokens{}, false);
         if (std::holds_alternative<TableOutcome>(captured))
             return {std::get<TableOutcome>(transfer::move(captured))};
         auto proof = std::get<FrozenSpanProof>(transfer::move(captured));
@@ -4478,13 +4364,13 @@ class TurnTable final {
                                    transfer::move(messages))
                     .dump()};
     }
-    [[nodiscard]] TableRead read(std::string_view id, TableNumber token) const {
+    [[nodiscard]] TableRead read(std::string_view id, TableNumber token) {
         auto key = lookup(id);
         if (!key.outcome)
             return {key.outcome, {}};
         if (key.token.value != token.value)
             return {{TableCode::stale, "turn record changed"}, {}};
-        auto const* record = &*current_->index.find(id)->second;
+        auto* record = &*current_->index.find(id)->second;
         if (!record->draft)
             return record->turn.render();
         auto batch = visible_series(record);
@@ -5000,7 +4886,7 @@ class TurnTable final {
         return {};
     }
     [[nodiscard]] TableOutcome
-    validate_owned_compact_boundary(OwnerStamp stamp, std::optional<TurnKey> active = {}) const {
+    validate_owned_compact_boundary(OwnerStamp stamp, std::optional<TurnKey> active) const {
         if (!stamp.whole || stamp.intra)
             return {TableCode::invalid, "compact requires nonempty closed left"};
         auto extent = restored_cut_extent({stamp.whole}, false);
@@ -5024,7 +4910,7 @@ class TurnTable final {
     [[nodiscard]] std::variant<OwnerStamp, TableOutcome>
     compact_extent(OwnerStamp stamp, std::optional<TurnKey> active) const {
         if (!active) {
-            if (auto valid = validate_owned_compact_boundary(stamp); !valid)
+            if (auto valid = validate_owned_compact_boundary(stamp, {}); !valid)
                 return valid;
             return stamp;
         }
@@ -5072,7 +4958,7 @@ class TurnTable final {
         return stamp;
     }
     [[nodiscard]] TableArchiveMembership archive_membership(CheckpointCursor const* observed,
-                                                            std::optional<TurnKey> active = {}) {
+                                                            std::optional<TurnKey> active) {
         if (!on_owner())
             return {{TableCode::wrong_owner, "foreign archive membership owner"}};
         if (!observed->table || observed->table != table_id_)
@@ -5106,6 +4992,10 @@ class TurnTable final {
         result.compact_ids.assign(value.value.compact_ids->begin(), value.value.compact_ids->end());
         return result;
     }
+    [[nodiscard]] TableArchiveMembership archive_membership(CheckpointCursor const* observed) {
+        return archive_membership(observed, {});
+    }
+
     [[nodiscard]] TableArchiveCheckpoint checkpoint_archive(CheckpointCursor prior,
                                                             bool identities_only) {
         auto captured = checkpoint(transfer::move(prior));
@@ -5576,8 +5466,7 @@ class TurnTable final {
     }
 
     [[nodiscard]] TableToolPrepared prepare_owned_value(Turn next, ToolRollbackPin rollback,
-                                                        bool include_refs,
-                                                        TableChange change = TableChange::replace) {
+                                                        bool include_refs, TableChange change) {
         std::optional<ToolReferencePin> references;
         if (include_refs) {
             auto refs = tool_reference_facts(next.id, *next.messages);
@@ -5585,10 +5474,11 @@ class TurnTable final {
                 return {std::get<TableOutcome>(transfer::move(refs))};
             references.emplace(std::get<ToolReferencePin>(transfer::move(refs)));
         }
-        auto prepared =
-            prepare_values(change, 1, [next = transfer::move(next)](std::size_t) mutable {
-                return validate_turn(std::exchange(next, {}));
-            });
+        auto prepared = prepare_values(
+            change, 1,
+            ff_static::bind_once(
+                [](Turn item, std::size_t) { return validate_turn(transfer::move(item)); },
+                transfer::move(next)));
         if (!prepared.outcome)
             return {prepared.outcome};
         return {{},
@@ -5596,6 +5486,11 @@ class TurnTable final {
                 {prepared.tokens.front()},
                 transfer::move(rollback),
                 transfer::move(references).value_or(ToolReferencePin{})};
+    }
+    [[nodiscard]] TableToolPrepared prepare_owned_value(Turn next, ToolRollbackPin rollback,
+                                                        bool include_refs) {
+        return prepare_owned_value(transfer::move(next), transfer::move(rollback), include_refs,
+                                   TableChange::replace);
     }
 
   public:
@@ -5666,8 +5561,8 @@ class TurnTable final {
                                                        bool include_refs) {
         struct Opening {
             OpeningInput input;
-            ir::Json metadata;
-            std::optional<ir::Message> body;
+            ir::Json metadata{};
+            std::optional<ir::Message> body{};
             TableContextPrepared stage(TurnTable* owner, std::string_view id, bool include_refs) {
                 auto const* registered = std::get_if<RegisteredOpening>(&input.source);
                 if (registered && (!registered->body || registered->body->event_id != id))
@@ -5838,11 +5733,11 @@ class TurnTable final {
                            std::optional<std::uint64_t> expected_revision,
                            std::string_view coverage_namespace, std::string_view timestamp,
                            bool include_refs, ReadMetadata read_metadata, ReadMessage read_message,
-                           bool replay_interjection = false) {
+                           bool replay_interjection) {
         auto key = lookup(id);
         if (!key.outcome)
             return {key.outcome};
-        auto const* record = &*current_->index.find(id)->second;
+        auto* record = &*current_->index.find(id)->second;
         if (record->turn.state != TurnState::active ||
             record->phase.open() != record->draft.has_value())
             return {{TableCode::invalid, "context requires an active coherent turn"}};
@@ -6034,7 +5929,8 @@ class TurnTable final {
                 if (std::holds_alternative<ir::Error>(decoded))
                     return table_error(std::get<ir::Error>(transfer::move(decoded)));
                 return std::get<ir::Message>(transfer::move(decoded));
-            });
+            },
+            false);
     }
     [[nodiscard]] TableContextPrepared
     prepare_interjection(std::string_view id, InterjectionAppend input, bool include_refs) {
@@ -6043,13 +5939,14 @@ class TurnTable final {
         return prepare_context_values(
             id, ContextAppendKind::user, 1, {}, {}, input.timestamp, include_refs,
             []() -> ContextMetadataResult { return ir::Json(nullptr); },
-            [members = std::exchange(input.members, {}),
-             track = input.track_sources](std::size_t) mutable -> ContextMessageResult {
-                auto merged = merge_interjection(std::exchange(members, {}), track);
-                if (std::holds_alternative<ir::Error>(merged))
-                    return table_error(std::get<ir::Error>(transfer::move(merged)));
-                return std::get<ir::Message>(transfer::move(merged));
-            },
+            ff_static::bind_once(
+                [track = input.track_sources](auto members, std::size_t) -> ContextMessageResult {
+                    auto merged = merge_interjection(transfer::move(members), track);
+                    if (std::holds_alternative<ir::Error>(merged))
+                        return table_error(std::get<ir::Error>(transfer::move(merged)));
+                    return std::get<ir::Message>(transfer::move(merged));
+                },
+                std::exchange(input.members, {})),
             true);
     }
     [[nodiscard]] TableContextPrepared
@@ -6111,21 +6008,20 @@ class TurnTable final {
                 return {{TableCode::exhausted, "tool context count exhausted"}};
             count += group->size();
         }
-        // Feed one authored message at a time into the existing reserved
-        // context mutation; avoid a second temporary message vector.
-        return prepare_context_values(
-            id, ContextAppendKind::user_batch, count, record->turn.revision, {}, {}, include_refs,
-            []() -> ContextMetadataResult { return ir::Json(nullptr); },
-            [group = std::size_t{}, position = std::size_t{}, source_parts,
-             calls = transfer::move(calls),
-             input = transfer::move(input)](std::size_t) mutable -> ContextMessageResult {
+        struct Authored {
+            decltype(source_parts) parts;
+            std::vector<std::size_t> calls;
+            ToolContexts input;
+            std::size_t group{};
+            std::size_t position{};
+            ContextMessageResult operator()(std::size_t) {
                 while (group < input.groups.size() && position == input.groups[group].size()) {
                     ++group;
                     position = 0;
                 }
                 if (group == input.groups.size())
                     return TableOutcome{TableCode::schema, "tool context count changed"};
-                auto const* source = &std::get<ir::ToolCall>((*source_parts)[calls[group]]);
+                auto const* source = &std::get<ir::ToolCall>((*parts)[calls[group]]);
                 auto* body = &input.groups[group][position];
                 if (!prompt_context::trim_extent(body->content).second ||
                     !prompt_context::trim_extent(body->semantic_kind).second)
@@ -6163,7 +6059,14 @@ class TurnTable final {
                     message.parts.emplace_back(
                         ir::ArtifactRef{std::exchange(*artifact, {}), {}, {}, {}, {}, {}});
                 return message;
-            });
+            }
+        };
+        // Feed one authored message at a time into the existing reserved
+        // context mutation; avoid a second temporary message vector.
+        return prepare_context_values(
+            id, ContextAppendKind::user_batch, count, record->turn.revision, {}, {}, include_refs,
+            []() -> ContextMetadataResult { return ir::Json(nullptr); },
+            Authored{source_parts, transfer::move(calls), transfer::move(input)}, false);
     }
     [[nodiscard]] TablePromptPlanPrepared
     prepare_prompt_plan(std::string_view id, PromptPlanInput input, bool include_refs) {
@@ -6293,17 +6196,22 @@ class TurnTable final {
             return {{}, {{}, {}, key.token, false, {}}, {}};
         auto plan = std::get<prompt_context::Plan>(transfer::move(planned));
         auto frozen = frozen_epoch ? std::string{} : plan.state["stable"].dump();
+        struct PlannedMetadata {
+            ir::Json state;
+            ContextMetadataResult operator()() {
+                return std::exchange(state, {});
+            }
+        };
         auto revision = record->draft ? record->draft->revision : record->turn.revision;
         auto additions = std::exchange(plan.additions, {});
         const auto count = additions.size();
         auto mutation = prepare_context_values(
             id, ContextAppendKind::prompt, count, revision, {}, {}, include_refs,
-            [state = std::exchange(plan.state, {})]() mutable -> ContextMetadataResult {
-                return std::exchange(state, {});
+            PlannedMetadata{std::exchange(plan.state, {})},
+            [rows = std::span(additions)](std::size_t i) -> ContextMessageResult {
+                return std::exchange(rows[i], {});
             },
-            [additions = transfer::move(additions)](std::size_t i) mutable -> ContextMessageResult {
-                return std::exchange(additions[i], {});
-            });
+            false);
         if (!mutation.outcome)
             return {mutation.outcome};
         return {{}, transfer::move(mutation), transfer::move(frozen)};
@@ -6348,7 +6256,7 @@ class TurnTable final {
         message.owner.context.fields.push_back({ir::ContextField::authored, true});
         return message;
     }
-    [[nodiscard]] TableRecordPrepared prepare_discard(Record const* record, DiscardAction action,
+    [[nodiscard]] TableRecordPrepared prepare_discard(Record* record, DiscardAction action,
                                                       bool include_refs) {
         auto id = prompt_context::strip(action.message_id);
         if (id.empty()) {
@@ -6411,7 +6319,7 @@ class TurnTable final {
                                      record->turn.conversation},
                                     {}, include_refs);
     }
-    [[nodiscard]] TableRecordPrepared prepare_reply(Record const* record, ReplyAction action,
+    [[nodiscard]] TableRecordPrepared prepare_reply(Record* record, ReplyAction action,
                                                     bool include_refs) {
         if (action.text.empty() || !record->turn.conversation.tracked())
             return {{}, {}, {record->token}, false};
@@ -6463,7 +6371,7 @@ class TurnTable final {
              std::get<MessageSeries>(transfer::move(raw)), transfer::move(conversation)},
             {}, include_refs);
     }
-    [[nodiscard]] TableRecordPrepared prepare_close(Record const* record, CloseAction action,
+    [[nodiscard]] TableRecordPrepared prepare_close(Record* record, CloseAction action,
                                                     bool include_refs) {
         if (action.kind != CloseKind::settle && action.kind != CloseKind::interrupt &&
             action.kind != CloseKind::abort)
@@ -6727,7 +6635,7 @@ class TurnTable final {
                 return {};
             return {key.outcome};
         }
-        auto const* record = &*current_->index.find(id)->second;
+        auto* record = &*current_->index.find(id)->second;
         if (record->turn.state != TurnState::active) {
             if (optional)
                 return {{}, {}, key.token, false};
@@ -6772,7 +6680,7 @@ class TurnTable final {
         auto key = lookup(id);
         if (!key.outcome)
             return {key.outcome};
-        auto const* record = &*current_->index.find(id)->second;
+        auto* record = &*current_->index.find(id)->second;
         if (auto admitted = fragment_admission(record); !admitted)
             return {admitted};
         auto revision = record->draft ? record->draft->revision : record->turn.revision;
@@ -6881,16 +6789,24 @@ class TurnTable final {
                                                         std::string_view payload,
                                                         std::string timestamp,
                                                         bool capture_rollback, bool include_refs,
-                                                        std::optional<ToolSuccessHint> hint = {}) {
+                                                        std::optional<ToolSuccessHint> hint) {
         return prepare_tool_value(id, transfer::move(message_id), payload,
                                   transfer::move(timestamp), capture_rollback, include_refs,
                                   transfer::move(hint));
     }
+    [[nodiscard]] TableToolPrepared prepare_tool_result(std::string_view id, std::string message_id,
+                                                        std::string_view payload,
+                                                        std::string timestamp,
+                                                        bool capture_rollback, bool include_refs) {
+        return prepare_tool_result(id, transfer::move(message_id), payload,
+                                   transfer::move(timestamp), capture_rollback, include_refs, {});
+    }
+
     [[nodiscard]] TableToolPrepared
     prepare_typed_tool_result(std::string_view id, std::string message_id,
                               ir::AuthoredToolResult input, std::string timestamp,
                               bool capture_rollback, bool include_refs,
-                              std::optional<ToolSuccessHint> hint = {}) {
+                              std::optional<ToolSuccessHint> hint) {
         return prepare_tool_value(id, transfer::move(message_id), transfer::move(input),
                                   transfer::move(timestamp), capture_rollback, include_refs,
                                   transfer::move(hint));
@@ -6919,8 +6835,7 @@ class TurnTable final {
     template <class Decode = decltype(&decode_turn)>
     [[nodiscard]] TableCompactPrepared
     prepare_compact_install(FrozenSpanPin pin, SubmissionPosition cut, std::string stamp,
-                            std::string seed_payload, bool include_refs,
-                            Decode decode = decode_turn) {
+                            std::string seed_payload, bool include_refs, Decode decode) {
         auto fence = validate_frozen_span(transfer::move(pin), cut, stamp);
         if (!fence.outcome)
             return {fence.outcome};
@@ -6933,8 +6848,16 @@ class TurnTable final {
                                                include_refs);
     }
     [[nodiscard]] TableCompactPrepared
+    prepare_compact_install(FrozenSpanPin pin, SubmissionPosition cut, std::string stamp,
+                            std::string seed_payload, bool include_refs) {
+        return prepare_compact_install(transfer::move(pin), transfer::move(cut),
+                                       transfer::move(stamp), transfer::move(seed_payload),
+                                       include_refs, decode_turn);
+    }
+
+    [[nodiscard]] TableCompactPrepared
     prepare_owned_compact_install(FrozenSpanPin pin, OwnerStamp stamp, Turn seed, bool include_refs,
-                                  std::optional<FixedPreambleCommit> next_preamble = {}) {
+                                  std::optional<FixedPreambleCommit> next_preamble) {
         auto fence = validate_owned_compact_span(transfer::move(pin), stamp);
         if (!fence.outcome)
             return {fence.outcome};
@@ -6976,6 +6899,12 @@ class TurnTable final {
         return prepare_compact_install_decoded({stamp.whole, stamp.intra},
                                                std::get<DecodedTurn>(transfer::move(decoded)),
                                                include_refs);
+    }
+    [[nodiscard]] TableCompactPrepared prepare_owned_compact_install(FrozenSpanPin pin,
+                                                                     OwnerStamp stamp, Turn seed,
+                                                                     bool include_refs) {
+        return prepare_owned_compact_install(transfer::move(pin), transfer::move(stamp),
+                                             transfer::move(seed), include_refs, {});
     }
 
   private:
@@ -7068,11 +6997,11 @@ class TurnTable final {
         TableNumber active_successor{};
         if (auto result = plan.add_new(this, include_refs, transfer::move(seed)); !result)
             return {result};
-        auto it = current_->records.cbegin();
+        auto it = current_->records.begin();
         for (std::size_t i = 0; i < cut.whole; ++i, ++it)
             if (it->turn.id != seed_id)
                 retired.push_back(it->turn.id);
-        for (std::size_t i = static_cast<std::size_t>(cut.whole); it != current_->records.cend();
+        for (std::size_t i = static_cast<std::size_t>(cut.whole); it != current_->records.end();
              ++i, ++it) {
             bool boundary = i == cut.whole && cut.intra;
             if (!boundary && !it->draft) {

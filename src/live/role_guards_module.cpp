@@ -10,12 +10,12 @@
 
 #include "portal_image.hpp"
 namespace {
-portal::image::Module definition{"_pal_bunshin_guards", nullptr, 0};
+const portal::image::Module definition{"_pal_bunshin_guards", nullptr, 0};
 }
 PyMODINIT_FUNC PyInit__pal_bunshin_guards() {
     return portal::image::create<portal::exports::RoleCheckpointAuthentication,
                                  portal::exports::RoleMemorySourceValidation>(
-        definition.create(), [](PyObject* module) {
+        portal::image::instantiate<&definition>(), [](PyObject* module) {
             namespace h = pal::native_v1::history;
             return PyModule_AddIntConstant(module, "ROLE_CHECKPOINT_AUTH_ENABLED",
                                            h::role_checkpoint_auth::contract_version) == 0 &&

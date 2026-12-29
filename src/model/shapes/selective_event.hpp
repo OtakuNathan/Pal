@@ -78,7 +78,7 @@ template <class Traits> struct Envelope : ChoiceStorage<Traits> {
     Slots<Root, Traits::root_count> root;
     Slots<Delta, Traits::delta_count> delta;
 };
-template <class Traits> class Sink final : public ir::JsonTokenSink {
+template <class Traits> class Sink final {
     using Root = typename Traits::Root;
     using Delta = typename Traits::Delta;
     using Choice = typename ChoiceStorage<Traits>::Choice;
@@ -216,7 +216,7 @@ template <class Traits> class Sink final : public ir::JsonTokenSink {
         return root_ && !closed_ ? node() : refuse(schema("invalid event object"));
     }
     template <class Value>
-    bool scalar(Value value, Type type, bool nonempty, std::optional<std::int64_t> counter = {}) {
+    bool scalar(Value value, Type type, bool nonempty, std::optional<std::int64_t> counter) {
         if (!scalar_ok())
             return false;
         if (!stack_.empty())
@@ -327,24 +327,24 @@ template <class Traits> class Sink final : public ir::JsonTokenSink {
     }
 
   public:
-    bool null() override {
-        return scalar(nullptr, Type::null, false);
+    bool null() {
+        return scalar(nullptr, Type::null, false, {});
     }
-    bool boolean(bool value) override {
-        return scalar(value, Type::boolean, true);
+    bool boolean(bool value) {
+        return scalar(value, Type::boolean, true, {});
     }
-    bool number_integer(number_integer_t value) override {
+    bool number_integer(std::int64_t value) {
         return integer(value);
     }
-    bool number_unsigned(number_unsigned_t value) override {
+    bool number_unsigned(std::uint64_t value) {
         return integer(value);
     }
-    bool number_float(number_float_t value, std::string_view lexical) override {
+    bool number_float(double value, std::string_view lexical) {
         if (!std::isfinite(value) || lexical.find_first_of(".eE") == lexical.npos)
             return refuse(schema("JSON number outside native range"));
-        return scalar(value, Type::number, true);
+        return scalar(value, Type::number, true, {});
     }
-    bool string(string_t value) override {
+    bool string(std::string value) {
         if (!scalar_ok())
             return false;
         if (!stack_.empty())
@@ -359,19 +359,19 @@ template <class Traits> class Sink final : public ir::JsonTokenSink {
         assign_value(transfer::move(slot));
         return true;
     }
-    bool start_object(std::size_t) override {
+    bool start_object(std::size_t) {
         return begin(true);
     }
-    bool start_array(std::size_t) override {
+    bool start_array(std::size_t) {
         return begin(false);
     }
-    bool end_object() override {
+    bool end_object() {
         return end();
     }
-    bool end_array() override {
+    bool end_array() {
         return end();
     }
-    bool key(string_t value) override {
+    bool key(std::string value) {
         if (!stack_.empty()) {
             auto* top = &stack_.back();
             if (top->value)
@@ -396,7 +396,10 @@ template <class Traits> class Sink final : public ir::JsonTokenSink {
         return key_field(&result_.root, &root_field_, Traits::RootDfa::match(value), &root_unknown_,
                          &value);
     }
-    ir::Status error() const noexcept override {
+    ir::Status scan(std::string_view input, ir::JsonScanMode mode) {
+        return ir::scan_json(input, lease::access::make_rw(*this), mode);
+    }
+    ir::Status error() const noexcept {
         return failure_;
     }
     ir::Result<Envelope<Traits>> finish() && {
@@ -406,10 +409,9 @@ template <class Traits> class Sink final : public ir::JsonTokenSink {
     }
 };
 template <class Traits>
-ir::Result<Envelope<Traits>> parse(std::string_view input,
-                                   ir::JsonScanMode mode = ir::JsonScanMode::automatic) {
+ir::Result<Envelope<Traits>> parse(std::string_view input, ir::JsonScanMode mode) {
     Sink<Traits> sink;
-    if (auto error = ir::scan_json(input, sink.writer(), mode))
+    if (auto error = sink.scan(input, mode))
         return *error;
     return transfer::move(sink).finish();
 }

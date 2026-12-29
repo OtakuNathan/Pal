@@ -148,7 +148,8 @@ struct AnthropicConverter {
             }
             ir::Json blocks = ir::Json::array();
             if (m.instruction_scope == ir::Scope::next_user_message) {
-                if (!model_boolean(config, "turn_scoped_instructions") || messages->empty() ||
+                if (!model_boolean(config, "turn_scoped_instructions", false) ||
+                    messages->empty() ||
                     (messages->back()["role"] != "user" && messages->back()["role"] != "system"))
                     return unsupported_request(
                         "Messages scoped instruction requires a preceding user or tool result");
@@ -194,7 +195,7 @@ struct AnthropicConverter {
                                                    -> ShapeResult<ir::Json> {
                     auto const* payload = &wire_replay->payload;
                     if (payload->contains("_pal_compaction")) {
-                        if (!model_boolean(config, "compact") || !state->messages.empty() ||
+                        if (!model_boolean(config, "compact", false) || !state->messages.empty() ||
                             source_role != ir::Role::assistant || !parts.empty() ||
                             wire_replay->shape.value != shape ||
                             !replay::window_schema(wire_replay))
@@ -335,7 +336,7 @@ struct AnthropicConverter {
                  region = m.prompt_region](ir::EffortUpdate const* marker) -> ShapeStatus {
                     auto levels = config->model_options.find("thinking_levels");
                     ir::Json requested_effort = marker->effort;
-                    if (!model_boolean(config, "effort_updates") ||
+                    if (!model_boolean(config, "effort_updates", false) ||
                         !valid_effort(&requested_effort) || !effort_binding(config, &*marker) ||
                         (levels != config->model_options.end() &&
                          std::find(levels->begin(), levels->end(), marker->effort) ==
@@ -418,7 +419,7 @@ struct AnthropicConverter {
     }
 #endif
     static ShapeStatus freeze_projection(ProjectionState* state, WireStorage* storage,
-                                         [[maybe_unused]] bool committed_left = false) {
+                                         [[maybe_unused]] bool committed_left) {
         if (state->economic) {
             if (auto error = state->economic->messages.freeze(
                     &state->messages, anthropic_cache::Root::messages, storage))
@@ -428,16 +429,17 @@ struct AnthropicConverter {
                 return error;
             return state->economic->audit.freeze(storage);
         }
-        if (auto error = state->messages.freeze(storage, true))
+        if (auto error = state->messages.freeze(storage, true, false))
             return error;
-        if (auto error = state->system.freeze(storage))
+        if (auto error = state->system.freeze(storage, false, false))
             return error;
 #if defined(PAL_NATIVE_ANTHROPIC_CONTIGUOUS_PREFIX)
         if (committed_left && !state->economic) {
-            if (auto error =
-                    pack_closed_wire_lane(storage, &state->body_arena, &state->messages.frozen))
+            if (auto error = pack_closed_wire_lane(storage, &state->body_arena,
+                                                   &state->messages.frozen, false))
                 return error;
-            return pack_closed_wire_lane(storage, &state->system_arena, &state->system.frozen);
+            return pack_closed_wire_lane(storage, &state->system_arena, &state->system.frozen,
+                                         false);
         }
 #endif
         return {};
@@ -470,7 +472,7 @@ struct AnthropicConverter {
                            economic ? ir::Json::array() : std::exchange(state->system.tail, {}));
         auto const* policy = &r->policy;
         bool thinking = policy->thinking_level && *policy->thinking_level != ir::Thinking::off;
-        bool const adaptive = model_boolean(config, "always_adaptive");
+        bool const adaptive = model_boolean(config, "always_adaptive", false);
         if (!adaptive && allows_temperature(config, policy, true))
             wire_json::put(&body, "temperature", *policy->temperature);
         if (policy->thinking_level == ir::Thinking::minimal)
@@ -514,7 +516,7 @@ struct AnthropicConverter {
         return body;
     }
     static ShapeResult<ir::Json> payload(EndpointConfig const* config, ir::Request const* r) {
-        return compose_projection<AnthropicConverter>(config, r);
+        return compose_projection<AnthropicConverter>(config, r, false);
     }
     static ShapeStatus finalize_generation(EndpointConfig const* config, ir::Request const* request,
                                            ir::Json* payload) {
@@ -554,11 +556,11 @@ struct AnthropicConverter {
                 found->value += ',';
             found->value += beta;
         };
-        if (model_boolean(config, "compact"))
+        if (model_boolean(config, "compact", false))
             add_beta("compact-2026-09-04");
-        if (model_boolean(config, "turn_scoped_instructions"))
+        if (model_boolean(config, "turn_scoped_instructions", false))
             add_beta("mid-conversation-system-clear-at-2026-08-21");
-        if (model_boolean(config, "effort_updates"))
+        if (model_boolean(config, "effort_updates", false))
             add_beta("mid-conversation-output-config-2026-07-01");
         return headers;
     }
@@ -754,7 +756,7 @@ struct AnthropicConverter {
                 [config](ir::MessageRange segment) {
                     return validate_messages(config, segment, features);
                 },
-                false, ProjectionUse::encode, finish);
+                false, ProjectionUse::encode, finish, ProjectionPurpose::ordinary, false);
         }
         ProjectionDraft<DiagnosticConverter> draft{
             DiagnosticConverter::projection_state(request, false, ProjectionPurpose::ordinary)};
@@ -897,7 +899,7 @@ struct AnthropicConverter {
         std::optional<anthropic_cache::KeepaliveCarrier> claim;
         if (*scope && (*scope)->compact_claim) {
             if (!(*scope)->keepalive_requested || request->logical_scope_id != "pal:resident" ||
-                !model_boolean(config, "anthropic_keepalive") ||
+                !model_boolean(config, "anthropic_keepalive", false) ||
                 !keepalive_current(owner, &*(*scope)->compact_claim))
                 return failure(FailureKind::closed, Extent::not_submitted,
                                "Anthropic compact carrier retired");
@@ -905,7 +907,7 @@ struct AnthropicConverter {
         }
         if (*scope && (*scope)->keepalive_requested &&
             request->logical_scope_id == "pal:resident" &&
-            model_boolean(config, "anthropic_keepalive")) {
+            model_boolean(config, "anthropic_keepalive", false)) {
             if (owner->keepalive_epoch == std::numeric_limits<std::uint64_t>::max())
                 return failure(FailureKind::unavailable);
             attempt->capture_epoch = ++owner->keepalive_epoch;
@@ -917,28 +919,30 @@ struct AnthropicConverter {
         if (std::holds_alternative<Failure>(description))
             return std::get<Failure>(transfer::move(description));
         evidence->wire_description.emplace(std::get<0>(transfer::move(description)));
-        auto finish = [config, request, scope, streaming, storage, owner, attempt, evidence,
-                       policy = *policy, wire = EconomicWire{transfer::move(claim)}](
-                          ProjectionDraft<AnthropicConverter> projected) mutable
-            -> ShapeResult<http::Request> {
-            return projected.render(
-                [config, request, scope, streaming, storage, owner, attempt, evidence, policy,
-                 wire = std::exchange(wire, {})](
-                    ProjectionState* state, ir::Json* body) mutable -> ShapeResult<http::Request> {
-                    if (!state->economic)
-                        return invalid_shape_request("missing Anthropic economic projection");
-                    {
-                        Pricing pricing{anthropic_cache::SpanAudit::BoundIndex(
-                            lease::access::make_ro(std::as_const(state->economic->audit)), body,
-                            request->request_instructions)};
-                        if (auto error = pricing.apply(state, request, scope, policy, storage.get(),
-                                                       owner, attempt, evidence))
-                            return *transfer::move(error);
-                    }
-                    return wire.render(config, request, streaming, policy, storage.get(), attempt,
-                                       evidence, state, body);
-                });
-        };
+        auto finish = ProjectionFinish{
+            EconomicWire{transfer::move(claim)},
+            [config, request, scope, streaming, storage, owner, attempt, evidence,
+             policy = *policy](EconomicWire wire, ProjectionDraft<AnthropicConverter> projected)
+                -> ShapeResult<http::Request> {
+                return projected.render(
+                    [config, request, scope, streaming, storage, owner, attempt, evidence,
+                     policy](ProjectionState* state, ir::Json* body,
+                             EconomicWire carrier) -> ShapeResult<http::Request> {
+                        if (!state->economic)
+                            return invalid_shape_request("missing Anthropic economic projection");
+                        {
+                            Pricing pricing{anthropic_cache::SpanAudit::BoundIndex(
+                                lease::access::make_ro(std::as_const(state->economic->audit)), body,
+                                request->request_instructions)};
+                            if (auto error = pricing.apply(state, request, scope, policy,
+                                                           storage.get(), owner, attempt, evidence))
+                                return *transfer::move(error);
+                        }
+                        return carrier.render(config, request, streaming, policy, storage.get(),
+                                              attempt, evidence, state, body);
+                    },
+                    transfer::move(wire));
+            }};
         ShapeResult<http::Request> result;
         if (request->has_prefix()) {
             if (!storage)
@@ -949,7 +953,7 @@ struct AnthropicConverter {
                                                return validate_messages(config, segment, features);
                                            },
                                            false, ProjectionUse::encode, transfer::move(finish),
-                                           ProjectionPurpose::anthropic_economic));
+                                           ProjectionPurpose::anthropic_economic, false));
         } else {
             ProjectionDraft<AnthropicConverter> draft{
                 projection_state(request, false, ProjectionPurpose::anthropic_economic)};
@@ -979,7 +983,7 @@ struct AnthropicConverter {
     }
     static ShapeResult<http::Request> prepare_compact_http(EndpointConfig const* config,
                                                            ir::Json* body) {
-        if (!model_boolean(config, "compact"))
+        if (!model_boolean(config, "compact", false))
             return unsupported_request("messages compact disabled");
         body->erase("tool_choice");
         wire_json::put(body, "compaction", {{"type", "summarize"}});
@@ -1051,7 +1055,7 @@ struct AnthropicConverter {
     }
     static ShapeResult<http::Request> prepare_count_http(EndpointConfig const* config,
                                                          ir::Json* body, CountMode mode) {
-        if (mode != CountMode::generation && !model_boolean(config, "compact"))
+        if (mode != CountMode::generation && !model_boolean(config, "compact", false))
             return unsupported_request("messages compact-source count");
         body->erase("max_tokens");
         body->erase("temperature");
@@ -1100,7 +1104,7 @@ pal_model_replay_repair_v1() noexcept {
             if (source.shape.value != AnthropicConverter::shape)
                 return {};
             return repair::sequence(pal::native_v1::transfer::move(source), ids, "content",
-                                    "tool_use", "id");
+                                    "tool_use", "id", false);
         }};
     return &descriptor;
 }

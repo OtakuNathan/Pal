@@ -101,7 +101,7 @@ inline ir::Result<std::string> required_text(ir::Json const* object, char const*
     return found->get<std::string>();
 }
 inline Observation response_observation(DecodeResult<ir::ResponseRef> result, ReplayProof proof,
-                                        ProviderResponseEvidence evidence = {}) {
+                                        ProviderResponseEvidence evidence) {
     if (auto* error = std::get_if<DecodeIssue>(&result)) {
         auto failure = protocol_issue(error->kind, std::exchange(error->diagnostic, {}));
         return reported_failure(transfer::move(failure), transfer::move(evidence));

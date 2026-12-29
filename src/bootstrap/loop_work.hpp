@@ -31,7 +31,34 @@ class WorkQueue final {
 // access handle. The callback is extracted before resuming its caller.
 template <class T> class Slot final {
     using Reply = std::variant<T, int>;
-    mutable std::optional<std::function<void(Reply)>> done_;
+    using Done = std::function<void(Reply)>;
+    std::optional<Done> done_;
+
+  public:
+    class Endpoint final {
+        Slot* const slot_;
+
+      public:
+        explicit Endpoint(Slot* slot) noexcept : slot_(slot) {}
+        Endpoint(Endpoint const&) = delete;
+        bool reserve(Done done) const {
+            if (slot_->done_)
+                return false;
+            slot_->done_.emplace(transfer::move(done));
+            return true;
+        }
+        void refuse() const {
+            slot_->done_.reset();
+        }
+        void post(Reply reply) const {
+            auto done = *std::exchange(slot_->done_, std::nullopt);
+            done(transfer::move(reply));
+        }
+    };
+
+  private:
+    Endpoint const endpoint_{this};
+    lease::access::shared_access<Endpoint const> route_ = lease::access::make_ro(endpoint_);
 
   public:
     Slot() = default;
@@ -40,19 +67,9 @@ template <class T> class Slot final {
     bool busy() const noexcept {
         return bool(done_);
     }
-    bool reserve(std::function<void(Reply)> done) const {
-        if (done_)
-            return false;
-        done_.emplace(transfer::move(done));
-        return true;
-    }
-    void refuse() const {
-        done_.reset();
-    }
-    void post(Reply reply) const {
-        auto done = *std::exchange(done_, std::nullopt);
-        done(transfer::move(reply));
+    [[nodiscard]] auto port() const noexcept {
+        return route_;
     }
 };
-template <class T> using Port = lease::access::shared_access<Slot<T> const>;
+template <class T> using Port = lease::access::shared_access<typename Slot<T>::Endpoint const>;
 }

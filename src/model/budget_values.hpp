@@ -36,7 +36,7 @@ inline ir::Status sum(Size* a, Size b) noexcept {
     a->native_window = a->native_window || b.native_window;
     return {};
 }
-inline ir::Result<std::uint64_t> token_count(Size size, bool nonempty = true) noexcept {
+inline ir::Result<std::uint64_t> token_count(Size size, bool nonempty) noexcept {
     if (!nonempty)
         return std::uint64_t{0};
     if (!add(&size.native_tokens, size.chars / 4 + (size.chars % 4 != 0)))
@@ -118,7 +118,7 @@ inline ir::Result<std::uint64_t> python_float_bytes(double value) noexcept {
                   std::max<std::uint64_t>(2, decimal_bytes(std::abs(exponent)));
     return length;
 }
-inline ir::Result<std::uint64_t> json_bytes(ir::Json const* value, std::size_t depth = 0) noexcept {
+inline ir::Result<std::uint64_t> json_bytes(ir::Json const* value, std::size_t depth) noexcept {
     if (depth >= 128)
         return ir::Error{ir::ErrorKind::limit, "native budget JSON depth"};
     if (value->is_string())
@@ -156,33 +156,40 @@ inline ir::Result<std::uint64_t> json_bytes(ir::Json const* value, std::size_t d
     }
     return n;
 }
+inline ir::Result<std::uint64_t> json_bytes(ir::Json const* value) noexcept {
+    return json_bytes(value, 0);
+}
+
 inline ir::Result<Size> measure_message(ir::MessageView message) noexcept {
     Size result;
     result.image = std::ranges::find(message.parts, ir::Part{ir::Image{}}.index(),
                                      &ir::Part::index) != message.parts.end();
     if (message.replay)
-        return message.read_replay([result](ir::Replay const* replay) mutable -> ir::Result<Size> {
+        return message.read_replay([has_image = result.image](
+                                       ir::Replay const* replay) -> ir::Result<Size> {
+            Size measured;
+            measured.image = has_image;
             auto const* payload = &replay->payload;
             if (auto marker = payload->find("_pal_compaction"); marker != payload->end()) {
-                result.native_window = true;
+                measured.native_window = true;
                 if (!marker->is_object())
                     return schema("invalid budget compact marker");
                 auto bound = marker->find("input_token_upper_bound");
                 if (bound == marker->end())
-                    return result;
+                    return measured;
                 if (bound->is_number_unsigned())
-                    result.native_tokens = bound->get<std::uint64_t>();
+                    measured.native_tokens = bound->get<std::uint64_t>();
                 else if (bound->is_number_integer() && bound->get<std::int64_t>() >= 0)
-                    result.native_tokens = static_cast<std::uint64_t>(bound->get<std::int64_t>());
+                    measured.native_tokens = static_cast<std::uint64_t>(bound->get<std::int64_t>());
                 else
                     return schema("invalid compact input token bound");
-                return result;
+                return measured;
             }
             auto chars = json_bytes(payload);
             if (std::holds_alternative<ir::Error>(chars))
                 return std::get<ir::Error>(transfer::move(chars));
-            result.chars = std::get<0>(chars);
-            return result;
+            measured.chars = std::get<0>(chars);
+            return measured;
         });
     result.chars = 16;
     for (auto part = message.parts.begin(); part != message.parts.end(); ++part) {
@@ -276,6 +283,6 @@ inline ir::Result<std::uint64_t> estimate(ir::Request const* request) noexcept {
     auto total = std::get<0>(messages);
     if (sum(&total, std::get<0>(tools)))
         return limit();
-    return token_count(total);
+    return token_count(total, true);
 }
 }

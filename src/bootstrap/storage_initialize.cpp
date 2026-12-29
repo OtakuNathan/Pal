@@ -1,3 +1,5 @@
+#include "../include/pal_native/stdio_line.hpp"
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "runtime_root_lease.hpp"
@@ -29,7 +31,8 @@ struct Result {
 };
 enum class Contents { root, packages, staging };
 int only_entries(int directory, Contents expected) {
-    int fd = ::openat(directory, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    int fd = ::pal::native_v1::posix::open_at(directory, ".",
+                                              O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0)
         return errno;
     auto* entries = ::fdopendir(fd);
@@ -121,7 +124,7 @@ Result prepare(std::string path, std::string stamp) {
             return {"schema_begin", 0, code};
         if ((code = sqlite3_exec(raw, ddl.c_str(), nullptr, nullptr, nullptr)) != SQLITE_OK) {
             auto error = s::rollback_transaction(
-                &db, s::detail::sqlite_failure(sqlite3_extended_errcode(raw)));
+                &db, s::detail::sqlite_failure(sqlite3_extended_errcode(raw)), false);
             return {"schema", 0, error.sqlite_code, error.cleanup_code};
         }
         auto commit = s::commit_transaction(&db);
@@ -169,8 +172,8 @@ Result initialize(std::string root, p::Descriptor directory) {
         return {"private_root", EACCES};
     if (auto code = only_entries(directory.get(), Contents::root))
         return {"not_pristine", code};
-    p::Descriptor packages(
-        ::openat(directory.get(), "packages", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    p::Descriptor packages(::pal::native_v1::posix::open_at(
+        directory.get(), "packages", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     if (!packages.valid())
         return {"packages", errno};
     if (auto code = only_entries(packages.get(), Contents::packages))
@@ -214,14 +217,14 @@ Result initialize(std::string root, p::Descriptor directory) {
             return result;
         }
     };
-    p::Descriptor stage(
-        ::openat(directory.get(), stage_name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    p::Descriptor stage(::pal::native_v1::posix::open_at(
+        directory.get(), stage_name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     Staging pending{transfer::move(directory), transfer::move(stage), {}};
     if (!pending.stage.valid())
         return pending.finish({"stage_open", errno});
-    pending.file.reset(
-        p::Descriptor(::openat(pending.stage.get(), database_name,
-                               O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600)));
+    pending.file.reset(p::Descriptor(::pal::native_v1::posix::open_at(
+        pending.stage.get(), database_name, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW,
+        0600)));
     if (!pending.file.valid())
         return pending.finish({"database_create", errno});
     auto path = root + "/" + stage_name + "/" + database_name;
@@ -232,7 +235,8 @@ Result initialize(std::string root, p::Descriptor directory) {
         return pending.finish({"unsettled_database", code});
     // The SQLite handles have all closed. Publish exactly the prepared
     // private file, never overwrite, and settle the directory entry.
-    p::Descriptor named_root(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    p::Descriptor named_root(::pal::native_v1::posix::open_file(
+        root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     struct stat named{}, held{};
     if (!named_root.valid() || ::fstat(named_root.get(), &named) ||
         ::fstat(pending.directory.get(), &held) || named.st_dev != held.st_dev ||
@@ -250,8 +254,7 @@ Result initialize(std::string root, p::Descriptor directory) {
         return pending.finish({"publish_sync", errno, 0, 0, s::Extent::unknown});
     return pending.finish({{}, 0, 0, 0, s::Extent::committed});
 }
-int report(Result outcome, RuntimeLeaseCleanup cleanup = {}, int lease_code = 0,
-           int directory_cleanup = 0) {
+int report(Result outcome, RuntimeLeaseCleanup cleanup, int lease_code, int directory_cleanup) {
     auto encoded = Json{{"stage", outcome.stage},
                         {"system", outcome.system},
                         {"sqlite", outcome.sqlite},
@@ -262,7 +265,7 @@ int report(Result outcome, RuntimeLeaseCleanup cleanup = {}, int lease_code = 0,
                         {"lease_code", lease_code},
                         {"directory_cleanup", directory_cleanup}}
                        .dump();
-    std::fprintf(stderr, "pal-native init-storage: %s\n", encoded.c_str());
+    stdio::line(stderr, {"pal-native init-storage: ", encoded.c_str()});
     return 2;
 }
 }
@@ -270,17 +273,17 @@ int initialize_storage(std::string path) {
     std::error_code ec;
     auto root = std::filesystem::canonical(transfer::move(path), ec).string();
     if (ec || !std::filesystem::is_directory(root, ec) || ec)
-        return report({"root", ec.value()});
+        return report({"root", ec.value()}, {}, 0, 0);
     // Avoid even creating the lease file in a non-private runtime root.
     {
-        p::Descriptor directory(
-            ::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+        p::Descriptor directory(::pal::native_v1::posix::open_file(
+            root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
         struct stat info{};
         if (!directory.valid() || ::fstat(directory.get(), &info) || info.st_uid != geteuid() ||
             (info.st_mode & 0077))
-            return report({"private_root", EACCES});
+            return report({"private_root", EACCES}, {}, 0, 0);
         if (auto code = directory.close())
-            return report({"root_close", code});
+            return report({"root_close", code}, {}, 0, 0);
     }
     auto acquired = RuntimeRootLease::acquire(root);
     if (auto* fault = std::get_if<RuntimeLeaseFailure>(&acquired))
@@ -294,9 +297,9 @@ int initialize_storage(std::string path) {
     if (!cleanup.ok() && outcome.ok())
         return report(
             {"lease_close", outcome.system, outcome.sqlite, outcome.cleanup, outcome.extent},
-            cleanup);
+            cleanup, 0, 0);
     if (!outcome.ok())
-        return report(outcome, cleanup);
+        return report(outcome, cleanup, 0, 0);
     constexpr std::string_view message =
         "Native storage initialized. No endpoint or credential was selected or provisioned.\n";
     if (std::fwrite(message.data(), 1, message.size(), stdout) != message.size() ||
@@ -315,7 +318,7 @@ int inspect_plugin_configuration(std::string root) {
                             {"stage", static_cast<int>(fault->stage)},
                             {"sqlite", fault->sqlite_code}}
                            .dump();
-        std::fprintf(stderr, "pal-native plugin configuration: %s\n", encoded.c_str());
+        stdio::line(stderr, {"pal-native plugin configuration: ", encoded.c_str()});
         return 2;
     }
     auto snapshot = std::get<config::plugins::Snapshot>(transfer::move(outcome));
@@ -343,7 +346,7 @@ int inspect_plugin_roster(std::string root) {
     namespace plugins = config::plugins;
     auto refusal = [](std::string_view stage, int system) {
         auto diagnostic = Json{{"status", "error"}, {"stage", stage}, {"system", system}}.dump();
-        std::fprintf(stderr, "pal-native plugin roster: %s\n", diagnostic.c_str());
+        stdio::line(stderr, {"pal-native plugin roster: ", diagnostic.c_str()});
         return 2;
     };
     std::error_code ec;
@@ -361,7 +364,7 @@ int inspect_plugin_roster(std::string root) {
             {"code", static_cast<int>(failure->code)},
             {"system",
              failure->system}}.dump();
-        std::fprintf(stderr, "pal-native plugin roster: %s\n", diagnostic.c_str());
+        stdio::line(stderr, {"pal-native plugin roster: ", diagnostic.c_str()});
         return 2;
     }
     auto lease = std::get<RuntimeRootLease>(transfer::move(acquired));
@@ -376,7 +379,7 @@ int inspect_plugin_roster(std::string root) {
             {"package_cleanup", cleanup.package},
             {"root_cleanup",
              cleanup.root}}.dump();
-        std::fprintf(stderr, "pal-native plugin roster: %s\n", diagnostic.c_str());
+        stdio::line(stderr, {"pal-native plugin roster: ", diagnostic.c_str()});
         return 2;
     }
     auto outcome = plugins::observe_roster(transfer::move(directory),
@@ -395,7 +398,7 @@ int inspect_plugin_roster(std::string root) {
             {"package_cleanup", cleanup.package},
             {"root_cleanup",
              cleanup.root}}.dump();
-        std::fprintf(stderr, "pal-native plugin roster: %s\n", diagnostic.c_str());
+        stdio::line(stderr, {"pal-native plugin roster: ", diagnostic.c_str()});
         return 2;
     }
     if (!cleanup.ok()) {

@@ -24,6 +24,7 @@ struct AdmittedInvocation {
 };
 }
 #include "python_import.hpp"
+#include "../live/python_arguments.hpp"
 #include "../live/embedding_facet_converters.hpp"
 namespace portal {
 template <> struct CheckedPython::converter<migration::Request> {
@@ -48,6 +49,11 @@ namespace mutation = pal::native_v1::memory::mutation;
 namespace recall = pal::native_v1::memory::recall;
 namespace review = pal::native_v1::memory::review_coordinator;
 namespace portal {
+namespace image {
+inline Object cstring(char const* value) noexcept {
+    return value ? Object(PyUnicode_FromString(value)) : none();
+}
+}
 namespace {
 using Backend = CheckedPython;
 using Ref = image::Object;
@@ -75,30 +81,39 @@ PyObject* frame_value(Backend::context_t ctx, c::HumanFrame frame) {
         [ctx](auto value) -> PyObject* {
             using T = decltype(value);
             if constexpr (std::is_same_v<T, c::TextDelta>)
-                return Py_BuildValue("(sN)", "text",
-                                     Backend::converter<std::string>::to(ctx, value.text));
+                return image::receipt(image::cstring("text"),
+                                      Ref(Backend::converter<std::string>::to(ctx, value.text)))
+                    .release();
             else if constexpr (std::is_same_v<T, c::ControlText>)
-                return Py_BuildValue("(sN)", "text",
-                                     Backend::converter<std::string>::to(ctx, value.human));
+                return image::receipt(image::cstring("text"),
+                                      Ref(Backend::converter<std::string>::to(ctx, value.human)))
+                    .release();
             else if constexpr (std::is_same_v<T, c::Completed>)
-                return Py_BuildValue(
-                    "(sss)", "complete",
-                    value.kind == c::CompletionKind::generation ? "generation" : "control",
-                    value.reason == c::FinishReason::stop ? "stop" : "interrupted");
+                return image::receipt(
+                           image::cstring("complete"),
+                           image::cstring(value.kind == c::CompletionKind::generation ? "generation"
+                                                                                      : "control"),
+                           image::cstring(value.reason == c::FinishReason::stop ? "stop"
+                                                                                : "interrupted"))
+                    .release();
             else if constexpr (std::is_same_v<T, c::PresentationFailure>)
-                return Py_BuildValue(
-                    "(ssN)", "failure",
-                    value.kind == c::FailureKind::terminal ? "terminal" : "generation",
-                    Backend::converter<std::string>::to(ctx, value.human.empty() ? value.diagnostic
-                                                                                 : value.human));
+                return image::receipt(
+                           image::cstring("failure"),
+                           image::cstring(value.kind == c::FailureKind::terminal ? "terminal"
+                                                                                 : "generation"),
+                           Ref(Backend::converter<std::string>::to(
+                               ctx, value.human.empty() ? value.diagnostic : value.human)))
+                    .release();
             else if constexpr (std::is_same_v<T, c::InteractiveCard>) {
                 auto mode = value.mode == c::InteractionMode::open     ? "open"
                             : value.mode == c::InteractionMode::update ? "update"
                                                                        : "resolve";
-                return Py_BuildValue("(ssN)", "interaction", mode,
-                                     Backend::converter<std::string>::to(ctx, value.projection));
+                return image::receipt(
+                           image::cstring("interaction"), image::cstring(mode),
+                           Ref(Backend::converter<std::string>::to(ctx, value.projection)))
+                    .release();
             } else
-                return Py_BuildValue("(s)", "message_end");
+                return image::receipt(image::cstring("message_end")).release();
         },
         transfer::move(frame));
 }
@@ -155,16 +170,21 @@ template <> struct CheckedPython::converter<b::TextRunResult> {
         namespace n = pal::native_v1;
         auto text = [ctx](std::string_view part) { return converter<std::string>::to(ctx, part); };
         if (auto* measured = std::get_if<b::TextMeasurement>(&value))
-            return Py_BuildValue("(sNK)", "measurement", PyBool_FromLong(measured->ready),
-                                 static_cast<unsigned long long>(measured->estimated_input_tokens));
+            return image::receipt(image::cstring("measurement"),
+                                  Ref(PyBool_FromLong(measured->ready)),
+                                  static_cast<unsigned long long>(measured->estimated_input_tokens))
+                .release();
         if (auto* completed = std::get_if<b::TextCompletion>(&value)) {
             if (completed->finish != n::ir::Finish::stop &&
                 completed->finish != n::ir::Finish::length)
                 return nullptr;
-            return Py_BuildValue("(sNsLLd)", "completion", text(completed->text),
-                                 completed->finish == n::ir::Finish::stop ? "stop" : "length",
-                                 static_cast<long long>(completed->input_tokens),
-                                 static_cast<long long>(completed->output_tokens), completed->cost);
+            return image::receipt(
+                       image::cstring("completion"), Ref(text(completed->text)),
+                       image::cstring(completed->finish == n::ir::Finish::stop ? "stop" : "length"),
+                       static_cast<long long>(completed->input_tokens),
+                       static_cast<long long>(completed->output_tokens),
+                       Ref(PyFloat_FromDouble(completed->cost)))
+                .release();
         }
         if (auto* fault = std::get_if<n::Fault>(&value)) {
             auto name = [](n::FaultKind kind) {
@@ -191,10 +211,12 @@ template <> struct CheckedPython::converter<b::TextRunResult> {
                 }
                 return "unknown";
             };
-            return Py_BuildValue("(sssN)", "failure",
-                                 fault->extent == n::Extent::not_applied ? "not_submitted"
-                                                                         : "unknown",
-                                 name(fault->kind), text(fault->diagnostic));
+            return image::receipt(image::cstring("failure"),
+                                  image::cstring(fault->extent == n::Extent::not_applied
+                                                     ? "not_submitted"
+                                                     : "unknown"),
+                                  image::cstring(name(fault->kind)), Ref(text(fault->diagnostic)))
+                .release();
         }
         auto error = std::get<b::TextFailure>(transfer::move(value));
         using Extent = n::model::Extent;
@@ -251,16 +273,19 @@ template <> struct CheckedPython::converter<b::TextRunResult> {
             detail += " accounting=" + std::to_string(int(*error.accounting));
         if (error.outstanding)
             detail += " stream outstanding";
-        return Py_BuildValue("(sssN)", "failure", extent, kind, text(detail));
+        return image::receipt(image::cstring("failure"), image::cstring(extent),
+                              image::cstring(kind), Ref(text(detail)))
+            .release();
     }
 };
 template <> struct CheckedPython::converter<b::TaskSelection> {
     static PyObject* to(context_t ctx, b::TaskSelection value) {
         auto text = [ctx](std::string_view part) { return converter<std::string>::to(ctx, part); };
-        return Py_BuildValue("(NNNNNN)", text(value.id), text(value.token),
-                             value.input ? text(*value.input) : image::none().release(),
-                             text(value.route.endpoint), text(value.route.channel),
-                             text(value.route.scope));
+        return image::receipt(Ref(text(value.id)), Ref(text(value.token)),
+                              Ref(value.input ? text(*value.input) : image::none().release()),
+                              Ref(text(value.route.endpoint)), Ref(text(value.route.channel)),
+                              Ref(text(value.route.scope)))
+            .release();
     }
 };
 template <> struct CheckedPython::converter<b::TaskEventBinding> {
@@ -365,9 +390,10 @@ template <> struct CheckedPython::converter<b::TaskRead> {
 };
 template <> struct CheckedPython::converter<mutation::Request> {
     static PyObject* to(context_t ctx, mutation::Request request) {
-        return Py_BuildValue("(INN)", static_cast<unsigned>(request.action),
-                             converter<std::string>::to(ctx, request.provider),
-                             converter<std::string>::to(ctx, request.payload));
+        return image::receipt(static_cast<unsigned>(request.action),
+                              Ref(converter<std::string>::to(ctx, request.provider)),
+                              Ref(converter<std::string>::to(ctx, request.payload)))
+            .release();
     }
 };
 template <> struct CheckedPython::converter<mutation::Reply> {
@@ -401,10 +427,13 @@ template <> struct CheckedPython::converter<recall::Query> {
         auto strings = [ctx](std::span<const std::string> values) {
             return string_tuple(ctx, values);
         };
-        return Py_BuildValue("(NNNNNNNNNi)", text(value.provider), text(value.mem_ref),
-                             text(value.level), text(value.task_id), text(value.view),
-                             text(value.scope), strings(value.queries), strings(value.topic_scope),
-                             value.kind ? text(*value.kind) : image::none().release(), value.limit);
+        return image::receipt(Ref(text(value.provider)), Ref(text(value.mem_ref)),
+                              Ref(text(value.level)), Ref(text(value.task_id)),
+                              Ref(text(value.view)), Ref(text(value.scope)),
+                              Ref(strings(value.queries)), Ref(strings(value.topic_scope)),
+                              Ref(value.kind ? text(*value.kind) : image::none().release()),
+                              static_cast<int>(value.limit))
+            .release();
     }
 };
 template <> struct CheckedPython::converter<recall::FacetReply> {
@@ -432,13 +461,15 @@ template <> struct CheckedPython::converter<b::ReviewEmbeddingConfiguration> {
         Ref urls(string_tuple(ctx, value.remote_urls));
         if (!urls)
             return nullptr;
-        return Py_BuildValue("(NNNNNNddd)", Backend::converter<std::string>::to(ctx, value.model),
-                             Backend::converter<std::string>::to(ctx, value.revision),
-                             Backend::converter<std::string>::to(ctx, value.processing),
-                             Backend::converter<std::string>::to(ctx, value.keep_alive),
-                             Backend::converter<std::string>::to(ctx, value.local_url),
-                             urls.release(), value.local_timeout, value.remote_timeout,
-                             value.cooldown);
+        return image::receipt(Ref(Backend::converter<std::string>::to(ctx, value.model)),
+                              Ref(Backend::converter<std::string>::to(ctx, value.revision)),
+                              Ref(Backend::converter<std::string>::to(ctx, value.processing)),
+                              Ref(Backend::converter<std::string>::to(ctx, value.keep_alive)),
+                              Ref(Backend::converter<std::string>::to(ctx, value.local_url)),
+                              Ref(urls.release()), Ref(PyFloat_FromDouble(value.local_timeout)),
+                              Ref(PyFloat_FromDouble(value.remote_timeout)),
+                              Ref(PyFloat_FromDouble(value.cooldown)))
+            .release();
     }
 };
 template <> struct CheckedPython::converter<b::ReviewBindingProof> {
@@ -480,12 +511,13 @@ template <> struct CheckedPython::converter<review::FacetRequest> {
         Ref refs(string_tuple(ctx, value.refs));
         if (!refs)
             return nullptr;
-        return Py_BuildValue("(INNNNN)", static_cast<unsigned>(value.kind),
-                             Backend::converter<std::string>::to(ctx, value.provider),
-                             Backend::converter<std::string>::to(ctx, value.batch),
-                             Backend::converter<std::string>::to(ctx, value.source),
-                             Backend::converter<std::string>::to(ctx, value.requests),
-                             refs.release());
+        return image::receipt(static_cast<unsigned>(value.kind),
+                              Ref(Backend::converter<std::string>::to(ctx, value.provider)),
+                              Ref(Backend::converter<std::string>::to(ctx, value.batch)),
+                              Ref(Backend::converter<std::string>::to(ctx, value.source)),
+                              Ref(Backend::converter<std::string>::to(ctx, value.requests)),
+                              Ref(refs.release()))
+            .release();
     }
 };
 template <> struct CheckedPython::converter<review::FacetReply> {
@@ -513,7 +545,9 @@ template <> struct CheckedPython::converter<refresh::Request> {
     static PyObject* to(context_t ctx, refresh::Request value) {
         auto* name = value.provider ? Backend::converter<std::string>::to(ctx, *value.provider)
                                     : image::none().release();
-        return Py_BuildValue("(NIN)", name, value.limit, PyBool_FromLong(value.retry_failed));
+        return image::receipt(Ref(name), static_cast<unsigned>(value.limit),
+                              Ref(PyBool_FromLong(value.retry_failed)))
+            .release();
     }
 };
 template <> struct CheckedPython::converter<refresh::Receipt> {
@@ -537,9 +571,10 @@ template <> struct CheckedPython::converter<refresh::Receipt> {
 namespace gf = ::pal::native_v1::memory::swap_facet;
 template <> struct CheckedPython::converter<gf::Request> {
     static PyObject* to(context_t ctx, gf::Request value) {
-        return Py_BuildValue("(INN)", static_cast<unsigned>(value.kind),
-                             Backend::converter<std::string>::to(ctx, value.candidate),
-                             Backend::converter<std::string>::to(ctx, value.payload));
+        return image::receipt(static_cast<unsigned>(value.kind),
+                              Ref(Backend::converter<std::string>::to(ctx, value.candidate)),
+                              Ref(Backend::converter<std::string>::to(ctx, value.payload)))
+            .release();
     }
 };
 template <> struct CheckedPython::converter<gf::Reply> {
@@ -565,20 +600,24 @@ template <> struct CheckedPython::converter<b::ToolBindingChange> {
     static PyObject* to(context_t ctx, b::ToolBindingChange change) {
         if (change.discovered) {
             auto facts = std::exchange(*change.discovered, {});
-            return Py_BuildValue("(KKNNNN(NNN))", static_cast<unsigned long long>(change.base),
-                                 static_cast<unsigned long long>(change.generation),
-                                 Backend::converter<std::string>::to(ctx, change.provider),
-                                 PyBool_FromLong(change.attach), PyBool_FromLong(change.enabling),
-                                 PyBool_FromLong(change.refresh),
-                                 Backend::converter<std::string>::to(ctx, facts.version),
-                                 string_tuple(ctx, facts.dependencies),
-                                 PyBool_FromLong(facts.controls));
+            return image::receipt(
+                       static_cast<unsigned long long>(change.base),
+                       static_cast<unsigned long long>(change.generation),
+                       Ref(Backend::converter<std::string>::to(ctx, change.provider)),
+                       Ref(PyBool_FromLong(change.attach)), Ref(PyBool_FromLong(change.enabling)),
+                       Ref(PyBool_FromLong(change.refresh)),
+                       image::receipt(Ref(Backend::converter<std::string>::to(ctx, facts.version)),
+                                      Ref(string_tuple(ctx, facts.dependencies)),
+                                      Ref(PyBool_FromLong(facts.controls))))
+                .release();
         }
-        return Py_BuildValue("(KKNNNN)", static_cast<unsigned long long>(change.base),
-                             static_cast<unsigned long long>(change.generation),
-                             Backend::converter<std::string>::to(ctx, change.provider),
-                             PyBool_FromLong(change.attach), PyBool_FromLong(change.enabling),
-                             PyBool_FromLong(change.refresh));
+        return image::receipt(static_cast<unsigned long long>(change.base),
+                              static_cast<unsigned long long>(change.generation),
+                              Ref(Backend::converter<std::string>::to(ctx, change.provider)),
+                              Ref(PyBool_FromLong(change.attach)),
+                              Ref(PyBool_FromLong(change.enabling)),
+                              Ref(PyBool_FromLong(change.refresh)))
+            .release();
     }
 };
 template <> struct CheckedPython::converter<b::ToolGeneration> {
@@ -589,39 +628,43 @@ template <> struct CheckedPython::converter<b::ToolGeneration> {
 template <> struct CheckedPython::converter<b::ToolFacetInvokeRequest> {
     static PyObject* to(context_t ctx, b::ToolFacetInvokeRequest value) {
         if (value.transform)
-            return Py_BuildValue("(NNNNNNKKK(NN))",
-                                 Backend::converter<std::string>::to(ctx, value.turn_id),
-                                 Backend::converter<std::string>::to(ctx, value.call_id),
-                                 Backend::converter<std::string>::to(ctx, value.alias),
-                                 Backend::converter<std::string>::to(ctx, value.canonical),
-                                 Backend::converter<std::string>::to(ctx, value.arguments_json),
-                                 Backend::converter<std::string>::to(ctx, value.mode),
-                                 static_cast<unsigned long long>(value.round_index),
-                                 static_cast<unsigned long long>(value.call_index),
-                                 static_cast<unsigned long long>(value.batch_size),
-                                 PyBool_FromLong(value.transform->completed),
-                                 Backend::converter<std::string>::to(ctx, value.transform->text));
+            return image::receipt(
+                       Ref(Backend::converter<std::string>::to(ctx, value.turn_id)),
+                       Ref(Backend::converter<std::string>::to(ctx, value.call_id)),
+                       Ref(Backend::converter<std::string>::to(ctx, value.alias)),
+                       Ref(Backend::converter<std::string>::to(ctx, value.canonical)),
+                       Ref(Backend::converter<std::string>::to(ctx, value.arguments_json)),
+                       Ref(Backend::converter<std::string>::to(ctx, value.mode)),
+                       static_cast<unsigned long long>(value.round_index),
+                       static_cast<unsigned long long>(value.call_index),
+                       static_cast<unsigned long long>(value.batch_size),
+                       image::receipt(
+                           Ref(PyBool_FromLong(value.transform->completed)),
+                           Ref(Backend::converter<std::string>::to(ctx, value.transform->text))))
+                .release();
         if (!value.source_hints.empty())
-            return Py_BuildValue("(NNNNNNKKKN)",
-                                 Backend::converter<std::string>::to(ctx, value.turn_id),
-                                 Backend::converter<std::string>::to(ctx, value.call_id),
-                                 Backend::converter<std::string>::to(ctx, value.alias),
-                                 Backend::converter<std::string>::to(ctx, value.canonical),
-                                 Backend::converter<std::string>::to(ctx, value.arguments_json),
-                                 Backend::converter<std::string>::to(ctx, value.mode),
-                                 static_cast<unsigned long long>(value.round_index),
-                                 static_cast<unsigned long long>(value.call_index),
-                                 static_cast<unsigned long long>(value.batch_size),
-                                 Backend::converter<std::string>::to(ctx, value.source_hints));
-        return Py_BuildValue("(NNNNNNKKK)", Backend::converter<std::string>::to(ctx, value.turn_id),
-                             Backend::converter<std::string>::to(ctx, value.call_id),
-                             Backend::converter<std::string>::to(ctx, value.alias),
-                             Backend::converter<std::string>::to(ctx, value.canonical),
-                             Backend::converter<std::string>::to(ctx, value.arguments_json),
-                             Backend::converter<std::string>::to(ctx, value.mode),
-                             static_cast<unsigned long long>(value.round_index),
-                             static_cast<unsigned long long>(value.call_index),
-                             static_cast<unsigned long long>(value.batch_size));
+            return image::receipt(
+                       Ref(Backend::converter<std::string>::to(ctx, value.turn_id)),
+                       Ref(Backend::converter<std::string>::to(ctx, value.call_id)),
+                       Ref(Backend::converter<std::string>::to(ctx, value.alias)),
+                       Ref(Backend::converter<std::string>::to(ctx, value.canonical)),
+                       Ref(Backend::converter<std::string>::to(ctx, value.arguments_json)),
+                       Ref(Backend::converter<std::string>::to(ctx, value.mode)),
+                       static_cast<unsigned long long>(value.round_index),
+                       static_cast<unsigned long long>(value.call_index),
+                       static_cast<unsigned long long>(value.batch_size),
+                       Ref(Backend::converter<std::string>::to(ctx, value.source_hints)))
+                .release();
+        return image::receipt(Ref(Backend::converter<std::string>::to(ctx, value.turn_id)),
+                              Ref(Backend::converter<std::string>::to(ctx, value.call_id)),
+                              Ref(Backend::converter<std::string>::to(ctx, value.alias)),
+                              Ref(Backend::converter<std::string>::to(ctx, value.canonical)),
+                              Ref(Backend::converter<std::string>::to(ctx, value.arguments_json)),
+                              Ref(Backend::converter<std::string>::to(ctx, value.mode)),
+                              static_cast<unsigned long long>(value.round_index),
+                              static_cast<unsigned long long>(value.call_index),
+                              static_cast<unsigned long long>(value.batch_size))
+            .release();
     }
 };
 template <> struct CheckedPython::converter<b::AdmittedInvocation> {
@@ -632,13 +675,21 @@ template <> struct CheckedPython::converter<b::AdmittedInvocation> {
         auto* rule = static_cast<Rule*>(PyCapsule_GetPointer(capsule, tag));
         if (!rule)
             return nullptr;
-        PyObject *required{}, *granted{};
-        const char* mode{};
-        if (!PyArg_ParseTuple(args, "OsO", &required, &mode, &granted))
+        if (!image::arguments::arity(args, 3))
             return nullptr;
+        auto* required = PyTuple_GetItem(args, 0);
+        auto mode = image::arguments::text(PyTuple_GetItem(args, 1));
+        if (!mode)
+            return nullptr;
+        if (mode->find('\0') != mode->npos) {
+            PyErr_SetString(PyExc_ValueError, "embedded null character");
+            return nullptr;
+        }
+        auto* granted = PyTuple_GetItem(args, 2);
         if (!PyBool_Check(required) || !PyBool_Check(granted))
             return image::none().release();
-        switch (rule->decide(PyObject_IsTrue(required) == 1, mode, PyObject_IsTrue(granted) == 1)) {
+        switch (
+            rule->decide(PyObject_IsTrue(required) == 1, *mode, PyObject_IsTrue(granted) == 1)) {
         case dispatch:
             return PyUnicode_FromString("none");
         case prompt:
@@ -655,13 +706,13 @@ template <> struct CheckedPython::converter<b::AdmittedInvocation> {
             ctx, std::exchange(value.request, {})));
         if (!request)
             return nullptr;
-        static image::Callback method{"decide", decide, METH_VARARGS};
-        auto gate =
-            method.bind(pal::native_v1::storage::try_owner<Rule>(transfer::move(value).rule), tag,
-                        [](PyObject* capsule) {
-                            std::unique_ptr<Rule> retired(
-                                static_cast<Rule*>(PyCapsule_GetPointer(capsule, tag)));
-                        });
+        static constexpr PyMethodDef method{"decide", decide, METH_VARARGS, nullptr};
+        auto gate = ::portal::image::bind<&method>(
+            pal::native_v1::storage::try_owner<Rule>(transfer::move(value).rule), tag,
+            [](PyObject* capsule) {
+                std::unique_ptr<Rule> retired(
+                    static_cast<Rule*>(PyCapsule_GetPointer(capsule, tag)));
+            });
         if (!gate)
             return nullptr;
         return image::receipt(transfer::move(request), transfer::move(gate)).release();
@@ -895,14 +946,14 @@ template <class Result> struct CheckedPython::converter<b::FacetReplyOwner<Resul
         return PyBool_FromLong(1);
     }
     static PyObject* to(context_t, b::FacetReplyOwner<Result> owner) noexcept {
-        static image::Callback method{"complete_tool", finish, METH_O};
+        static constexpr PyMethodDef method{"complete_tool", finish, METH_O, nullptr};
         using Reply = b::FacetReplyOwner<Result>;
-        return method
-            .bind(pal::native_v1::storage::try_owner<Reply>(transfer::move(owner)), name,
-                  [](PyObject* capsule) {
-                      std::unique_ptr<Reply> retired(
-                          static_cast<Reply*>(PyCapsule_GetPointer(capsule, name)));
-                  })
+        return ::portal::image::bind<&method>(
+                   pal::native_v1::storage::try_owner<Reply>(transfer::move(owner)), name,
+                   [](PyObject* capsule) {
+                       std::unique_ptr<Reply> retired(
+                           static_cast<Reply*>(PyCapsule_GetPointer(capsule, name)));
+                   })
             .release();
     }
 };
@@ -910,7 +961,7 @@ template <> struct CheckedPython::converter<c::CommandMenu> {
     static PyObject* to(context_t, c::CommandMenu menu) {
         auto count = menu.entries.size();
         return image::sequence(count,
-                               [rows = transfer::move(menu).entries](std::size_t i) mutable {
+                               [rows = std::span(menu.entries)](std::size_t i) {
                                    auto* row = &rows[i];
                                    return image::receipt(std::exchange(row->name, {}),
                                                          std::exchange(row->description, {}));
@@ -921,69 +972,29 @@ template <> struct CheckedPython::converter<c::CommandMenu> {
 template <> struct CheckedPython::converter<b::QueueOpenReceipt> {
     static std::optional<b::QueueOpenReceipt> from(context_t ctx, PyObject* row) {
         std::optional<b::HumanRouteFacts> destination;
-        bool interactive = false, sleep_notice = false, model_confirmation = false,
-             cache_notice = false, cache_hot_result = false, reset_confirmation = false,
-             model_menu = false, control_panel = false, task_notice = false;
+        b::ChannelCapabilities advertised{};
         if (PyTuple_CheckExact(row)) {
-            auto n = PyTuple_Size(row);
-            if ((n < 2 || n > 11) || !PyBool_Check(PyTuple_GetItem(row, 1)))
+            const auto n = PyTuple_Size(row);
+            constexpr auto end = static_cast<Py_ssize_t>(b::queue_flag_order.size()) + 1;
+            if (n < 2 || n > end + 1)
                 return {};
-            if (n >= 3) {
-                if (!PyBool_Check(PyTuple_GetItem(row, 2)))
+            for (Py_ssize_t index = 1; index < std::min(n, end); ++index) {
+                auto* field = PyTuple_GetItem(row, index);
+                if (!PyBool_Check(field))
                     return {};
-                sleep_notice = PyObject_IsTrue(PyTuple_GetItem(row, 2)) == 1;
+                if (PyObject_IsTrue(field) == 1)
+                    advertised =
+                        advertised | b::queue_flag_order[static_cast<std::size_t>(index - 1)];
             }
-            interactive = PyObject_IsTrue(PyTuple_GetItem(row, 1)) == 1;
-            if (n >= 4) {
-                if (!PyBool_Check(PyTuple_GetItem(row, 3)))
-                    return {};
-                model_confirmation = PyObject_IsTrue(PyTuple_GetItem(row, 3)) == 1;
-                if (model_confirmation && !interactive)
-                    return {};
-            }
-            if (n >= 5) {
-                if (!PyBool_Check(PyTuple_GetItem(row, 4)))
-                    return {};
-                cache_notice = PyObject_IsTrue(PyTuple_GetItem(row, 4)) == 1;
-                if (cache_notice && !interactive)
-                    return {};
-            }
-            if (n >= 6) {
-                if (!PyBool_Check(PyTuple_GetItem(row, 5)))
-                    return {};
-                cache_hot_result = PyObject_IsTrue(PyTuple_GetItem(row, 5)) == 1;
-                if (cache_hot_result && !cache_notice)
-                    return {};
-            }
-            if (n >= 7) {
-                if (!PyBool_Check(PyTuple_GetItem(row, 6)))
-                    return {};
-                reset_confirmation = PyObject_IsTrue(PyTuple_GetItem(row, 6)) == 1;
-                if (reset_confirmation && !interactive)
-                    return {};
-            }
-            if (n >= 8) {
-                if (!PyBool_Check(PyTuple_GetItem(row, 7)))
-                    return {};
-                model_menu = PyObject_IsTrue(PyTuple_GetItem(row, 7)) == 1;
-                if (model_menu && !interactive)
-                    return {};
-            }
-            if (n >= 9) {
-                if (!PyBool_Check(PyTuple_GetItem(row, 8)))
-                    return {};
-                control_panel = PyObject_IsTrue(PyTuple_GetItem(row, 8)) == 1;
-                if (control_panel && !interactive)
-                    return {};
-            }
-            if (n >= 10) {
-                if (!PyBool_Check(PyTuple_GetItem(row, 9)))
-                    return {};
-                task_notice = PyObject_IsTrue(PyTuple_GetItem(row, 9)) == 1;
-            }
-            if (n == 11) {
-                auto* pair = PyTuple_GetItem(row, 10);
-                if (!task_notice || !PyTuple_CheckExact(pair) || PyTuple_Size(pair) != 2)
+            // Python queue hooks deliver cache notices as interactive cards.
+            if (!b::valid_queue_capabilities(advertised) ||
+                (b::supports(advertised, b::ChannelCapabilities::cache_notice) &&
+                 !b::supports(advertised, b::ChannelCapabilities::interaction)))
+                return {};
+            if (n == end + 1) {
+                auto* pair = PyTuple_GetItem(row, end);
+                if (!b::supports(advertised, b::ChannelCapabilities::task_notice) ||
+                    !PyTuple_CheckExact(pair) || PyTuple_Size(pair) != 2)
                     return {};
                 auto scope = string_value(ctx, PyTuple_GetItem(pair, 0));
                 auto target = string_value(ctx, PyTuple_GetItem(pair, 1));
@@ -1003,20 +1014,9 @@ template <> struct CheckedPython::converter<b::QueueOpenReceipt> {
             PyErr_Clear();
             return {};
         }
-        if (fd < 0 && (interactive || sleep_notice || model_confirmation || cache_notice ||
-                       reset_confirmation || model_menu || control_panel || task_notice))
+        if (fd < 0 && advertised != b::ChannelCapabilities::none)
             return {};
-        return b::QueueOpenReceipt{static_cast<int>(fd),
-                                   interactive,
-                                   sleep_notice,
-                                   model_confirmation,
-                                   cache_notice,
-                                   cache_hot_result,
-                                   reset_confirmation,
-                                   model_menu,
-                                   control_panel,
-                                   task_notice,
-                                   transfer::move(destination)};
+        return b::QueueOpenReceipt{static_cast<int>(fd), advertised, transfer::move(destination)};
     }
 };
 template <> struct CheckedPython::converter<b::QueuedHumanIngress> {
@@ -1133,26 +1133,31 @@ template <> struct CheckedPython::converter<b::QueuedTaskNotice> {
                 if constexpr (std::is_same_v<decltype(item), std::string>)
                     return text(item);
                 else if constexpr (std::is_same_v<decltype(item), b::TaskCard>)
-                    return Py_BuildValue("(sN)",
-                                         item.mode == b::TaskCardMode::memory    ? "memory"
-                                         : item.mode == b::TaskCardMode::resolve ? "resolve"
-                                                                                 : "open",
-                                         text(item.projection));
+                    return image::receipt(
+                               image::cstring(item.mode == b::TaskCardMode::memory    ? "memory"
+                                              : item.mode == b::TaskCardMode::resolve ? "resolve"
+                                                                                      : "open"),
+                               Ref(text(item.projection)))
+                        .release();
                 else
-                    return Py_BuildValue("(NNNNN)", text(item.path), text(item.name),
-                                         text(item.mime), text(item.caption), text(item.sha256));
+                    return image::receipt(Ref(text(item.path)), Ref(text(item.name)),
+                                          Ref(text(item.mime)), Ref(text(item.caption)),
+                                          Ref(text(item.sha256)))
+                        .release();
             },
             std::exchange(value.content, {}));
-        return Py_BuildValue("(KNNNN)", static_cast<unsigned long long>(value.ticket),
-                             text(value.scope), text(value.reply_target), text(value.delivery_id),
-                             body);
+        return image::receipt(static_cast<unsigned long long>(value.ticket), Ref(text(value.scope)),
+                              Ref(text(value.reply_target)), Ref(text(value.delivery_id)),
+                              Ref(body))
+            .release();
     }
 };
 template <> struct CheckedPython::converter<b::QueuedSleepNotice> {
     static PyObject* to(context_t ctx, b::QueuedSleepNotice value) {
-        return Py_BuildValue("(KNN)", static_cast<unsigned long long>(value.ticket),
-                             Backend::converter<std::string>::to(ctx, value.request),
-                             Backend::converter<std::string>::to(ctx, value.reply_target));
+        return image::receipt(static_cast<unsigned long long>(value.ticket),
+                              Ref(Backend::converter<std::string>::to(ctx, value.request)),
+                              Ref(Backend::converter<std::string>::to(ctx, value.reply_target)))
+            .release();
     }
 };
 template <> struct CheckedPython::converter<b::QueuedCacheNotice> {
@@ -1161,44 +1166,54 @@ template <> struct CheckedPython::converter<b::QueuedCacheNotice> {
             [ctx](auto item) -> PyObject* {
                 using T = decltype(item);
                 if constexpr (std::is_same_v<T, b::CacheNoticeCard>) {
-                    return Py_BuildValue("(sNNNNKKs)", "show",
-                                         Backend::converter<std::string>::to(ctx, item.identity),
-                                         Backend::converter<std::string>::to(ctx, item.compact),
-                                         Backend::converter<std::string>::to(ctx, item.dismiss),
-                                         Backend::converter<std::string>::to(ctx, item.disable),
-                                         static_cast<unsigned long long>(item.context_tokens),
-                                         static_cast<unsigned long long>(item.remaining_seconds),
-                                         b::cache_notice_reason(item.fallback).data());
+                    return image::receipt(
+                               image::cstring("show"),
+                               Ref(Backend::converter<std::string>::to(ctx, item.identity)),
+                               Ref(Backend::converter<std::string>::to(ctx, item.compact)),
+                               Ref(Backend::converter<std::string>::to(ctx, item.dismiss)),
+                               Ref(Backend::converter<std::string>::to(ctx, item.disable)),
+                               static_cast<unsigned long long>(item.context_tokens),
+                               static_cast<unsigned long long>(item.remaining_seconds),
+                               image::cstring(b::cache_notice_reason(item.fallback).data()))
+                        .release();
                 } else if constexpr (std::is_same_v<T, b::CacheHotResult>) {
                     auto* proposal = item.proposal
                                          ? Backend::converter<std::string>::to(ctx, *item.proposal)
                                          : image::none().release();
                     if (!proposal)
                         return nullptr;
-                    return Py_BuildValue("(sNsNN)", "result",
-                                         Backend::converter<std::string>::to(ctx, item.identity),
-                                         b::cache_hot_outcome(item.outcome).data(), proposal,
-                                         PyBool_FromLong(item.proposal_unconfirmed));
+                    return image::receipt(
+                               image::cstring("result"),
+                               Ref(Backend::converter<std::string>::to(ctx, item.identity)),
+                               image::cstring(b::cache_hot_outcome(item.outcome).data()),
+                               Ref(proposal), Ref(PyBool_FromLong(item.proposal_unconfirmed)))
+                        .release();
                 } else
-                    return Py_BuildValue("(sN)", "withdraw",
-                                         Backend::converter<std::string>::to(ctx, item.identity));
+                    return image::receipt(
+                               image::cstring("withdraw"),
+                               Ref(Backend::converter<std::string>::to(ctx, item.identity)))
+                        .release();
             },
             std::exchange(value.projection, {}));
         if (!projection)
             return nullptr;
-        return Py_BuildValue("(KNNN)", static_cast<unsigned long long>(value.ticket),
-                             Backend::converter<std::string>::to(ctx, value.request),
-                             Backend::converter<std::string>::to(ctx, value.reply_target),
-                             projection);
+        return image::receipt(static_cast<unsigned long long>(value.ticket),
+                              Ref(Backend::converter<std::string>::to(ctx, value.request)),
+                              Ref(Backend::converter<std::string>::to(ctx, value.reply_target)),
+                              Ref(projection))
+            .release();
     }
 };
 template <> struct CheckedPython::converter<b::QueueRouteKey> {
     static PyObject* to(context_t ctx, b::QueueRouteKey value) {
         if (value.remember)
-            return Py_BuildValue("(NKN)", Backend::converter<std::string>::to(ctx, value.request),
-                                 static_cast<unsigned long long>(value.token), PyBool_FromLong(1));
-        return Py_BuildValue("(NK)", Backend::converter<std::string>::to(ctx, value.request),
-                             static_cast<unsigned long long>(value.token));
+            return image::receipt(Ref(Backend::converter<std::string>::to(ctx, value.request)),
+                                  static_cast<unsigned long long>(value.token),
+                                  Ref(PyBool_FromLong(1)))
+                .release();
+        return image::receipt(Ref(Backend::converter<std::string>::to(ctx, value.request)),
+                              static_cast<unsigned long long>(value.token))
+            .release();
     }
 };
 template <> struct CheckedPython::converter<b::ToolServiceProviders> {
@@ -1206,7 +1221,7 @@ template <> struct CheckedPython::converter<b::ToolServiceProviders> {
         auto count = services.candidates.size();
         return image::sequence(
                    count,
-                   [rows = transfer::move(services).candidates, ctx](std::size_t i) mutable {
+                   [rows = std::span(services.candidates), ctx](std::size_t i) {
                        auto* item = &rows[i];
                        Ref dependencies(string_tuple(ctx, item->dependencies));
                        if (!dependencies)
@@ -1232,11 +1247,14 @@ template <> struct CheckedPython::converter<c::TaskDestinations> {
     static PyObject* to(context_t, c::TaskDestinations value) {
         auto count = value.routes.size();
         return image::sequence(count,
-                               [rows = transfer::move(value).routes](std::size_t i) mutable {
+                               [rows = std::span(value.routes)](std::size_t i) {
                                    auto* route = &rows[i];
-                                   return Ref(Py_BuildValue(
-                                       "(ssss)", route->endpoint.c_str(), route->channel.c_str(),
-                                       route->reply_target.c_str(), route->scope.c_str()));
+                                   return Ref(
+                                       image::receipt(image::cstring(route->endpoint.c_str()),
+                                                      image::cstring(route->channel.c_str()),
+                                                      image::cstring(route->reply_target.c_str()),
+                                                      image::cstring(route->scope.c_str()))
+                                           .release());
                                })
             .release();
     }
@@ -1257,17 +1275,19 @@ template <> struct CheckedPython::converter<b::QueueRouteSnapshot> {
 template <> struct CheckedPython::converter<b::QueuedHumanPresentation> {
     static PyObject* to(context_t ctx, b::QueuedHumanPresentation value) {
         auto count = value.frames.size();
-        auto frames = image::sequence(
-            count, [ctx, rows = std::exchange(value.frames, {})](std::size_t i) mutable {
-                return Ref(frame_value(ctx, std::exchange(rows[i], {})));
-            });
+        auto frames = image::sequence(count, [ctx, rows = std::span(value.frames)](std::size_t i) {
+            return Ref(frame_value(ctx, std::exchange(rows[i], {})));
+        });
         if (!frames)
             return nullptr;
-        return Py_BuildValue("(KNKNKs)", static_cast<unsigned long long>(value.ticket),
-                             Backend::converter<std::string>::to(ctx, value.request),
-                             static_cast<unsigned long long>(value.route_token), frames.release(),
-                             static_cast<unsigned long long>(value.extent),
-                             value.kind == b::LocalDeliveryKind::terminal ? "terminal" : "preview");
+        return image::receipt(static_cast<unsigned long long>(value.ticket),
+                              Ref(Backend::converter<std::string>::to(ctx, value.request)),
+                              static_cast<unsigned long long>(value.route_token),
+                              transfer::move(frames), static_cast<unsigned long long>(value.extent),
+                              image::cstring(value.kind == b::LocalDeliveryKind::terminal
+                                                 ? "terminal"
+                                                 : "preview"))
+            .release();
     }
 };
 }
@@ -1299,19 +1319,19 @@ T checked(T failure, Operation operation, Args... args) noexcept {
     std::fputs("Native physical queue: Portal language operation refused\n", stderr);
     return failure;
 }
-class PythonTextPort final : public PluginTextPort {
+class PythonTextPort final {
     std::string token_;
 
   public:
     explicit PythonTextPort(std::string token) : token_(transfer::move(token)) {}
-    PluginTextRead take() noexcept override {
+    PluginTextRead take() noexcept {
         return checked(PluginTextRead{}, [this] {
             auto port = Backend::bind<portal::import_symbols::take_text_request>(
                 "pal.plugins.native_text_mailbox");
             return port(token_);
         });
     }
-    bool settle(std::string ticket, TextRunResult result) noexcept override {
+    bool settle(std::string ticket, TextRunResult result) noexcept {
         return checked(
             false,
             [this](auto ticket, auto result) {
@@ -1324,7 +1344,7 @@ class PythonTextPort final : public PluginTextPort {
 };
 inline constexpr std::string_view installed_channel_adapter =
     "pal.channel.native_installed_provider";
-class PythonPort final : public HumanQueuePort {
+class PythonPort final {
     ChannelGeneration generation_;
     bool activity_ = false;
     int echo_fd_ = -1;
@@ -1344,22 +1364,26 @@ class PythonPort final : public HumanQueuePort {
     };
     std::optional<Hooks> hooks_;
     int fd_ = -1;
-    bool attempted_ = false, interactive_ = false, sleep_notice_ = false,
-         model_confirmation_ = false, cache_notice_ = false, cache_hot_result_ = false,
-         reset_confirmation_ = false, model_menu_ = false, control_panel_ = false,
-         task_notice_ = false;
+    bool attempted_ = false;
+    ChannelCapabilities capabilities_{};
     std::optional<HumanRouteFacts> task_default_;
 
   public:
+    bool framed_ingress() const noexcept {
+        return false;
+    }
+    bool receive_ready() noexcept {
+        return false;
+    }
     explicit PythonPort(std::string module, std::string ticket, channel::CommandMenu menu,
                         ChannelGeneration generation)
         : generation_(transfer::move(generation)), menu_(transfer::move(menu)),
           module_(transfer::move(module)), ticket_(transfer::move(ticket)) {}
-    ~PythonPort() override {
+    ~PythonPort() {
         if (attempted_ || hooks_)
             (void)close();
     }
-    bool open(std::string root, channel::ExternalChannelDeclaration value) noexcept override {
+    bool open(std::string root, channel::ExternalChannelDeclaration value) noexcept {
         return checked(
             false,
             [this](auto root, auto value) {
@@ -1414,61 +1438,32 @@ class PythonPort final : public HumanQueuePort {
                     }
                     echo_fd_ = *descriptor;
                 }
-                interactive_ = receipt.interactive;
-                sleep_notice_ = receipt.sleep_notice;
-                model_confirmation_ = receipt.model_confirmation;
-                cache_notice_ = receipt.cache_notice;
-                cache_hot_result_ = receipt.cache_hot_result;
-                reset_confirmation_ = receipt.reset_confirmation;
-                model_menu_ = receipt.model_menu;
-                control_panel_ = receipt.control_panel;
-                if (cache_notice_)
+                capabilities_ = receipt.capabilities;
+                if (supports(capabilities_, ChannelCapabilities::cache_notice))
                     hooks_->cache.load(module);
-                task_notice_ = receipt.task_notice;
                 if (receipt.task_default)
                     task_default_.emplace(transfer::move(receipt).task_default.value());
                 else
                     task_default_.reset();
-                if (task_notice_)
+                if (supports(capabilities_, ChannelCapabilities::task_notice))
                     hooks_->task.load(module);
-                if (sleep_notice_)
+                if (supports(capabilities_, ChannelCapabilities::sleep_notice))
                     hooks_->notice.load(module);
                 return fd_ >= 0;
             },
             transfer::move(root), transfer::move(value));
     }
-    bool tool_activity() const noexcept override {
+    bool tool_activity() const noexcept {
         return activity_;
     }
-    int echo_fd() const noexcept override {
+    int echo_fd() const noexcept {
         return echo_fd_;
     }
-    bool interaction_capable() const noexcept override {
-        return interactive_;
+    ChannelCapabilities capabilities() const noexcept {
+        return capabilities_;
     }
-    bool model_confirmation_capable() const noexcept override {
-        return model_confirmation_;
-    }
-    bool reset_confirmation_capable() const noexcept override {
-        return reset_confirmation_;
-    }
-    bool model_menu_capable() const noexcept override {
-        return model_menu_;
-    }
-    bool control_panel_capable() const noexcept override {
-        return control_panel_;
-    }
-    bool sleep_notice_capable() const noexcept override {
-        return sleep_notice_;
-    }
-    bool cache_notice_capable() const noexcept override {
-        return cache_notice_;
-    }
-    bool cache_hot_result_capable() const noexcept override {
-        return cache_hot_result_;
-    }
-    LocalDeliveryCode submit_cache_notice(QueuedCacheNotice value) noexcept override {
-        if (!cache_notice_)
+    LocalDeliveryCode submit_cache_notice(QueuedCacheNotice value) noexcept {
+        if (!supports(capabilities_, ChannelCapabilities::cache_notice))
             return LocalDeliveryCode::wrong_route;
         auto result = checked(
             -2, [this](auto value) { return hooks_->cache(ticket_, transfer::move(value)); },
@@ -1478,8 +1473,8 @@ class PythonPort final : public HumanQueuePort {
                : result == -1 ? LocalDeliveryCode::wrong_route
                               : LocalDeliveryCode::io;
     }
-    LocalDeliveryCode submit_task_notice(QueuedTaskNotice value) noexcept override {
-        if (!task_notice_)
+    LocalDeliveryCode submit_task_notice(QueuedTaskNotice value) noexcept {
+        if (!supports(capabilities_, ChannelCapabilities::task_notice))
             return LocalDeliveryCode::wrong_route;
         auto result = checked(
             -2, [this](auto value) { return hooks_->task(ticket_, transfer::move(value)); },
@@ -1489,8 +1484,8 @@ class PythonPort final : public HumanQueuePort {
                : result == -1 ? LocalDeliveryCode::wrong_route
                               : LocalDeliveryCode::cleanup;
     }
-    LocalDeliveryCode submit_sleep_notice(QueuedSleepNotice value) noexcept override {
-        if (!sleep_notice_)
+    LocalDeliveryCode submit_sleep_notice(QueuedSleepNotice value) noexcept {
+        if (!supports(capabilities_, ChannelCapabilities::sleep_notice))
             return LocalDeliveryCode::wrong_route;
         auto result = checked(
             -1, [this](auto value) { return hooks_->notice(ticket_, transfer::move(value)); },
@@ -1499,7 +1494,7 @@ class PythonPort final : public HumanQueuePort {
                : result == 1 ? LocalDeliveryCode::busy
                              : LocalDeliveryCode::io;
     }
-    std::string auth_fields() noexcept override {
+    std::string auth_fields() noexcept {
         if (module_ != installed_channel_adapter)
             return {};
         return checked(std::string{}, [this] {
@@ -1508,7 +1503,7 @@ class PythonPort final : public HumanQueuePort {
             return port(ticket_);
         });
     }
-    IngressFence fence(bool pause) noexcept override {
+    IngressFence fence(bool pause) noexcept {
         if (module_ != installed_channel_adapter)
             return IngressFence::unsupported;
         return checked(IngressFence::failed, [this, pause] {
@@ -1520,21 +1515,21 @@ class PythonPort final : public HumanQueuePort {
                                : IngressFence::failed;
         });
     }
-    int wake_fd() noexcept override {
+    int wake_fd() noexcept {
         return fd_;
     }
-    QueuedHumanIngress take_input() noexcept override {
+    QueuedHumanIngress take_input() noexcept {
         if (!hooks_)
             return QueueRead::failed;
         return checked(QueuedHumanIngress{QueueRead::failed},
                        [this] { return hooks_->input(ticket_); });
     }
-    std::optional<HumanRouteFacts> task_default() const noexcept override {
-        if (fd_ < 0 || !task_notice_)
+    std::optional<HumanRouteFacts> task_default() const noexcept {
+        if (fd_ < 0 || !supports(capabilities_, ChannelCapabilities::task_notice))
             return {};
         return task_default_;
     }
-    QueueRouteSnapshot route_snapshot(QueueRouteKey key) noexcept override {
+    QueueRouteSnapshot route_snapshot(QueueRouteKey key) noexcept {
         if (!hooks_)
             return {};
         return checked(
@@ -1542,7 +1537,7 @@ class PythonPort final : public HumanQueuePort {
             [this](auto key) { return hooks_->snapshot(ticket_, transfer::move(key)); },
             transfer::move(key));
     }
-    LocalDeliveryCode submit(QueuedHumanPresentation value) noexcept override {
+    LocalDeliveryCode submit(QueuedHumanPresentation value) noexcept {
         if (!hooks_)
             return LocalDeliveryCode::io;
         auto result = checked(
@@ -1552,23 +1547,15 @@ class PythonPort final : public HumanQueuePort {
                : result == 1 ? LocalDeliveryCode::busy
                              : LocalDeliveryCode::io;
     }
-    QueuedHumanDelivery take_receipt() noexcept override {
+    QueuedHumanDelivery take_receipt() noexcept {
         if (!hooks_)
             return QueueRead::failed;
         return checked(QueuedHumanDelivery{QueueRead::failed},
                        [this] { return hooks_->receipt(ticket_); });
     }
-    bool close() noexcept override {
-        interactive_ = false;
-        sleep_notice_ = false;
-        task_notice_ = false;
+    bool close() noexcept {
+        capabilities_ = ChannelCapabilities::none;
         task_default_.reset();
-        model_confirmation_ = false;
-        cache_notice_ = false;
-        cache_hot_result_ = false;
-        reset_confirmation_ = false;
-        model_menu_ = false;
-        control_panel_ = false;
         bool clean = true;
         if (attempted_) {
             attempted_ = false;
@@ -1581,14 +1568,14 @@ class PythonPort final : public HumanQueuePort {
         return clean;
     }
 };
-class PythonReviewBinding final : public ReviewBindingOperation {
+class PythonReviewBinding final {
     std::string module_;
     ReviewProviderSelection selection_;
 
   public:
     PythonReviewBinding(std::string module, ReviewProviderSelection selection)
         : module_(transfer::move(module)), selection_(transfer::move(selection)) {}
-    ReviewBindingProof invoke() noexcept override {
+    ReviewBindingProof invoke() noexcept {
         return checked(ReviewBindingProof{ReviewBindingCode::unconfirmed,
                                           {},
                                           {},
@@ -1603,12 +1590,12 @@ class PythonReviewBinding final : public ReviewBindingOperation {
                        });
     }
 };
-class PythonReviewSource final : public ReviewSourceOperation {
+class PythonReviewSource final {
     std::string root_;
 
   public:
     explicit PythonReviewSource(std::string root) : root_(transfer::move(root)) {}
-    ReviewSourceReceipt invoke(std::string source) noexcept override {
+    ReviewSourceReceipt invoke(std::string source) noexcept {
         return checked(
             ReviewSourceReceipt{review::FacetCode::unavailable,
                                 "Memory proposal producer verification unavailable."},
@@ -1620,14 +1607,14 @@ class PythonReviewSource final : public ReviewSourceOperation {
             transfer::move(source));
     }
 };
-class PythonMutationOperation final : public mutation::Operation {
+class PythonMutationOperation final {
     std::string module_;
     ReviewProviderSelection selection_;
 
   public:
     PythonMutationOperation(std::string module, ReviewProviderSelection selection)
         : module_(transfer::move(module)), selection_(transfer::move(selection)) {}
-    mutation::Reply invoke(mutation::Request request) noexcept override {
+    mutation::Reply invoke(mutation::Request request) noexcept {
         if (request.provider != selection_.provider || selection_.generation.empty())
             return {mutation::Evidence::not_started, selection_.provider, {}, {}, {}, {}};
         return checked(
@@ -1641,15 +1628,14 @@ class PythonMutationOperation final : public mutation::Operation {
             transfer::move(request));
     }
 };
-class PythonRecallOperation final : public recall::Operation {
+class PythonRecallOperation final {
     std::string module_;
     ReviewProviderSelection selection_;
 
   public:
     PythonRecallOperation(std::string module, ReviewProviderSelection selection)
         : module_(transfer::move(module)), selection_(transfer::move(selection)) {}
-    void start(uv_loop_s*, recall::Query request,
-               std::unique_ptr<recall::Reply> reply) noexcept override {
+    void start(uv_loop_s*, recall::Query request, port::Owner<recall::Reply> reply) noexcept {
         recall::FacetReply unavailable{
             false, selection_.provider, {}, {}, "Memory recall provider unavailable."};
         if (request.provider != selection_.provider || selection_.generation.empty())
@@ -1665,14 +1651,14 @@ class PythonRecallOperation final : public recall::Operation {
             transfer::move(request)));
     }
 };
-class PythonReviewOperation final : public ReviewProviderOperation {
+class PythonReviewOperation final {
     std::string module_;
     ReviewProviderSelection selection_;
 
   public:
     PythonReviewOperation(std::string module, ReviewProviderSelection selection)
         : module_(transfer::move(module)), selection_(transfer::move(selection)) {}
-    review::FacetReply invoke(review::FacetRequest request) noexcept override {
+    review::FacetReply invoke(review::FacetRequest request) noexcept {
         review::FacetReply unavailable{
             review::FacetCode::unavailable,
             {},
@@ -1693,19 +1679,24 @@ class PythonReviewOperation final : public ReviewProviderOperation {
             transfer::move(request));
     }
 };
-class PythonRefreshOperation final : public memory::index_refresh::Operation {
+class PythonRefreshOperation final {
     std::string module_;
     ReviewProviderSelection selection_;
     const bool swap_;
 
   public:
-    PythonRefreshOperation(std::string module, ReviewProviderSelection selection, bool swap = false)
+    PythonRefreshOperation(std::string module, ReviewProviderSelection selection, bool swap)
         : module_(transfer::move(module)), selection_(transfer::move(selection)), swap_(swap) {}
-    memory::index_refresh::Binding binding() const noexcept override {
+    PythonRefreshOperation(std::string module, ReviewProviderSelection selection)
+        : PythonRefreshOperation(transfer::move(module), transfer::move(selection), false) {}
+
+    port::Owner<memory::index_refresh::Dispatch> detach(memory::index_refresh::Request) noexcept {
+        return {};
+    }
+    memory::index_refresh::Binding binding() const noexcept {
         return {selection_.root, selection_.provider, selection_.generation};
     }
-    memory::index_refresh::Receipt
-    invoke(memory::index_refresh::Request request) noexcept override {
+    memory::index_refresh::Receipt invoke(memory::index_refresh::Request request) noexcept {
         using memory::index_refresh::Receipt;
         if (request.provider && *request.provider != selection_.provider)
             return {memory::index_refresh::Code::refused, {}, {}, "Unknown memory provider"};
@@ -1729,7 +1720,7 @@ class PythonRefreshOperation final : public memory::index_refresh::Operation {
             transfer::move(request));
     }
 };
-class PythonSwapGeneration final : public memory::swap_facet::Operation {
+class PythonSwapGeneration final {
     std::string module_;
     ReviewProviderSelection selection_;
     memory::swap_facet::Source source_;
@@ -1739,10 +1730,10 @@ class PythonSwapGeneration final : public memory::swap_facet::Operation {
                          memory::swap_facet::Source source)
         : module_(transfer::move(module)), selection_(transfer::move(selection)),
           source_(transfer::move(source)) {}
-    memory::swap_facet::Binding binding() const noexcept override {
+    memory::swap_facet::Binding binding() const noexcept {
         return {source_, selection_.provider};
     }
-    memory::swap_facet::Reply invoke(memory::swap_facet::Request request) noexcept override {
+    memory::swap_facet::Reply invoke(memory::swap_facet::Request request) noexcept {
         return checked(
             memory::swap_facet::Reply{memory::swap_facet::Code::unconfirmed,
                                       {},
@@ -1771,7 +1762,7 @@ ArchiveTokenizer archive_terms_port() noexcept {
             transfer::move(input));
     };
 }
-class PythonReviewFactory final : public ReviewProviderFactory {
+class PythonReviewFactory final {
     std::string module_;
     ReviewProviderSelection selection_;
     const bool refresh_;
@@ -1781,10 +1772,10 @@ class PythonReviewFactory final : public ReviewProviderFactory {
     PythonReviewFactory(std::string module, ReviewProviderSelection selection, bool refresh)
         : module_(transfer::move(module)), selection_(transfer::move(selection)),
           refresh_(refresh) {}
-    ArchiveTokenizer archive_tokenizer() noexcept override {
+    ArchiveTokenizer archive_tokenizer() noexcept {
         return archive_terms_port();
     }
-    std::unique_ptr<mutation::Operation> make_mutation() noexcept override {
+    port::Owner<mutation::Operation> make_mutation() noexcept {
         if (selection_.generation.empty())
             return {};
         if (!mutation_available_)
@@ -1795,9 +1786,9 @@ class PythonReviewFactory final : public ReviewProviderFactory {
             }));
         if (!*mutation_available_)
             return {};
-        return storage::try_owner<PythonMutationOperation>(module_, selection_);
+        return port::create<mutation::Operation, PythonMutationOperation>(module_, selection_);
     }
-    std::unique_ptr<recall::Operation> make_recall() noexcept override {
+    port::Owner<recall::Operation> make_recall() noexcept {
         // Optional for review-only providers. Probe once per mounted factory
         // when the resident actually declares the tool.
         if (selection_.generation.empty())
@@ -1810,23 +1801,24 @@ class PythonReviewFactory final : public ReviewProviderFactory {
             }));
         if (!*recall_available_)
             return {};
-        return storage::try_owner<PythonRecallOperation>(module_, selection_);
+        return port::create<recall::Operation, PythonRecallOperation>(module_, selection_);
     }
-    std::unique_ptr<ReviewBindingOperation> make_binding() noexcept override {
-        return storage::try_owner<PythonReviewBinding>(module_, selection_);
+    port::Owner<ReviewBindingOperation> make_binding() noexcept {
+        return port::create<ReviewBindingOperation, PythonReviewBinding>(module_, selection_);
     }
-    std::unique_ptr<ReviewProviderOperation> make() noexcept override {
+    port::Owner<ReviewProviderOperation> make() noexcept {
         if (selection_.generation.empty())
             return {};
-        return storage::try_owner<PythonReviewOperation>(module_, selection_);
+        return port::create<ReviewProviderOperation, PythonReviewOperation>(module_, selection_);
     }
-    std::unique_ptr<memory::index_refresh::Operation> make_refresh() noexcept override {
+    port::Owner<memory::index_refresh::Operation> make_refresh() noexcept {
         if (!refresh_ || selection_.generation.empty())
             return {};
-        return storage::try_owner<PythonRefreshOperation>(module_, selection_);
+        return port::create<memory::index_refresh::Operation, PythonRefreshOperation>(module_,
+                                                                                      selection_);
     }
-    std::unique_ptr<memory::swap_facet::Operation>
-    make_swap_generation(memory::swap_facet::Source source) noexcept override {
+    port::Owner<memory::swap_facet::Operation>
+    make_swap_generation(memory::swap_facet::Source source) noexcept {
         if (!refresh_ || source.root != selection_.root || source.provider.empty() ||
             source.generation.empty() ||
             (!selection_.generation.empty() && (source.provider != selection_.provider ||
@@ -1839,10 +1831,10 @@ class PythonReviewFactory final : public ReviewProviderFactory {
                 return true;
             }))
             return {};
-        return storage::try_owner<PythonSwapGeneration>(module_, selection_,
-                                                        transfer::move(source));
+        return port::create<memory::swap_facet::Operation, PythonSwapGeneration>(
+            module_, selection_, transfer::move(source));
     }
-    std::unique_ptr<memory::index_refresh::Operation> make_swap_index() noexcept override {
+    port::Owner<memory::index_refresh::Operation> make_swap_index() noexcept {
         if (!refresh_ || selection_.generation.empty())
             return {};
         if (!checked(false, [this] {
@@ -1851,21 +1843,22 @@ class PythonReviewFactory final : public ReviewProviderFactory {
                 return true;
             }))
             return {};
-        return storage::try_owner<PythonRefreshOperation>(module_, selection_, true);
+        return port::create<memory::index_refresh::Operation, PythonRefreshOperation>(
+            module_, selection_, true);
     }
 };
 constexpr char tool_facet_module[] = "pal.execution.native_tool_facet";
-class PythonTaskEvents final : public TaskEventSource {
+class PythonTaskEvents final {
     std::string root_;
     const TaskEventBinding binding_;
 
   public:
     PythonTaskEvents(std::string root, TaskEventBinding binding)
         : root_(transfer::move(root)), binding_(transfer::move(binding)) {}
-    int descriptor() const noexcept override {
+    int descriptor() const noexcept {
         return binding_.descriptor;
     }
-    TaskDecision select(TaskSelection selection) noexcept override {
+    TaskDecision select(TaskSelection selection) noexcept {
         auto code = checked(
             -1,
             [this](auto selection) {
@@ -1878,14 +1871,14 @@ class PythonTaskEvents final : public TaskEventSource {
                : code == 2 ? TaskDecision::refused
                            : TaskDecision::uncertain;
     }
-    TaskRead take() noexcept override {
+    TaskRead take() noexcept {
         return checked(TaskRead{TaskPoll::failed}, [this] {
             const char* module = tool_facet_module;
             auto port = Backend::bind<portal::import_symbols::take_task_event>(module);
             return port(root_, binding_.registration);
         });
     }
-    TaskRead settle(std::string claim, TaskDisposition code) noexcept override {
+    TaskRead settle(std::string claim, TaskDisposition code) noexcept {
         return checked(
             TaskRead{TaskPoll::failed},
             [this, code](auto claim) {
@@ -1907,7 +1900,7 @@ TaskEventBinding resolve_task_events(std::string root, std::uint64_t generation)
         },
         transfer::move(root));
 }
-class PythonToolFacet final : public ToolFacet {
+class PythonToolFacet final {
     const std::string root_;
     const std::string producer_;
     bool turn_destinations_ = false;
@@ -1918,7 +1911,7 @@ class PythonToolFacet final : public ToolFacet {
   public:
     PythonToolFacet(std::string root, std::string producer)
         : root_(transfer::move(root)), producer_(transfer::move(producer)) {}
-    std::variant<ToolFacetManifest, std::string> describe() noexcept override {
+    std::variant<ToolFacetManifest, std::string> describe() noexcept {
         auto raw = checked(std::string{}, [this] {
             const char* module = tool_facet_module;
             auto port = Backend::bind<portal::import_symbols::describe_tool_facet>(module);
@@ -1934,23 +1927,27 @@ class PythonToolFacet final : public ToolFacet {
         rules_.insert_or_assign(declared.manifest.generation, std::exchange(declared.rules, {}));
         return transfer::move(declared).manifest;
     }
-    struct Probed final : FacetReplyPort<int> {
+    // Transfer response custody only after allocation succeeds. Refusal
+    // leaves the original receiver available for the allocation diagnostic.
+    struct Probed final {
         FacetReplyOwner<ToolBindingOutcome> reply;
         std::uint64_t generation;
-        explicit Probed(std::uint64_t id) : generation(id) {}
-        void finish(int code) noexcept override {
+        Probed(std::uint64_t id, FacetReplyOwner<ToolBindingOutcome>* pending) noexcept
+            : reply(std::exchange(*pending, {})), generation(id) {}
+        void finish(int code) noexcept {
             if (code != 0 && code != 1)
                 return reply->finish(std::string("provider idle proof unavailable"));
             reply->finish(ToolBindingIdle{generation, code == 0});
         }
     };
-    struct Released final : FacetReplyPort<int> {
+    struct Released final {
         FacetReplyOwner<ToolBindingOutcome> reply;
         std::uint64_t generation;
         std::string error;
-        Released(std::uint64_t id, std::string detail)
-            : generation(id), error(transfer::move(detail)) {}
-        void finish(int code) noexcept override {
+        Released(std::uint64_t id, std::string detail,
+                 FacetReplyOwner<ToolBindingOutcome>* pending) noexcept
+            : reply(std::exchange(*pending, {})), generation(id), error(transfer::move(detail)) {}
+        void finish(int code) noexcept {
             if (code) {
                 if (error.empty())
                     error.assign("tool generation cleanup failed");
@@ -1963,15 +1960,14 @@ class PythonToolFacet final : public ToolFacet {
                 reply->finish(std::exchange(error, {}));
         }
     };
-    void start_bindings(ToolBindingWork work,
-                        FacetReplyOwner<ToolBindingOutcome> reply) noexcept override {
+    void start_bindings(ToolBindingWork work, FacetReplyOwner<ToolBindingOutcome> reply) noexcept {
         auto release = [this](std::uint64_t id, std::string diagnostic,
                               FacetReplyOwner<ToolBindingOutcome> reply) {
             rules_.erase(id);
-            auto done = storage::try_owner<Released>(id, transfer::move(diagnostic));
+            auto done = port::create<port::Completion<int>, Released>(
+                id, transfer::move(diagnostic), &reply);
             if (!done)
                 return reply->finish(std::string("tool generation retirement allocation failed"));
-            done->reply.reset(reply.release());
             int code = checked(
                 -1,
                 [this, id](FacetReplyOwner<int> done) {
@@ -1985,10 +1981,9 @@ class PythonToolFacet final : public ToolFacet {
                 std::fputs("Tool generation retirement submission refused\n", stderr);
         };
         if (auto* probe = std::get_if<ToolBindingProbe>(&work)) {
-            auto done = storage::try_owner<Probed>(probe->generation);
+            auto done = port::create<port::Completion<int>, Probed>(probe->generation, &reply);
             if (!done)
                 return reply->finish(std::string("idle proof allocation failed"));
-            done->reply.reset(reply.release());
             int code = checked(
                 -1,
                 [this, generation = probe->generation](auto provider, FacetReplyOwner<int> done) {
@@ -2030,7 +2025,8 @@ class PythonToolFacet final : public ToolFacet {
             if (!attach && binding.descriptor == -1)
                 return reply->finish(TaskBinding{transfer::move(ready), {}});
             if (attach && binding.descriptor >= 0) {
-                auto source = storage::try_owner<PythonTaskEvents>(root_, transfer::move(binding));
+                auto source =
+                    port::create<TaskEventSource, PythonTaskEvents>(root_, transfer::move(binding));
                 if (source)
                     return reply->finish(
                         TaskBinding{transfer::move(ready), transfer::move(source)});
@@ -2048,7 +2044,7 @@ class PythonToolFacet final : public ToolFacet {
         reply->finish(transfer::move(diagnostic));
     }
     void start_deadline(std::uint64_t generation, channel::TaskDestinations routes,
-                        DeadlineReplyOwner reply) noexcept override {
+                        DeadlineReplyOwner reply) noexcept {
         auto code = checked(
             -1,
             [this, generation](auto routes, auto reply) {
@@ -2062,7 +2058,7 @@ class PythonToolFacet final : public ToolFacet {
             std::fputs("Native service deadline submission refused\n", stderr);
     }
     void start_control(std::uint64_t generation, std::string wire,
-                       ControlReplyOwner reply) noexcept override {
+                       ControlReplyOwner reply) noexcept {
         auto code = checked(
             -1,
             [this, generation](auto wire, auto reply) {
@@ -2075,7 +2071,7 @@ class PythonToolFacet final : public ToolFacet {
         if (code != 0)
             std::fputs("Native control submission refused\n", stderr);
     }
-    void start(ToolFacetInvokeRequest request, ToolReplyOwner reply) noexcept override {
+    void start(ToolFacetInvokeRequest request, ToolReplyOwner reply) noexcept {
         auto table = rules_.find(request.generation);
         if (table == rules_.end())
             return reply->finish({});
@@ -2099,7 +2095,7 @@ class PythonToolFacet final : public ToolFacet {
     }
     bool lifecycle(ToolFacetLifecycleKind kind, std::string turn_id,
                    std::optional<channel::UserRoute> origin,
-                   channel::TaskDestinations destinations) noexcept override {
+                   channel::TaskDestinations destinations) noexcept {
         return checked(
             false,
             [this, kind](auto turn_id, auto origin, auto destinations) {
@@ -2124,11 +2120,11 @@ class PythonToolFacet final : public ToolFacet {
             },
             transfer::move(turn_id), transfer::move(origin), transfer::move(destinations));
     }
-    bool asynchronous_delivery() const noexcept override {
+    bool asynchronous_delivery() const noexcept {
         return true;
     }
     void start_delivery(std::string token, ToolFacetDeliveryAction action,
-                        FacetReplyOwner<int> reply) noexcept override {
+                        FacetReplyOwner<int> reply) noexcept {
         auto submitted = checked(
             -1,
             [this, action](auto token, auto reply) {
@@ -2142,12 +2138,12 @@ class PythonToolFacet final : public ToolFacet {
             std::fputs("Native tool delivery submission refused\n", stderr);
     }
 };
-class PythonToolRetirement final : public ToolFacetRetirement {
+class PythonToolRetirement final {
     const std::string root_;
 
   public:
     explicit PythonToolRetirement(std::string root) : root_(transfer::move(root)) {}
-    bool close() noexcept override {
+    bool close() noexcept {
         return checked(false, [this] {
             const char* module = tool_facet_module;
             auto port = Backend::bind<portal::import_symbols::close_tool_facet>(module);
@@ -2168,7 +2164,7 @@ bool publish_image_location() noexcept {
     portal::image::Object value(PyUnicode_DecodeFSDefault(image.dli_fname));
     return value && PySys_SetObject("_pal_language_image", value.get()) == 0;
 }
-class PythonLanguagePorts final : public LanguagePortFactory {
+class PythonLanguagePorts final {
     std::optional<LanguageRuntimeOptions> options_;
     PyThreadState* saved_ = nullptr; // CPython ABI token, restored exactly once
     std::optional<ThreadAffinity> owner_;
@@ -2216,18 +2212,21 @@ class PythonLanguagePorts final : public LanguagePortFactory {
     }
 
   public:
+    bool observes() const noexcept {
+        return true;
+    }
     explicit PythonLanguagePorts(std::optional<LanguageRuntimeOptions> options)
         : options_(transfer::move(options)) {}
-    std::unique_ptr<HumanQueuePort> create(std::string module, std::string ticket,
-                                           channel::CommandMenu menu,
-                                           ChannelGeneration generation) noexcept override {
+    port::Owner<HumanQueuePort> create(std::string module, std::string ticket,
+                                       channel::CommandMenu menu,
+                                       ChannelGeneration generation) noexcept {
         if (!initialize())
             return {};
-        return storage::try_owner<PythonPort>(transfer::move(module), transfer::move(ticket),
-                                              transfer::move(menu), transfer::move(generation));
+        return port::create<HumanQueuePort, PythonPort>(
+            transfer::move(module), transfer::move(ticket), transfer::move(menu),
+            transfer::move(generation));
     }
-    bool refresh_channel_menu(ChannelGeneration generation,
-                              channel::CommandMenu menu) noexcept override {
+    bool refresh_channel_menu(ChannelGeneration generation, channel::CommandMenu menu) noexcept {
         if (generation.first_ticket.empty() || !Py_IsInitialized())
             return false;
         return checked(
@@ -2239,8 +2238,7 @@ class PythonLanguagePorts final : public LanguagePortFactory {
             },
             transfer::move(generation), transfer::move(menu));
     }
-    ChannelRelease release_channel(std::string module,
-                                   ChannelGeneration generation) noexcept override {
+    ChannelRelease release_channel(std::string module, ChannelGeneration generation) noexcept {
         if (module != installed_channel_adapter)
             return ChannelRelease::unsupported;
         if (generation.first_ticket.empty() || !Py_IsInitialized())
@@ -2256,7 +2254,7 @@ class PythonLanguagePorts final : public LanguagePortFactory {
             },
             transfer::move(generation));
     }
-    std::function<bool(std::string)> observation_port(std::string root) noexcept override {
+    std::function<bool(std::string)> observation_port(std::string root) noexcept {
         if (!initialize())
             return {};
         return [root = transfer::move(root)](std::string frame) {
@@ -2270,14 +2268,14 @@ class PythonLanguagePorts final : public LanguagePortFactory {
                        transfer::move(frame)) == 1;
         };
     }
-    ArchiveTokenizer archive_tokenizer() noexcept override {
+    ArchiveTokenizer archive_tokenizer() noexcept {
         if (!initialize())
             return {};
         return archive_terms_port();
     }
-    std::unique_ptr<ReviewProviderFactory> create_review(std::string module,
-                                                         ReviewProviderSelection selection,
-                                                         bool index_refresh) noexcept override {
+    port::Owner<ReviewProviderFactory> create_review(std::string module,
+                                                     ReviewProviderSelection selection,
+                                                     bool index_refresh) noexcept {
         if (has_native_review_image(module, selection.provider) || !initialize())
             return {};
         if (!checked(false, [name = module.c_str(), index_refresh] {
@@ -2292,20 +2290,19 @@ class PythonLanguagePorts final : public LanguagePortFactory {
                 return true;
             }))
             return {};
-        return storage::try_owner<PythonReviewFactory>(transfer::move(module),
-                                                       transfer::move(selection), index_refresh);
+        return port::create<ReviewProviderFactory, PythonReviewFactory>(
+            transfer::move(module), transfer::move(selection), index_refresh);
     }
-    std::unique_ptr<ReviewSourceOperation>
-    create_bunshin_review_source(std::string root) noexcept override {
+    port::Owner<ReviewSourceOperation> create_bunshin_review_source(std::string root) noexcept {
         if (!initialize())
             return {};
-        return storage::try_owner<PythonReviewSource>(transfer::move(root));
+        return port::create<ReviewSourceOperation, PythonReviewSource>(transfer::move(root));
     }
-    ToolFacetScope create_tool_facet(std::string root, ToolFacetMount mount) noexcept override {
+    ToolFacetScope create_tool_facet(std::string root, ToolFacetMount mount) noexcept {
         if (!initialize())
             return {};
-        auto facet = storage::try_owner<PythonToolFacet>(root, mount.owned_provider);
-        auto retirement = storage::try_owner<PythonToolRetirement>(root);
+        auto facet = port::create<ToolFacet, PythonToolFacet>(root, mount.owned_provider);
+        auto retirement = port::create<ToolFacetRetirement, PythonToolRetirement>(root);
         if (!facet || !retirement)
             return {};
         bool opened = checked(
@@ -2338,7 +2335,7 @@ class PythonLanguagePorts final : public LanguagePortFactory {
             cleanup_ok_ = false;
             return {};
         }
-        std::unique_ptr<TaskEventSource> events, observations;
+        port::Owner<TaskEventSource> events, observations;
         auto observation = checked(TaskEventBinding{}, [root] {
             auto port =
                 Backend::bind<portal::import_symbols::tool_observation_binding>(tool_facet_module);
@@ -2346,9 +2343,9 @@ class PythonLanguagePorts final : public LanguagePortFactory {
         });
         if (observation.descriptor != -1) {
             if (observation.descriptor >= 0)
-                observations.reset(
-                    storage::try_owner<PythonTaskEvents>(root, transfer::move(observation))
-                        .release());
+                observations.reset(port::create<TaskEventSource, PythonTaskEvents>(
+                                       root, transfer::move(observation))
+                                       .release());
             if (!observations) {
                 if (!retirement->close())
                     cleanup_ok_ = false;
@@ -2359,8 +2356,8 @@ class PythonLanguagePorts final : public LanguagePortFactory {
             auto binding = resolve_task_events(root, 1);
             if (binding.descriptor != -1) {
                 if (binding.descriptor >= 0)
-                    events.reset(storage::try_owner<PythonTaskEvents>(transfer::move(root),
-                                                                      transfer::move(binding))
+                    events.reset(port::create<TaskEventSource, PythonTaskEvents>(
+                                     transfer::move(root), transfer::move(binding))
                                      .release());
                 if (!events) {
                     if (!retirement->close())
@@ -2372,13 +2369,13 @@ class PythonLanguagePorts final : public LanguagePortFactory {
         return {transfer::move(facet), transfer::move(retirement), transfer::move(events),
                 transfer::move(observations)};
     }
-    std::unique_ptr<PluginTextPort> create_text(std::string token) noexcept override {
+    port::Owner<PluginTextPort> create_text(std::string token) noexcept {
         if (!Py_IsInitialized() || token.size() != 32 ||
             token.find_first_not_of("0123456789abcdef") != std::string::npos)
             return {};
-        return storage::try_owner<PythonTextPort>(transfer::move(token));
+        return port::create<PluginTextPort, PythonTextPort>(transfer::move(token));
     }
-    bool retire(bool all_joined) noexcept override {
+    bool retire(bool all_joined) noexcept {
         if (!options_)
             return all_joined;
         if (!all_joined || !cleanup_ok_)
@@ -2393,11 +2390,11 @@ class PythonLanguagePorts final : public LanguagePortFactory {
     }
     // An unresolved physical receipt forbids finalization. The host retains
     // the loaded image through process exit instead of unloading live code.
-    ~PythonLanguagePorts() override = default;
+    ~PythonLanguagePorts() = default;
 };
 }
-std::unique_ptr<LanguagePortFactory>
+port::Owner<LanguagePortFactory>
 make_python_language_ports(std::optional<LanguageRuntimeOptions> options) noexcept {
-    return storage::try_owner<PythonLanguagePorts>(transfer::move(options));
+    return port::create<LanguagePortFactory, PythonLanguagePorts>(transfer::move(options));
 }
 }

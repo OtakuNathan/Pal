@@ -1,6 +1,8 @@
 #pragma once
 #include "../include/pal_native/transfer.hpp"
+#include "../include/pal_native/resident_slot.hpp"
 #include "plugin_control.hpp"
+#include "channel_capabilities.hpp"
 #include "configuration_directory_values.hpp"
 #include "../history/l3_inventory_values.hpp"
 #include "dialogue.hpp"
@@ -30,16 +32,12 @@ struct HumanMenuChoice {
 };
 using HumanChoice =
     std::variant<std::monostate, HumanModelChoice, HumanResetChoice, HumanMenuChoice>;
-struct HumanControlCapabilities {
-    bool model_confirmation = false, reset_confirmation = false, model_menu = false,
-         control_panel = false;
-};
 struct HumanLine {
     std::string text;
     // Opaque adapter-assigned authority scope, not model metadata.
     std::uint64_t scope = 0;
     HumanChoice choice{};
-    HumanControlCapabilities capabilities{};
+    ChannelCapabilities capabilities{};
 };
 struct HumanMenuButton {
     std::string label, token;
@@ -126,8 +124,8 @@ struct HumanControlEvidence {
 };
 struct HumanIdentityEvidence {
     std::optional<persistence::Failure> transport;
-    std::optional<identity::StorageCode> storage;
-    std::optional<identity::StorageExtent> extent;
+    std::optional<identity::StorageCode> storage{};
+    std::optional<identity::StorageExtent> extent{};
     int sqlite = 0, cleanup = 0;
     bool invalid_profile = false;
 };
@@ -242,7 +240,7 @@ struct HumanRecipeRebind {
     std::optional<std::string> expected_endpoint;
     bool allow_absent = false;
     bool require_absent = false;
-    std::optional<std::uint64_t> catalogue_generation;
+    std::optional<std::uint64_t> catalogue_generation{};
 };
 using HumanResidentContinuation =
     std::variant<HumanCatalogueExpectation, HumanSwitchRoute, HumanSwitchAdvice, HumanProfileRead,
@@ -256,9 +254,9 @@ struct HumanResidentQuery {
 struct HumanResidentReply {
     HumanReply reply;
     DialogueRecipeChange recipe{KeepDialogueRecipe{}};
-    std::optional<HumanReply> followup;
-    std::optional<Fault> transport;
-    std::optional<std::uint64_t> catalogue_generation;
+    std::optional<HumanReply> followup{};
+    std::optional<Fault> transport{};
+    std::optional<std::uint64_t> catalogue_generation{};
     std::optional<HumanMenuCard> menu{};
 };
 using HumanResidentStep = std::variant<HumanResidentQuery, HumanResidentReply>;
@@ -300,26 +298,66 @@ struct ConfigurationReadWake {
 };
 using ConfigurationStep =
     std::variant<ConfigurationReply, ConfigurationReadWait, model::cache_configuration::Command>;
+// The storage lane lends only its physical wake. A join cannot call the
+// lane or retain the owner. Zero means readable, otherwise an OS/uv error.
 class IdentityReceiptJoiner {
+    using Self = IdentityReceiptJoiner;
+    struct Operations {
+        int (*wait_identity)(Self*, int);
+    };
+    Operations const* const ops_;
+    template <class, class> friend class ::pal::native_v1::ResidentSlot;
+    explicit IdentityReceiptJoiner(Operations const* ops) noexcept : ops_(ops) {}
+    ~IdentityReceiptJoiner() = default;
+    template <class Box> static consteval Operations bind() {
+        using Impl = typename Box::Target;
+        return {.wait_identity = Box::template method<&Impl::wait_identity>()};
+    }
+
   public:
-    virtual ~IdentityReceiptJoiner() = default;
-    // Shared by identity and Memory storage lanes. Only observes the exact physical wake; it cannot call the lane or
-    // retain owner state. Zero means readable, otherwise a typed OS/uv error.
-    [[nodiscard]] virtual int wait_identity(int fd) = 0;
+    IdentityReceiptJoiner(IdentityReceiptJoiner const&) = delete;
+    IdentityReceiptJoiner& operator=(IdentityReceiptJoiner const&) = delete;
+    int wait_identity(int fd) {
+        return ops_->wait_identity(this, transfer::move(fd));
+    }
 };
 class DialogueJoiner;
 class ConfigurationPort {
-  public:
-    virtual ~ConfigurationPort() = default;
-    [[nodiscard]] virtual ConfigurationReply configuration(ConfigurationQuery,
-                                                           IdentityReceiptJoiner*) = 0;
-    [[nodiscard]] virtual ConfigurationReply
-    memory_swap_status(memory::l3_inventory::SwapStatusQuery, IdentityReceiptJoiner*) {
-        return ConfigurationUnavailable{};
+    using Self = ConfigurationPort;
+    struct Operations {
+        ConfigurationReply (*configuration)(Self*, ConfigurationQuery, IdentityReceiptJoiner*);
+        ConfigurationReply (*memory_swap_status)(Self*, memory::l3_inventory::SwapStatusQuery,
+                                                 IdentityReceiptJoiner*);
+        ConfigurationReply (*cache_configuration)(Self*, model::cache_configuration::Patch,
+                                                  DialogueJoiner*);
+    };
+    Operations const* const ops_;
+    template <class, class> friend class ::pal::native_v1::ResidentSlot;
+    explicit ConfigurationPort(Operations const* ops) noexcept : ops_(ops) {}
+    ~ConfigurationPort() = default;
+    template <class Box> static consteval Operations bind() {
+        using Impl = typename Box::Target;
+        return {.configuration = Box::template method<&Impl::configuration>(),
+                .memory_swap_status = Box::template method<&Impl::memory_swap_status>(),
+                .cache_configuration = Box::template method<&Impl::cache_configuration>()};
     }
-    [[nodiscard]] virtual ConfigurationReply cache_configuration(model::cache_configuration::Patch,
-                                                                 DialogueJoiner*) {
-        return ConfigurationUnavailable{};
+
+  public:
+    ConfigurationPort(ConfigurationPort const&) = delete;
+    [[nodiscard]] auto borrow() {
+        return lease::access::make_rw(*this);
+    }
+    ConfigurationPort& operator=(ConfigurationPort const&) = delete;
+    ConfigurationReply configuration(ConfigurationQuery query, IdentityReceiptJoiner* joiner) {
+        return ops_->configuration(this, transfer::move(query), transfer::move(joiner));
+    }
+    ConfigurationReply memory_swap_status(memory::l3_inventory::SwapStatusQuery query,
+                                          IdentityReceiptJoiner* joiner) {
+        return ops_->memory_swap_status(this, transfer::move(query), transfer::move(joiner));
+    }
+    ConfigurationReply cache_configuration(model::cache_configuration::Patch patch,
+                                           DialogueJoiner* joiner) {
+        return ops_->cache_configuration(this, transfer::move(patch), transfer::move(joiner));
     }
 };
 // A scoped ordinary-text join may open a detached side request without
@@ -327,37 +365,61 @@ class ConfigurationPort {
 // remains bound to the same catalogue receipt and immutable authors.
 using HumanSideStart = std::variant<DialogueStep, HumanRefused, HumanFailed>;
 [[nodiscard]] HumanReply human_text_result(std::optional<DialogueStep>);
-class HumanSideIngress {
+class HumanSideIngress final {
+    DialogueTextRecipe recipe_;
+    std::uint64_t scope_;
+
   public:
-    virtual ~HumanSideIngress() = default;
-    [[nodiscard]] virtual HumanSideStart begin(DialogueOwner*, HumanLine) = 0;
+    [[nodiscard]] std::optional<DialogueStep> finish(DialogueOwner*, DialogueJoiner*, DialogueStep);
+    explicit HumanSideIngress(DialogueTextRecipe recipe, std::uint64_t scope)
+        : recipe_(transfer::move(recipe)), scope_(scope) {}
+    [[nodiscard]] HumanSideStart open(DialogueOwner*, prompt::EpochObservation, std::string,
+                                      std::string, bool);
+    [[nodiscard]] HumanSideStart begin(DialogueOwner*, HumanLine);
 };
 // The owner loop holds this writer for one synchronous join. A joiner may
 // use the configuration port only inside finish_*; no uv callback retains it.
 using ConfigurationAccess = lease::access::exclusive_access<ConfigurationPort>;
-class DialogueJoiner : public IdentityReceiptJoiner {
+// Scope is borrowed only for a synchronous join. A side receipt and
+// a text ingress cannot be active in the same join.
+struct SideReceipt {};
+using JoinSource = std::variant<std::monostate, HumanSideIngress*, SideReceipt>;
+struct JoinScope {
+    ConfigurationAccess* configuration{};
+    JoinSource source{};
+};
+class DialogueJoiner {
+    using Self = DialogueJoiner;
+    ResidentSlot<IdentityReceiptJoiner, DialogueJoiner> receipts_{this};
+    struct Operations {
+        int (*wait_identity)(Self*, int);
+        std::optional<DialogueStep> (*join)(Self*, DialogueOwner*, DialogueStep, JoinScope);
+    };
+    Operations const* const ops_;
+    template <class, class> friend class ::pal::native_v1::ResidentSlot;
+    explicit DialogueJoiner(Operations const* ops) noexcept : ops_(ops) {}
+    ~DialogueJoiner() = default;
+    template <class Box> static consteval Operations bind() {
+        using Impl = typename Box::Target;
+        return {.wait_identity = Box::template method<&Impl::wait_identity>(),
+                .join = Box::template method<&Impl::join>()};
+    }
+
   public:
-    virtual ~DialogueJoiner() = default;
-    [[nodiscard]] virtual std::optional<DialogueStep> finish(DialogueOwner*, DialogueStep) = 0;
-    // Both borrows remain on the owner thread for this synchronous receipt
-    // join. No adapter may retain them, including in its uv callbacks.
-    [[nodiscard]] virtual std::optional<DialogueStep>
-    finish_with_configuration(DialogueOwner* owner, DialogueStep step, ConfigurationAccess*) {
-        return finish(owner, transfer::move(step));
+    DialogueJoiner(DialogueJoiner const&) = delete;
+    DialogueJoiner& operator=(DialogueJoiner const&) = delete;
+    int wait_identity(int fd) {
+        return ops_->wait_identity(this, transfer::move(fd));
     }
-    [[nodiscard]] virtual std::optional<DialogueStep>
-    finish_side_with_configuration(DialogueOwner* owner, DialogueStep step,
-                                   ConfigurationAccess* configuration) {
-        return finish_with_configuration(owner, transfer::move(step), configuration);
+    std::optional<DialogueStep> join(DialogueOwner* owner, DialogueStep step, JoinScope scope) {
+        return ops_->join(this, transfer::move(owner), transfer::move(step), transfer::move(scope));
     }
-    [[nodiscard]] virtual std::optional<DialogueStep>
-    finish_text(DialogueOwner* owner, DialogueStep step, HumanSideIngress*) {
-        return finish(owner, transfer::move(step));
+
+    [[nodiscard]] IdentityReceiptJoiner* receipts() noexcept {
+        return &receipts_;
     }
-    [[nodiscard]] virtual std::optional<DialogueStep>
-    finish_text_with_configuration(DialogueOwner* owner, DialogueStep step, HumanSideIngress*,
-                                   ConfigurationAccess* configuration) {
-        return finish_with_configuration(owner, transfer::move(step), configuration);
+    [[nodiscard]] std::optional<DialogueStep> finish(DialogueOwner* owner, DialogueStep step) {
+        return join(owner, transfer::move(step), {});
     }
 };
 using HumanTextRecipe = std::variant<DialogueTextRecipe, HumanRefused, HumanFailed>;
@@ -372,10 +434,14 @@ class HumanDialogueSession final {
     HumanDialogueSession& operator=(HumanDialogueSession const&) = delete;
     [[nodiscard]] bool configure_identity(std::string database, std::optional<std::string> fixture);
     [[nodiscard]] bool initialize_identity(bool cold, IdentityReceiptJoiner*);
-    [[nodiscard]] bool configure_refresh(std::unique_ptr<HumanModelRefreshSource>);
+    [[nodiscard]] bool configure_refresh(port::Owner<HumanModelRefreshSource>);
     [[nodiscard]] bool activate(std::uint64_t catalogue_generation);
     [[nodiscard]] PluginCommandReceipt publish_plugin_commands(PluginCommands,
-                                                               PluginPublishBarrier = {});
+                                                               PluginPublishBarrier);
+    [[nodiscard]] PluginCommandReceipt publish_plugin_commands(PluginCommands commands) {
+        return publish_plugin_commands(transfer::move(commands), {});
+    }
+
     [[nodiscard]] bool admits_plugin_command(PluginCommandCall) const;
     [[nodiscard]] PluginActionResolution resolve_plugin_action(PluginActionQuery) const;
     [[nodiscard]] bool close();

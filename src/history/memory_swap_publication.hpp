@@ -83,7 +83,7 @@ inline Receipt publish_verified(
         std::optional<data::Receipt> source, candidate;
         std::optional<generation::Receipt> seal;
         std::string job;
-        Receipt finish(Stage stage, int system = 0, int code = 0) {
+        Receipt finish(Stage stage, int system, int code) {
             if (auto error = generation::detail::close(&db); error && !cleanup)
                 cleanup = error;
             if (auto error = target.close(); error && !cleanup)
@@ -101,6 +101,10 @@ inline Receipt publish_verified(
                     std::exchange(seal, {}),
                     std::exchange(job, {})};
         }
+        Receipt finish(Stage stage) {
+            return finish(transfer::move(stage), 0, 0);
+        }
+
     } result;
     if (root.empty() || !text(root) || !identifier(id) || !identifier(source) ||
         !identifier(candidate) || source == candidate || stamp.empty() || !text(stamp))
@@ -133,9 +137,9 @@ inline Receipt publish_verified(
     if (!job || job->verified.empty() || (!review && job->verified != job->source_digest))
         return result.finish(Stage::admission);
     if (auto error = result.target.open(root, candidate))
-        return result.finish(Stage::candidate, error);
+        return result.finish(Stage::candidate, error, 0);
     if (auto error = result.target.lock())
-        return result.finish(Stage::candidate, error);
+        return result.finish(Stage::candidate, error, 0);
     auto opened = generation::detail::open(result.target.path, true);
     if (auto* error = std::get_if<int>(&opened))
         return result.finish(Stage::candidate, 0, *error);
@@ -181,8 +185,8 @@ inline Receipt publish_verified(
         return result.finish(Stage::seal);
     result.settlement.emplace(transaction(
         root, true,
-        [projection, previous = job->original, id, root, stamp, review = &review, ready,
-         rows = transfer::move(rows)](sqlite3* catalog) mutable -> Result {
+        [projection, previous = job->original, id, root, stamp, review = &review,
+         ready](sqlite3* catalog, Json rows) -> Result {
             auto projected = projection(catalog, previous);
             if (auto* error = std::get_if<RecoveryFault>(&projected))
                 return *error;
@@ -197,7 +201,7 @@ inline Receipt publish_verified(
             // The durable owner checks the current frozen marker/guard and exact
             // source cursor again inside the same publication transaction.
             auto code = swap::detail::publish(
-                catalog, root, transfer::move(exact), std::exchange(rows, {}),
+                catalog, root, transfer::move(exact), transfer::move(rows),
                 transfer::move(declared), stamp, {true, true, true, false, false},
                 *review ? std::exchange((*review)->report, {}) : std::string{});
             if (code != SQLITE_OK)
@@ -209,7 +213,8 @@ inline Receipt publish_verified(
             if (!row || row->phase != State::Committed)
                 return fault(swap::Stage::read, SQLITE_CORRUPT);
             return *transfer::move(row);
-        }));
+        },
+        transfer::move(rows)));
     if (!ok(&*result.settlement, true))
         return result.finish(Stage::settlement);
     result.job.assign(result.settlement->jobs.front());
@@ -219,21 +224,41 @@ inline Receipt publish_verified(
 inline Receipt
 run(std::string root, std::string id, std::string source, std::string candidate,
     std::string lexical_rows, std::string stamp,
-    std::optional<lease::access::shared_access<active_fence::Owner const>> fence_access = {},
-    std::string expected = {}) {
+    std::optional<lease::access::shared_access<active_fence::Owner const>> fence_access,
+    std::string expected) {
     return detail::publish_verified(transfer::move(root), transfer::move(id),
                                     transfer::move(source), transfer::move(candidate),
                                     transfer::move(lexical_rows), transfer::move(stamp),
                                     transfer::move(fence_access), transfer::move(expected), {});
 }
 inline Receipt
+run(std::string root, std::string id, std::string source, std::string candidate,
+    std::string lexical_rows, std::string stamp,
+    std::optional<lease::access::shared_access<active_fence::Owner const>> fence_access) {
+    return run(transfer::move(root), transfer::move(id), transfer::move(source),
+               transfer::move(candidate), transfer::move(lexical_rows), transfer::move(stamp),
+               transfer::move(fence_access), {});
+}
+
+inline Receipt
 publish_reviewed(std::string root, std::string id, std::string source, std::string candidate,
                  std::string lexical_rows, std::string stamp,
                  lease::access::shared_access<active_fence::Owner const> fence_access,
-                 ReviewedCandidate approval, std::string expected = {}) {
+                 ReviewedCandidate approval, std::string expected) {
     return detail::publish_verified(
         transfer::move(root), transfer::move(id), transfer::move(source), transfer::move(candidate),
         transfer::move(lexical_rows), transfer::move(stamp), transfer::move(fence_access),
         transfer::move(expected), transfer::move(approval));
 }
+inline Receipt
+publish_reviewed(std::string root, std::string id, std::string source, std::string candidate,
+                 std::string lexical_rows, std::string stamp,
+                 lease::access::shared_access<active_fence::Owner const> fence_access,
+                 ReviewedCandidate approval) {
+    return publish_reviewed(transfer::move(root), transfer::move(id), transfer::move(source),
+                            transfer::move(candidate), transfer::move(lexical_rows),
+                            transfer::move(stamp), transfer::move(fence_access),
+                            transfer::move(approval), {});
+}
+
 }

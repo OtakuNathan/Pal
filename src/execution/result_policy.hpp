@@ -94,7 +94,7 @@ class ResultPolicy final {
                                                                     : Retry::safe;
     }
     [[nodiscard]] constexpr ResultPlan plan(ResultRoute route, Effect effect, Effect failure,
-                                            std::optional<Retry> authored = {}) const noexcept {
+                                            std::optional<Retry> authored) const noexcept {
         return {ResultRuleCode::ok,
                 route,
                 effect,
@@ -102,6 +102,10 @@ class ResultPolicy final {
                 authored.value_or(retry(failure)),
                 (route == ResultRoute::validate || route == ResultRoute::prevalidated) &&
                     effect == Effect::applied && policy_.kind == EffectKind::none};
+    }
+    [[nodiscard]] constexpr ResultPlan plan(ResultRoute route, Effect effect,
+                                            Effect failure) const noexcept {
+        return plan(route, effect, failure, {});
     }
 
   public:

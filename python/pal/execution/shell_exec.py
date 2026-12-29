@@ -45,6 +45,7 @@ SHELL_EXEC_GUIDANCE = ToolGuidance(
     purpose=SHELL_EXEC_DESCRIPTION,
     use_when=(
         "Run builds and tests directly. Prefer rg for text search and rg --files for enumeration. "
+        "Start with focused searches and expand as needed. When many matches are likely, locate relevant files or symbols first, then read targeted ranges. "
         "Inspect saved output locally instead of rerunning its producer. "
         "Each command starts in a fresh shell. Set target and cwd when relevant. "
         "Directory changes, exports and activated environments do not carry over to subsequent commands. "
@@ -431,8 +432,10 @@ class ShellExecTool:
             if not display_text:
                 display_text = f"command exited with code {execution.returncode}"
             error_code = "" if ok else "command_failed"
-        output_text = f"exit_code: {execution.returncode if execution.returncode is not None else 'unavailable'}\n"
-        output_text += _render_shell_output(display_text, execution.stdout, execution.stderr)
+        output_text = ""
+        if error_code:
+            output_text = f"exit_code: {execution.returncode if execution.returncode is not None else 'unavailable'}\n"
+        output_text += _render_shell_output(display_text if error_code else "", execution.stdout, execution.stderr)
         if execution.snapshot_text:
             output_text += "\n" + execution.snapshot_text
         if execution.output_error and (execution.timed_out or execution.cancelled):
@@ -459,9 +462,9 @@ class ShellExecTool:
             structured["error_code"] = error_code
         return CapabilityResult(
             status=RuntimeStatus.OK if not error_code else RuntimeStatus.ERROR,
-            text=output_text,
+            text=output_text or "Done",
             structured=structured,
-            llm_text=output_text,
+            llm_text=output_text or "Done",
             public_returncode=execution.returncode if error_code else None,
             recovery_hint=(
                 "Check the returncode, command output and actual effects before deciding whether repetition is safe."

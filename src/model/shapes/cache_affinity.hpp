@@ -50,7 +50,7 @@ inline void strip_cache_control(ir::Json* node) {
 // Only protocol envelopes. Tool schemas, arguments and nested user data are
 // never traversed. The cleanup is applied as a node is emitted, before sealing L.
 inline void strip_cache_envelope(EndpointConfig const* config, ir::Json* node,
-                                 bool compact_markers = false) {
+                                 bool compact_markers) {
     if ((!owns_cache_affinity(config) && !compact_markers) || !node->is_object())
         return;
     strip_cache_control(node);
@@ -73,9 +73,13 @@ inline ShapeStatus append_cache_affinity(EndpointConfig const* config, ir::Reque
         wire_json::put(&identity, "cache_profile", profile);
     wire_json::put(&identity, "endpoint", config->endpoint_id);
     wire_json::put(&identity, "model", config->model_id);
+    // Detached checkpoints keep a private operation scope for admission and
+    // continuation, but their frozen prefix belongs to the resident cache.
+    auto const scope = std::string_view(request->logical_scope_id);
+    auto const resident_checkpoint = request->frozen_input && scope.starts_with("compact:");
     wire_json::put(&identity, "scope",
-                   request->logical_scope_id.empty() ? empty_scope
-                                                     : std::string_view(request->logical_scope_id));
+                   resident_checkpoint ? std::string_view("pal:resident")
+                                       : (scope.empty() ? empty_scope : scope));
     wire_json::put(&identity, "shape", config->shape.value);
     if (auto error = validate_wire_json(&identity))
         return request_ir_failure(error->kind, std::string(error->diagnostic));

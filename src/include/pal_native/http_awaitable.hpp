@@ -61,7 +61,7 @@ class NextAwaitable final
     NextFailure make_submit_error(int code) const noexcept {
         return NextFailure(static_cast<NextAdmission>(code));
     }
-    void resume(Observation value) noexcept override {
+    void resume(Observation value) noexcept {
         Base::resume(async_result_type(flux_foundry::value_tag, transfer::move(value)));
     }
 };

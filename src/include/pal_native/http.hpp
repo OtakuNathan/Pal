@@ -113,10 +113,12 @@ class Pool final {
     // over in place of its host: the host is then only a name, and an https URL
     // is refused at submission. It must be absolute and fit a socket address;
     // anything else refuses the pool (PoolInitCode::socket), never a fallback.
-    [[nodiscard]] static PoolInit create(uv_loop_s*, std::size_t capacity = 8,
-                                         std::optional<std::string> ca_bundle = {},
-                                         ProxyPolicy proxy = ProxyPolicy::environment,
-                                         std::optional<std::string> unix_socket = {}) noexcept;
+    [[nodiscard]] static PoolInit create(uv_loop_s*, std::size_t capacity,
+                                         std::optional<std::string> ca_bundle, ProxyPolicy proxy,
+                                         std::optional<std::string> unix_socket) noexcept;
+    [[nodiscard]] static PoolInit create(uv_loop_s*, std::size_t, std::optional<std::string>,
+                                         ProxyPolicy) noexcept;
+    [[nodiscard]] static PoolInit create(uv_loop_s*, std::size_t) noexcept;
     ~Pool();
     Pool(Pool const&) = delete;
     Pool& operator=(Pool const&) = delete;
@@ -130,14 +132,10 @@ class Pool final {
     template <class T>
         requires std::derived_from<T, Receiver>
     [[nodiscard]] NextAdmission try_next(RequestId id, std::unique_ptr<T>* receiver) noexcept {
-        struct Offered final : NextOffer {
-            std::unique_ptr<T>* slot;
-            explicit Offered(std::unique_ptr<T>* source) noexcept : slot(source) {}
-            ReceiverPin take() noexcept override {
-                return ReceiverPin::own(std::exchange(*slot, {}));
-            }
-        } ready(receiver);
-        return offer_next(id, receiver && *receiver ? &ready : nullptr);
+        auto admission = next_slot(id, receiver && *receiver);
+        if (auto* error = std::get_if<NextAdmission>(&admission))
+            return *error;
+        return queue(std::get<Slot*>(admission), ReceiverPin::own(std::exchange(*receiver, {})));
     }
     bool cancel(RequestId) noexcept;
     void retire() noexcept;
@@ -145,13 +143,11 @@ class Pool final {
     bool closed() const noexcept;
 
   private:
-    struct NextOffer {
-        virtual ReceiverPin take() noexcept = 0;
-
-      protected:
-        ~NextOffer() = default;
-    };
-    [[nodiscard]] NextAdmission offer_next(RequestId, NextOffer*) noexcept;
+    // Owner-lane borrow, consumed synchronously before any callback or IO.
+    using Slot = std::optional<ReceiverPin>;
+    using SlotResult = std::variant<NextAdmission, Slot*>;
+    [[nodiscard]] SlotResult next_slot(RequestId, bool valid) noexcept;
+    [[nodiscard]] NextAdmission queue(Slot*, ReceiverPin) noexcept;
     struct State;
     struct Key {};
 
@@ -170,4 +166,11 @@ struct PoolInit {
     }
 };
 
+inline PoolInit Pool::create(uv_loop_s* loop, std::size_t capacity, std::optional<std::string> ca,
+                             ProxyPolicy proxy) noexcept {
+    return create(loop, capacity, transfer::move(ca), proxy, {});
+}
+inline PoolInit Pool::create(uv_loop_s* loop, std::size_t capacity) noexcept {
+    return create(loop, capacity, {}, ProxyPolicy::environment);
+}
 } // namespace pal::native_v1::http

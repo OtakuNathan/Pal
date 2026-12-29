@@ -1,6 +1,6 @@
 #pragma once
 #include <lease/lease.hpp>
-#include <concepts>
+#include "../include/pal_native/port.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "human_interjection.hpp"
 #include "dialogue.hpp"
@@ -37,13 +37,13 @@ struct DialogueTextDiagnostic {
     DialogueCode domain;
     FaultKind kind;
     std::string diagnostic;
-    std::optional<model::FailureKind> model_kind;
-    std::optional<model::Extent> submission;
-    std::optional<unsigned> http_status;
-    std::optional<persistence::Failure> storage;
-    std::optional<MemoryCheckpointCode> checkpoint;
-    std::optional<history::TableCode> history;
-    std::optional<history::Status> cut;
+    std::optional<model::FailureKind> model_kind{};
+    std::optional<model::Extent> submission{};
+    std::optional<unsigned> http_status{};
+    std::optional<persistence::Failure> storage{};
+    std::optional<MemoryCheckpointCode> checkpoint{};
+    std::optional<history::TableCode> history{};
+    std::optional<history::Status> cut{};
 };
 // Detached evidence excludes diagnostic text, model pins, user input and routing metadata.
 struct TurnFaultFacts {
@@ -93,52 +93,161 @@ struct ObservationOpening {
     std::optional<ir::SnapshotRef> capture{};
 };
 class DialogueTextSink {
+    using Self = DialogueTextSink;
+    struct Operations {
+        Reply::Result (*enqueue)(Self*, DialogueTextDelivery) noexcept;
+        std::optional<ObservationOpening> (*take_observation)(Self*, BackgroundInput) noexcept;
+        OpeningContext (*take_opening_context)(Self*, std::string_view, std::string_view) noexcept;
+        bool (*compact_pending)(Self const*, std::string_view, std::string_view) noexcept;
+        void (*compact_settled)(Self*, std::string_view, std::string_view,
+                                DialogueCompactReport) noexcept;
+        void (*interject)(Self*, std::string_view, std::string_view, InterjectionAccess) noexcept;
+        void (*preview)(Self*, DialogueTextDelivery) noexcept;
+        bool (*tool_activity)(Self const*, std::string_view, std::string_view) noexcept;
+        void (*tool_echo)(Self*, std::string_view, std::string_view, channel::ToolEcho) noexcept;
+        bool (*finish_tool_message)(Self*, DialogueTextDelivery) noexcept;
+        void (*diagnose)(Self*, DialogueTextDiagnostic) noexcept;
+        void (*settled)(Self*, DialogueTextSettlement) noexcept;
+        Enqueue (*stage_compact_proposal)(Self*, std::string, std::string, CompactProposalDraft,
+                                          std::function<void()>) noexcept;
+        Enqueue (*retry_compact_proposals)(Self*, std::string, std::string,
+                                           std::function<void()>) noexcept;
+        bool (*maintenance_notice)(Self*, channel::UserRoute, std::function<void(bool)>) noexcept;
+        CacheNoticeSubmission (*cache_notice)(Self*, channel::UserRoute, CacheNoticeProjection,
+                                              std::function<void(bool)>) noexcept;
+        CacheNoticeSubmission (*cache_hot_result)(Self*, channel::UserRoute, CacheHotResult,
+                                                  std::optional<CompactProposalDraft>,
+                                                  std::function<void(bool)>) noexcept;
+        void (*quiesce)(Self*) noexcept;
+        void (*destroy)(Self*) noexcept;
+    };
+    Operations const* const ops_;
+    template <class, class> friend class port::Instance;
+    friend struct port::Release<Self>;
+    friend class DialogueTextEffects;
+    // attach_sink constructs the exact box in the same image. Only publish
+    // the command lease after the owner has accepted this instance.
+    template <class Sink> auto commands() const {
+        using Box = port::Instance<Self, Sink>;
+        if (ops_ != Box::table())
+            std::terminate();
+        return lease::access::make_ro(*Box::get(this));
+    }
+    explicit DialogueTextSink(Operations const* ops) noexcept : ops_(ops) {}
+    ~DialogueTextSink() = default;
+    template <class Box> static consteval Operations bind() {
+        using Impl = typename Box::Target;
+        return {
+            .enqueue = Box::template method<&Impl::enqueue>(),
+            .take_observation = Box::template method<&Impl::take_observation>(),
+            .take_opening_context = Box::template method<&Impl::take_opening_context>(),
+            .compact_pending = Box::template method<&Impl::compact_pending>(),
+            .compact_settled = [](Self* self, std::string_view binding, std::string_view message,
+                                  DialogueCompactReport report) noexcept -> void {
+                static_assert(std::is_same_v<decltype(&Impl::compact_settled),
+                                             void (Impl::*)(std::string_view, std::string_view,
+                                                            DialogueCompactReport) noexcept>);
+                return Box::get(self)->compact_settled(binding, message, transfer::move(report));
+            },
+            .interject = [](Self* self, std::string_view binding, std::string_view message,
+                            InterjectionAccess access) noexcept -> void {
+                static_assert(std::is_same_v<decltype(&Impl::interject),
+                                             void (Impl::*)(std::string_view, std::string_view,
+                                                            InterjectionAccess) noexcept>);
+                return Box::get(self)->interject(binding, message, transfer::move(access));
+            },
+            .preview = Box::template method<&Impl::preview>(),
+            .tool_activity = Box::template method<&Impl::tool_activity>(),
+            .tool_echo = [](Self* self, std::string_view binding, std::string_view message,
+                            channel::ToolEcho echo) noexcept -> void {
+                static_assert(std::is_same_v<decltype(&Impl::tool_echo),
+                                             void (Impl::*)(std::string_view, std::string_view,
+                                                            channel::ToolEcho) noexcept>);
+                return Box::get(self)->tool_echo(binding, message, transfer::move(echo));
+            },
+            .finish_tool_message = Box::template method<&Impl::finish_tool_message>(),
+            .diagnose = Box::template method<&Impl::diagnose>(),
+            .settled = Box::template method<&Impl::settled>(),
+            .stage_compact_proposal = Box::template method<&Impl::stage_compact_proposal>(),
+            .retry_compact_proposals = Box::template method<&Impl::retry_compact_proposals>(),
+            .maintenance_notice = Box::template method<&Impl::maintenance_notice>(),
+            .cache_notice = Box::template method<&Impl::cache_notice>(),
+            .cache_hot_result = Box::template method<&Impl::cache_hot_result>(),
+            .quiesce = Box::template method<&Impl::quiesce>(),
+            .destroy = Box::destroy};
+    }
+
   public:
-    virtual Reply::Result enqueue(DialogueTextDelivery) noexcept = 0;
-    virtual std::optional<ObservationOpening> take_observation(BackgroundInput) noexcept {
-        return {};
+    DialogueTextSink(DialogueTextSink const&) = delete;
+    DialogueTextSink& operator=(DialogueTextSink const&) = delete;
+    Reply::Result enqueue(DialogueTextDelivery delivery) noexcept {
+        return ops_->enqueue(this, transfer::move(delivery));
     }
-    virtual OpeningContext take_opening_context(std::string_view, std::string_view) noexcept {
-        return {};
+    std::optional<ObservationOpening> take_observation(BackgroundInput input) noexcept {
+        return ops_->take_observation(this, transfer::move(input));
     }
-    virtual bool compact_pending(std::string_view, std::string_view) const noexcept {
-        return false;
+    OpeningContext take_opening_context(std::string_view binding,
+                                        std::string_view message) noexcept {
+        return ops_->take_opening_context(this, binding, message);
     }
-    virtual void compact_settled(std::string_view, std::string_view,
-                                 DialogueCompactReport) noexcept {}
-    virtual void interject(std::string_view, std::string_view, InterjectionAccess) noexcept {}
-    virtual void preview(DialogueTextDelivery) noexcept {}
-    virtual bool tool_activity(std::string_view, std::string_view) const noexcept {
-        return false;
+    bool compact_pending(std::string_view binding, std::string_view message) const noexcept {
+        return ops_->compact_pending(this, binding, message);
     }
-    virtual void tool_echo(std::string_view, std::string_view, channel::ToolEcho) noexcept {}
-    [[nodiscard]] virtual bool finish_tool_message(DialogueTextDelivery) noexcept {
-        return false;
+    void compact_settled(std::string_view binding, std::string_view message,
+                         DialogueCompactReport report) noexcept {
+        return ops_->compact_settled(this, binding, message, transfer::move(report));
     }
-    virtual void diagnose(DialogueTextDiagnostic) noexcept = 0;
-    virtual void settled(DialogueTextSettlement) noexcept {}
-    virtual Enqueue stage_compact_proposal(std::string, std::string, CompactProposalDraft,
-                                           std::function<void()>) noexcept {
-        return Enqueue::invalid;
+    void interject(std::string_view binding, std::string_view message,
+                   InterjectionAccess access) noexcept {
+        return ops_->interject(this, binding, message, transfer::move(access));
     }
-    virtual Enqueue retry_compact_proposals(std::string, std::string,
-                                            std::function<void()>) noexcept {
-        return Enqueue::invalid;
+    void preview(DialogueTextDelivery delivery) noexcept {
+        return ops_->preview(this, transfer::move(delivery));
     }
-    virtual bool maintenance_notice(channel::UserRoute, std::function<void(bool)>) noexcept {
-        return false;
+    bool tool_activity(std::string_view binding, std::string_view message) const noexcept {
+        return ops_->tool_activity(this, binding, message);
     }
-    virtual CacheNoticeSubmission cache_notice(channel::UserRoute, CacheNoticeProjection,
-                                               std::function<void(bool)>) noexcept {
-        return CacheNoticeSubmission::absent;
+    void tool_echo(std::string_view binding, std::string_view message,
+                   channel::ToolEcho echo) noexcept {
+        return ops_->tool_echo(this, binding, message, transfer::move(echo));
     }
-    virtual CacheNoticeSubmission cache_hot_result(channel::UserRoute, CacheHotResult,
-                                                   std::optional<CompactProposalDraft>,
-                                                   std::function<void(bool)>) noexcept {
-        return CacheNoticeSubmission::absent;
+    [[nodiscard]] bool finish_tool_message(DialogueTextDelivery delivery) noexcept {
+        return ops_->finish_tool_message(this, transfer::move(delivery));
     }
-    virtual void quiesce() noexcept {}
-    virtual ~DialogueTextSink() = default;
+    void diagnose(DialogueTextDiagnostic diagnostic) noexcept {
+        return ops_->diagnose(this, transfer::move(diagnostic));
+    }
+    void settled(DialogueTextSettlement value) noexcept {
+        return ops_->settled(this, transfer::move(value));
+    }
+    Enqueue stage_compact_proposal(std::string binding, std::string message,
+                                   CompactProposalDraft draft,
+                                   std::function<void()> done) noexcept {
+        return ops_->stage_compact_proposal(this, transfer::move(binding), transfer::move(message),
+                                            transfer::move(draft), transfer::move(done));
+    }
+    Enqueue retry_compact_proposals(std::string binding, std::string message,
+                                    std::function<void()> done) noexcept {
+        return ops_->retry_compact_proposals(this, transfer::move(binding), transfer::move(message),
+                                             transfer::move(done));
+    }
+    bool maintenance_notice(channel::UserRoute route, std::function<void(bool)> done) noexcept {
+        return ops_->maintenance_notice(this, transfer::move(route), transfer::move(done));
+    }
+    CacheNoticeSubmission cache_notice(channel::UserRoute route, CacheNoticeProjection notice,
+                                       std::function<void(bool)> done) noexcept {
+        return ops_->cache_notice(this, transfer::move(route), transfer::move(notice),
+                                  transfer::move(done));
+    }
+    CacheNoticeSubmission cache_hot_result(channel::UserRoute route, CacheHotResult result,
+                                           std::optional<CompactProposalDraft> draft,
+                                           std::function<void(bool)> done) noexcept {
+        return ops_->cache_hot_result(this, transfer::move(route), transfer::move(result),
+                                      transfer::move(draft), transfer::move(done));
+    }
+    void quiesce() noexcept {
+        return ops_->quiesce(this);
+    }
 };
 // A side question is a separate, read-only native text transaction.
 // Its actual terminal value is consumed synchronously on the owner lane.
@@ -236,24 +345,37 @@ struct DialogueControlPublication {
     std::optional<std::uint64_t> catalogue_generation;
     // Detached channel presentation is published only after the owner
     // has actually applied this recipe/generation fence.
-    std::function<void(std::optional<DialogueCode>)> settled;
+    std::function<void(std::optional<DialogueCode>)> settled{};
 };
 using CatalogueControlProgress = std::variant<ResidentControlWork, DialogueControlPublication>;
 using CatalogueControlDone =
     std::function<CatalogueControlProgress(CatalogueControlResult, DialogueEpochResult)>;
 struct DialogueTextDetach {
     DialogueClose dialogue;
-    std::unique_ptr<DialogueTextSink> sink;
-    std::optional<DialogueTextDiagnostic> failure;
+    port::Owner<DialogueTextSink> sink;
+    std::optional<DialogueTextDiagnostic> failure{};
     // Separate from physical close: a durable control may have published a
     // checkpoint but still require recovery before it is semantically ready.
-    std::optional<DialogueCode> unresolved_control;
+    std::optional<DialogueCode> unresolved_control{};
 };
-class DialogueTextEffects final : public EffectPort {
+class DialogueTextEffects final {
+  private:
+    ::pal::native_v1::ResidentSlot<::pal::native_v1::EffectPort, DialogueTextEffects> effects_slot_{
+        this};
+
+  public:
+    [[nodiscard]] auto bind_effects() {
+        return effects_slot_.bind_effects();
+    }
+    bool requires_persistence() const noexcept {
+        return true;
+    }
+
+  private:
     struct Output {
-        std::unique_ptr<DialogueTextSink> sink;
+        port::Owner<DialogueTextSink> sink;
         template <class Sink> auto command_port() const {
-            return lease::access::make_ro(*static_cast<Sink const*>(sink.get()));
+            return sink->commands<Sink>();
         }
     };
     [[nodiscard]] lease::access::shared_access<Output const> output() const;
@@ -266,16 +388,17 @@ class DialogueTextEffects final : public EffectPort {
     ~DialogueTextEffects();
     DialogueTextEffects(DialogueTextEffects const&) = delete;
     [[nodiscard]] bool attach(uv_loop_s*, std::unique_ptr<DialogueOwner>, DialogueTextRecipe,
-                              std::unique_ptr<DialogueTextSink>) noexcept;
+                              port::Owner<DialogueTextSink>) noexcept;
     [[nodiscard]] bool attach(uv_loop_s*, std::unique_ptr<DialogueOwner>,
                               std::uint64_t catalogue_generation, std::optional<DialogueTextRecipe>,
-                              std::unique_ptr<DialogueTextSink>) noexcept;
+                              port::Owner<DialogueTextSink>) noexcept;
     // The owner adopts the exact instance before publishing a single read
     // lineage. Stop all consumers before retiring the detached sink.
-    template <std::derived_from<DialogueTextSink> Sink>
+    template <class Sink>
     [[nodiscard]] std::optional<lease::access::shared_access<Sink const>>
     attach_sink(uv_loop_s* loop, std::unique_ptr<DialogueOwner> owner, std::uint64_t generation,
-                std::optional<DialogueTextRecipe> recipe, std::unique_ptr<Sink> sink) noexcept {
+                std::optional<DialogueTextRecipe> recipe) noexcept {
+        auto sink = port::create<DialogueTextSink, Sink>();
         if (!attach(loop, transfer::move(owner), generation, transfer::move(recipe),
                     transfer::move(sink)))
             return {};
@@ -314,10 +437,10 @@ class DialogueTextEffects final : public EffectPort {
     [[nodiscard]] DialogueClose detach() noexcept;
     [[nodiscard]] bool bind_auto_profile(AutoProfilePort);
     [[nodiscard]] prompt::ToolGuidance tool_guidance() const;
-    [[nodiscard]] bool bind_tool_port(std::unique_ptr<ToolExecutionPort>);
-    bool supports_compaction() const noexcept override;
-    Enqueue submit(Effect) noexcept override;
-    void cancel_generation(Ticket) noexcept override;
-    void stop_latched(Lease) noexcept override;
+    [[nodiscard]] bool bind_tool_port(port::Owner<ToolExecutionPort>);
+    bool supports_compaction() const noexcept;
+    Enqueue submit(Effect) noexcept;
+    void cancel_generation(Ticket) noexcept;
+    void stop_latched(Lease) noexcept;
 };
 }

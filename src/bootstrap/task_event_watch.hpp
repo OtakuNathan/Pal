@@ -12,7 +12,7 @@ class TaskEventWatch final {
         template <class T> void operator()(T* handle) const noexcept {
             // After uv_close starts only this handle's allocation survives. Break
             // the application link before libuv takes custody of the final callback.
-            handle->data = handle;
+            uv_handle_set_data(interop::uv_handle(handle), handle);
             uv_close(interop::uv_handle(handle), [](uv_handle_t* closed) {
                 std::unique_ptr<T> retired(static_cast<T*>(uv_handle_get_data(closed)));
             });
@@ -30,7 +30,8 @@ class TaskEventWatch final {
     }
     // Loop, data and callbacks are the libuv ABI. Both handles are ready
     // before publication. A failed start leaves no installed watcher.
-    [[nodiscard]] int attach(uv_loop_t* loop, int fd, void* data, uv_poll_cb readable) noexcept {
+    template <class Owner>
+    [[nodiscard]] int attach(uv_loop_t* loop, int fd, Owner* data, uv_poll_cb readable) noexcept {
         if (poll_)
             return UV_EBUSY;
         if (!loop || fd < 0 || !data || !readable)
@@ -45,8 +46,8 @@ class TaskEventWatch final {
         if (int rc = uv_timer_init(loop, timer.get()))
             return rc;
         decltype(retry_) ready_timer(timer.release());
-        ready_poll->data = data;
-        ready_timer->data = data;
+        uv_handle_set_data(interop::uv_handle(ready_poll.get()), data);
+        uv_handle_set_data(interop::uv_handle(ready_timer.get()), data);
         if (int rc = uv_poll_start(ready_poll.get(), UV_READABLE, readable))
             return rc;
         poll_.reset(ready_poll.release());

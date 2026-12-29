@@ -1,4 +1,6 @@
 #pragma once
+#include "pal_native/bind_once.hpp"
+#include "pal_native/interop/uv/thread/start.hpp"
 #include "journal.hpp"
 #include "reset_commit.hpp"
 #include "pal_native/archive_calendar.hpp"
@@ -77,8 +79,8 @@ class Lane {
     std::optional<Cell> cell_;
     std::optional<Failure> init_{Failure{Code::unavailable}};
     bool started_ = false;
-    static void entry(void* raw) noexcept {
-        static_cast<Lane*>(raw)->run();
+    static void entry(Lane* self) noexcept {
+        self->run();
     }
     void run() noexcept {
         if (auto error = uv_loop_init(&loop_); error != 0) {
@@ -115,9 +117,9 @@ class Lane {
         auto ticket = replies_.try_reserve();
         if (!ticket)
             return {{Code::busy}};
-        Task task{[this, ticket = *ticket, fn = transfer::move(fn)]() mutable noexcept {
-            replies_.complete(ticket, fn());
-        }};
+        Task task{ff_static::bind_once(
+            [this, ticket = *ticket](auto fn) noexcept { replies_.complete(ticket, fn()); },
+            transfer::move(fn))};
         if (executor_->try_dispatch_batch(&task, 1) != 1) {
             replies_.refuse(*ticket);
             return {{Code::busy}};
@@ -138,9 +140,9 @@ class Lane {
         if (!admission.failure.ok())
             return admission;
         auto ticket = admission.ticket;
-        Task task{[this, ticket, fn = transfer::move(fn)]() mutable noexcept {
-            async_->complete(ticket, fn());
-        }};
+        Task task{ff_static::bind_once(
+            [this, ticket](auto fn) noexcept { async_->complete(ticket, fn()); },
+            transfer::move(fn))};
         if (executor_->try_dispatch_batch(&task, 1) != 1)
             return {{Code::busy}};
         // No caller can take until this owner-local admission returns. The
@@ -167,15 +169,14 @@ class Lane {
         std::optional<memory_metadata::WriteQuery> metadata;
         bool rebase;
     };
-    static auto history_write(HistoryShellValue shell, PackedValue capture,
-                              std::optional<memory_metadata::WriteQuery> metadata,
-                              bool rebase) noexcept {
-        return flux_foundry::inplace_t<HistoryWrite>(HistoryWrite{
-            transfer::move(shell), transfer::move(capture), transfer::move(metadata), rebase});
+    static HistoryWrite history_write(HistoryShellValue shell, PackedValue capture,
+                                      std::optional<memory_metadata::WriteQuery> metadata,
+                                      bool rebase) noexcept {
+        return {transfer::move(shell), transfer::move(capture), transfer::move(metadata), rebase};
     }
     using InboxAck = background::Acknowledgement (*)(std::string,
                                                      std::vector<std::string>) noexcept;
-    Reply persist(HistoryWrite input, bool queued = false, InboxAck commit = nullptr) {
+    Reply persist(HistoryWrite input, bool queued, InboxAck commit) {
         if (queued) {
             if (round_queue_->first_error)
                 return {*round_queue_->first_error};
@@ -208,8 +209,28 @@ class Lane {
                 transfer::move(ack)};
     }
 
+    auto save_work(PackedValue value, bool rebase) noexcept {
+        return ff_static::bind_once(
+            [this, rebase](PackedValue input) {
+                return cell_->writer->save(transfer::move(input), rebase);
+            },
+            transfer::move(value));
+    }
+    auto reset_work(PackedValue value) noexcept {
+        return ff_static::bind_once(
+            [this](PackedValue input) { return cell_->writer->reset(transfer::move(input)); },
+            transfer::move(value));
+    }
+    auto history_work(HistoryWrite input, bool queued, InboxAck commit) noexcept {
+        return ff_static::bind_once(
+            [this, queued, commit](HistoryWrite command) {
+                return persist(transfer::move(command), queued, commit);
+            },
+            transfer::move(input));
+    }
+
   public:
-    Lane(std::string root, Key key, bool read_only, bool async_mode = false)
+    Lane(std::string root, Key key, bool read_only, bool async_mode)
         : archive_root_(root), archive_allowed_(!read_only),
           start_(Start{transfer::move(root), transfer::move(key), read_only}),
           async_(async_mode ? storage::try_owner<AsyncTransport>() : nullptr),
@@ -238,13 +259,16 @@ class Lane {
                 return;
             init_.emplace(Failure{Code::unavailable});
         }
-        if (auto error = uv_thread_create(&thread_, entry, this); error != 0) {
+        if (auto error = interop::start_thread<Lane, entry>(&thread_, this); error != 0) {
             init_->system = error;
             return;
         }
         started_ = true;
         ready_.acquire();
     }
+    Lane(std::string root, Key key, bool read_only)
+        : Lane(transfer::move(root), transfer::move(key), read_only, false) {}
+
     Lane(Lane const&) = delete;
     Lane& operator=(Lane const&) = delete;
     ~Lane() {
@@ -261,48 +285,47 @@ class Lane {
         if (archive_async_)
             archive_async_->after_producer_join();
     }
-    [[nodiscard]] Reply read(SnapshotReadView view = SnapshotReadView::durable) noexcept {
+    [[nodiscard]] Reply read(SnapshotReadView view) noexcept {
         return dispatch([this, view] { return cell_->writer->read(view); });
     }
+    [[nodiscard]] Reply read() noexcept {
+        return read(SnapshotReadView::durable);
+    }
+
     [[nodiscard]] Reply save(PackedValue value, bool rebase) noexcept {
-        return dispatch([this, value = transfer::move(value), rebase]() mutable {
-            return cell_->writer->save(std::exchange(value, {}), rebase);
-        });
+        return dispatch(save_work(transfer::move(value), rebase));
     }
     [[nodiscard]] Reply save_history(HistoryShellValue shell, PackedValue history,
                                      bool rebase) noexcept {
         return dispatch(
-            [this, command = history_write(transfer::move(shell), transfer::move(history), {},
-                                           rebase)]() mutable { return persist(command.steal()); });
+            history_work(history_write(transfer::move(shell), transfer::move(history), {}, rebase),
+                         false, nullptr));
     }
     [[nodiscard]] Reply save_history_metadata(HistoryShellValue shell, PackedValue history,
                                               memory_metadata::WriteQuery metadata,
                                               bool rebase) noexcept {
-        return dispatch(
-            [this, command = history_write(transfer::move(shell), transfer::move(history),
-                                           transfer::move(metadata), rebase)]() mutable {
-                return persist(command.steal());
-            });
+        return dispatch(history_work(history_write(transfer::move(shell), transfer::move(history),
+                                                   transfer::move(metadata), rebase),
+                                     false, nullptr));
     }
     [[nodiscard]] Reply reset(PackedValue value) noexcept {
-        return dispatch([this, value = transfer::move(value)]() mutable {
-            return cell_->writer->reset(std::exchange(value, {}));
-        });
+        return dispatch(reset_work(transfer::move(value)));
     }
-    [[nodiscard]] Admission
-    submit_read(SnapshotReadView view = SnapshotReadView::durable) noexcept {
+    [[nodiscard]] Admission submit_read(SnapshotReadView view) noexcept {
         return submit([this, view] { return cell_->writer->read(view); });
     }
+    [[nodiscard]] Admission submit_read() noexcept {
+        return submit_read(SnapshotReadView::durable);
+    }
+
     [[nodiscard]] Admission submit_save(PackedValue value, bool rebase) noexcept {
-        return submit([this, value = transfer::move(value), rebase]() mutable {
-            return cell_->writer->save(std::exchange(value, {}), rebase);
-        });
+        return submit(save_work(transfer::move(value), rebase));
     }
     [[nodiscard]] Admission submit_history(HistoryShellValue shell, PackedValue history,
                                            bool rebase) noexcept {
         return submit(
-            [this, command = history_write(transfer::move(shell), transfer::move(history), {},
-                                           rebase)]() mutable { return persist(command.steal()); });
+            history_work(history_write(transfer::move(shell), transfer::move(history), {}, rebase),
+                         false, nullptr));
     }
     using InboxCommit = InboxAck;
     // Admit one intermediate round capture into the storage-lane FIFO. Returns
@@ -329,12 +352,13 @@ class Lane {
                 round_queue_->active.reset();
             return {Code::busy};
         }
-        Task task{
-            [this, command = history_write(transfer::move(shell), transfer::move(history),
-                                           transfer::move(metadata), false)]() mutable noexcept {
-                (void)persist(command.steal(), true);
+        Task task{ff_static::bind_once(
+            [this](auto command) noexcept {
+                (void)persist(transfer::move(command), true, nullptr);
                 round_queue_->slots.release();
-            }};
+            },
+            history_write(transfer::move(shell), transfer::move(history), transfer::move(metadata),
+                          false))};
         if (executor_->try_dispatch_batch(&task, 1) != 1) {
             round_queue_->slots.release();
             if (first)
@@ -369,22 +393,17 @@ class Lane {
     }
     [[nodiscard]] Admission submit_history_metadata(HistoryShellValue shell, PackedValue history,
                                                     memory_metadata::WriteQuery metadata,
-                                                    bool rebase,
-                                                    InboxCommit commit = nullptr) noexcept {
+                                                    bool rebase, InboxCommit commit) noexcept {
         const bool queued = round_queue_ && round_queue_->active.sent();
-        auto work = [this, queued, commit,
-                     command = history_write(transfer::move(shell), transfer::move(history),
-                                             transfer::move(metadata), rebase)]() mutable {
-            return persist(command.steal(), queued, commit);
-        };
+        auto work = history_work(history_write(transfer::move(shell), transfer::move(history),
+                                               transfer::move(metadata), rebase),
+                                 queued, commit);
         if (queued)
             return submit_round_barrier(transfer::move(work));
         return submit(transfer::move(work));
     }
     [[nodiscard]] Admission submit_reset(PackedValue value) noexcept {
-        return submit([this, value = transfer::move(value)]() mutable {
-            return cell_->writer->reset(std::exchange(value, {}));
-        });
+        return submit(reset_work(transfer::move(value)));
     }
     [[nodiscard]] int wake_fd() const noexcept {
         return async_ && init_->ok() ? async_->fd() : -1;
@@ -404,7 +423,7 @@ class Lane {
             archive_owner_.reset();
         return status;
     }
-    template <class F> Admission submit_archive_effect(F fn, bool mutates = true) noexcept {
+    template <class F> Admission submit_archive_effect(F fn, bool mutates) noexcept {
         if (!init_->ok())
             return {*init_};
         if (round_queue_ && round_queue_->active.sent())
@@ -418,9 +437,11 @@ class Lane {
         if (!admission.failure.ok())
             return admission;
         auto ticket = admission.ticket;
-        Task task{[this, ticket, fn = transfer::move(fn)]() mutable noexcept {
-            archive_async_->complete(ticket, ArchiveValue(fn()));
-        }};
+        Task task{ff_static::bind_once(
+            [this, ticket](auto fn) noexcept {
+                archive_async_->complete(ticket, ArchiveValue(fn()));
+            },
+            transfer::move(fn))};
         if (executor_->try_dispatch_batch(&task, 1) != 1)
             return {{Code::busy}};
         if (!archive_async_->admit(ticket))
@@ -444,29 +465,34 @@ class Lane {
 
   public:
     [[nodiscard]] Admission submit_archive(archive_outbox::ReconcileQuery query) noexcept {
-        return submit_archive_effect([this, input = transfer::move(query)]() mutable {
-            return reconcile_archive(std::exchange(input, {}));
-        });
+        return submit_archive_effect(
+            ff_static::bind_once(
+                [this](auto input) { return reconcile_archive(transfer::move(input)); },
+                transfer::move(query)),
+            true);
     }
     [[nodiscard]] Admission
     submit_bound_archive(std::uint64_t sequence, archive_outbox::ReconcileQuery query,
-                         std::optional<snapshot_retirement::Plan> cleanup = {}) noexcept {
+                         std::optional<snapshot_retirement::Plan> cleanup) noexcept {
         return submit_archive_effect(
-            [this, sequence, input = transfer::move(query),
-             cleanup = flux_foundry::inplace_t<std::optional<snapshot_retirement::Plan>>(
-                 transfer::move(cleanup))]() mutable -> BoundArchiveReceipt {
-                auto guard = cell_->writer->guard_checkpoint(sequence);
-                if (!guard.failure.ok())
-                    return {guard.failure};
-                auto joined = reconcile_archive(std::exchange(input, {}));
-                auto released = guard.value.close();
-                BoundArchiveReceipt result{release_status(released), transfer::move(joined)};
-                auto plan = cleanup.steal();
-                if (plan && result.checkpoint.ok() && result.archive->complete())
-                    result.cleanup.emplace(cell_->writer->settle_snapshot_retirements(
-                        sequence, *transfer::move(plan)));
-                return result;
-            });
+            ff_static::bind_once(
+                [this,
+                 sequence](archive_outbox::ReconcileQuery input,
+                           std::optional<snapshot_retirement::Plan> plan) -> BoundArchiveReceipt {
+                    auto guard = cell_->writer->guard_checkpoint(sequence);
+                    if (!guard.failure.ok())
+                        return {guard.failure};
+                    auto joined = reconcile_archive(transfer::move(input));
+                    auto released = guard.value.close();
+                    BoundArchiveReceipt result{release_status(released), transfer::move(joined)};
+
+                    if (plan && result.checkpoint.ok() && result.archive->complete())
+                        result.cleanup.emplace(cell_->writer->settle_snapshot_retirements(
+                            sequence, *transfer::move(plan)));
+                    return result;
+                },
+                transfer::move(query), transfer::move(cleanup)),
+            true);
     }
 
   private:
@@ -544,49 +570,65 @@ class Lane {
     // One outstanding physical receipt, with staging before journal CAS.
     [[nodiscard]] Admission submit_reset_commit(ResetStorageCommand command) noexcept {
         return submit_archive_effect(
-            [this, input = flux_foundry::inplace_t<ResetStorageCommand>(
-                       transfer::move(command))]() mutable { return reset_commit(input.steal()); });
+            ff_static::bind_once([this](auto input) { return reset_commit(transfer::move(input)); },
+                                 transfer::move(command)),
+            true);
     }
     [[nodiscard]] Admission submit_archive_stage(archive_outbox::Stage command) noexcept {
-        return submit_archive_effect([this, value = transfer::move(command)]() mutable {
-            auto status = bind_archive(true);
-            return status.code == archive_outbox::Code::ok
-                       ? archive_owner_->stage(std::exchange(value, {}))
-                       : status;
-        });
+        return submit_archive_effect(ff_static::bind_once(
+                                         [this](auto value) {
+                                             auto status = bind_archive(true);
+                                             return status.code == archive_outbox::Code::ok
+                                                        ? archive_owner_->stage(
+                                                              transfer::move(value))
+                                                        : status;
+                                         },
+                                         transfer::move(command)),
+                                     true);
     }
     [[nodiscard]] Admission
     submit_archive_prepared(archive_outbox::PreparedStage command) noexcept {
-        return submit_archive_effect([this, value = transfer::move(command)]() mutable {
-            auto status = bind_archive(true);
-            return status.code == archive_outbox::Code::ok
-                       ? archive_owner_->stage_prepared(std::exchange(value, {}))
-                       : status;
-        });
+        return submit_archive_effect(ff_static::bind_once(
+                                         [this](auto value) {
+                                             auto status = bind_archive(true);
+                                             return status.code == archive_outbox::Code::ok
+                                                        ? archive_owner_->stage_prepared(
+                                                              transfer::move(value))
+                                                        : status;
+                                         },
+                                         transfer::move(command)),
+                                     true);
     }
     [[nodiscard]] Admission submit_archive_current(archive_outbox::PreparedStage command) noexcept {
-        return submit_archive_effect([this, value = transfer::move(command)]() mutable {
-            auto status = bind_archive(true);
-            return status.code == archive_outbox::Code::ok
-                       ? archive_owner_->stage_current(std::exchange(value, {}))
-                       : status;
-        });
+        return submit_archive_effect(ff_static::bind_once(
+                                         [this](auto value) {
+                                             auto status = bind_archive(true);
+                                             return status.code == archive_outbox::Code::ok
+                                                        ? archive_owner_->stage_current(
+                                                              transfer::move(value))
+                                                        : status;
+                                         },
+                                         transfer::move(command)),
+                                     true);
     }
     [[nodiscard]] Admission submit_archive_target(archive_outbox::ResetTarget command) noexcept {
         return submit_archive_effect(
-            [this, value = transfer::move(command)]() mutable -> archive_outbox::Receipt {
-                if (!archive_owner_) {
-                    auto found = archive_outbox::inventory(archive_root_);
-                    if (found.receipt.code != archive_outbox::Code::ok)
-                        return found.receipt;
-                    if (found.names.empty())
-                        return {archive_outbox::Code::missing};
-                }
-                auto status = bind_archive(false);
-                return status.code == archive_outbox::Code::ok
-                           ? archive_owner_->set_reset_target(std::exchange(value, {}))
-                           : status;
-            });
+            ff_static::bind_once(
+                [this](auto value) -> archive_outbox::Receipt {
+                    if (!archive_owner_) {
+                        auto found = archive_outbox::inventory(archive_root_);
+                        if (found.receipt.code != archive_outbox::Code::ok)
+                            return found.receipt;
+                        if (found.names.empty())
+                            return {archive_outbox::Code::missing};
+                    }
+                    auto status = bind_archive(false);
+                    return status.code == archive_outbox::Code::ok
+                               ? archive_owner_->set_reset_target(transfer::move(value))
+                               : status;
+                },
+                transfer::move(command)),
+            true);
     }
     [[nodiscard]] Admission submit_archive_inventory() noexcept {
         return submit_archive_effect([this] { return archive_outbox::inventory(archive_root_); },

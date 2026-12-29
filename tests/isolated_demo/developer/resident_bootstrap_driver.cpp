@@ -3,7 +3,7 @@
 #include "resident_bootstrap.hpp"
 #include "queued_human_transport.hpp"
 #include <unistd.h>
-#include <fcntl.h>
+#include <uv.h>
 #include <cstdio>
 #include <deque>
 #include <string_view>
@@ -34,7 +34,7 @@ std::variant<std::string, h::HumanBody> fixture_message(unsigned index) {
 // A local, in-memory physical provider fixture. It has no network, tools,
 // command dispatcher, model API, or access to the Resident. The actual
 // common Native owner handles the normalized input and typed presentation.
-class FixtureTransport final : public b::HumanPhysicalTransport {
+class FixtureTransport final {
     std::uint64_t prefix_;
     enum class Fault { none, route, wrong_receipt, lost_receipt };
     Fault fault_;
@@ -47,19 +47,57 @@ class FixtureTransport final : public b::HumanPhysicalTransport {
     bool exact(b::HumanReplyRoute route, std::string_view request) const {
         return active_ == route && request_ == request;
     }
-    b::LocalDeliveryAdmission wrong(b::HumanReplyRoute route,
-                                    b::LocalDeliveryKind kind = b::LocalDeliveryKind::terminal) {
+    b::LocalDeliveryAdmission wrong(b::HumanReplyRoute route, b::LocalDeliveryKind kind) {
         return {b::LocalDeliveryCode::wrong_route, route, 0, kind};
     }
 
   public:
+    b::ChannelCapabilities capabilities() const noexcept {
+        return b::ChannelCapabilities::none;
+    }
+    std::string auth_fields() noexcept {
+        return {};
+    }
+    b::IngressFence fence(bool) noexcept {
+        return b::IngressFence::unsupported;
+    }
+    std::vector<b::LocalDeliveryAdmission> interject(b::HumanReplyRoute, b::InterjectionAccess,
+                                                     std::size_t) noexcept {
+        return {};
+    }
+    b::LocalDeliveryAdmission present_attachment(b::HumanReplyRoute route,
+                                                 b::TaskAttachment) noexcept {
+        return {b::LocalDeliveryCode::wrong_route, route, 0, b::LocalDeliveryKind::preview};
+    }
+    bool tool_activity() const noexcept {
+        return false;
+    }
+    bool accepts_echo() const noexcept {
+        return false;
+    }
+    b::LocalDeliveryAdmission post_echo(b::HumanReplyRoute route, n::ir::Json) noexcept {
+        return {b::LocalDeliveryCode::wrong_route, route, 0, b::LocalDeliveryKind::preview};
+    }
+    std::optional<b::HumanRouteFacts> task_default() const noexcept {
+        return {};
+    }
+    b::LocalDeliveryAdmission task_notice(c::UserRoute, std::string, b::TaskContent) noexcept {
+        return {b::LocalDeliveryCode::wrong_route, {}};
+    }
+    b::LocalDeliveryCode maintenance_notice(c::UserRoute, b::MaintenanceNoticeDone) noexcept {
+        return b::LocalDeliveryCode::wrong_route;
+    }
+    b::LocalDeliveryCode cache_notice(c::UserRoute, b::CacheNoticeProjection,
+                                      b::CacheNoticeDone) noexcept {
+        return b::LocalDeliveryCode::wrong_route;
+    }
     FixtureTransport(std::uint64_t prefix, std::string_view command)
         : prefix_(prefix),
           fault_(command == "dialogue-external-invalid-route"     ? Fault::route
                  : command == "dialogue-external-invalid-receipt" ? Fault::wrong_receipt
                  : command == "dialogue-external-lost-receipt"    ? Fault::lost_receipt
                                                                   : Fault::none) {}
-    bool start(std::string root, std::optional<std::string> binding) noexcept override {
+    bool start(std::string root, std::optional<std::string> binding) noexcept {
         if (started_ || closing_ || root.empty() || binding)
             return false;
         started_ = true;
@@ -67,16 +105,16 @@ class FixtureTransport final : public b::HumanPhysicalTransport {
             (*wake_)();
         return true;
     }
-    bool ready() const noexcept override {
+    bool ready() const noexcept {
         return started_ && !closing_ && (!receipts_.empty() || (!active_ && next_ < 3));
     }
-    bool reserved() const noexcept override {
+    bool reserved() const noexcept {
         return bool(active_);
     }
-    std::size_t buffered_messages() const noexcept override {
+    std::size_t buffered_messages() const noexcept {
         return next_ ? 0 : 1;
     }
-    b::LocalSocketInput take() noexcept override {
+    b::LocalSocketInput take() noexcept {
         if (!started_ || closing_)
             return b::LocalSocketError::stopped;
         if (active_ || next_ >= 3)
@@ -92,14 +130,14 @@ class FixtureTransport final : public b::HumanPhysicalTransport {
         text_.clear();
         return b::LocalSocketMessage{{route, n::transfer::move(input)}, request_};
     }
-    std::optional<b::LocalImmediateRequest>
-    take_immediate(bool, bool, b::HumanImmediateResolver) noexcept override {
+    std::optional<b::LocalImmediateRequest> take_immediate(bool, bool,
+                                                           b::HumanImmediateResolver) noexcept {
         return {};
     }
     b::LocalDeliveryAdmission deliver(b::HumanReplyRoute route, std::string request,
-                                      c::HumanFrames frames) noexcept override {
+                                      c::HumanFrames frames) noexcept {
         if (!exact(route, request) || frames.empty())
-            return wrong(route);
+            return wrong(route, b::LocalDeliveryKind::terminal);
         bool generated = false, complete = false, failed = false;
         for (auto frame = frames.cbegin(); frame != frames.cend(); ++frame) {
             if (auto* part = std::get_if<c::TextDelta>(&*frame))
@@ -134,11 +172,11 @@ class FixtureTransport final : public b::HumanPhysicalTransport {
         return {b::LocalDeliveryCode::ok, route, size};
     }
     b::LocalDeliveryAdmission deliver_immediate(b::HumanReplyRoute route, std::string,
-                                                c::HumanFrames) noexcept override {
-        return wrong(route);
+                                                c::HumanFrames) noexcept {
+        return wrong(route, b::LocalDeliveryKind::terminal);
     }
     b::LocalDeliveryAdmission present_preview(b::HumanReplyRoute route,
-                                              c::HumanFrames frames) noexcept override {
+                                              c::HumanFrames frames) noexcept {
         if (active_ != route)
             return wrong(route, b::LocalDeliveryKind::preview);
         auto count = frames.size();
@@ -151,19 +189,18 @@ class FixtureTransport final : public b::HumanPhysicalTransport {
             (*wake_)();
         return {b::LocalDeliveryCode::ok, route, count, b::LocalDeliveryKind::preview};
     }
-    std::optional<b::LocalDeliveryReceipt> take_delivery() noexcept override {
+    std::optional<b::LocalDeliveryReceipt> take_delivery() noexcept {
         if (receipts_.empty())
             return {};
         auto result = receipts_.front();
         receipts_.pop_front();
         return result;
     }
-    bool output_pending() const noexcept override {
+    bool output_pending() const noexcept {
         return !receipts_.empty();
     }
     std::optional<b::HumanRouteFacts> route_facts(b::HumanReplyRoute route, std::string endpoint,
-                                                  std::string request, std::string,
-                                                  bool) noexcept override {
+                                                  std::string request, std::string, bool) noexcept {
         if (!exact(route, request))
             return {};
         return b::HumanRouteFacts{b::presentation::Json{{"opaque_peer", "private-fixture-peer"},
@@ -171,27 +208,27 @@ class FixtureTransport final : public b::HumanPhysicalTransport {
                                       .dump(),
                                   "fixture:" + endpoint + ":actor"};
     }
-    void close_wakeup(std::function<void()> wake) noexcept override {
+    void close_wakeup(std::function<void()> wake) noexcept {
         if (wake)
             wake_.emplace(n::transfer::move(wake));
         else
             wake_.reset();
     }
-    bool close_started() const noexcept override {
+    bool close_started() const noexcept {
         return closing_;
     }
-    void begin_close() noexcept override {
+    void begin_close() noexcept {
         closing_ = true;
         active_.reset();
     }
-    std::optional<bool> finish_close() noexcept override {
+    std::optional<bool> finish_close() noexcept {
         if (!closing_)
             return {};
         auto clean = receipts_.empty();
         wake_.reset();
         return clean;
     }
-    bool close() noexcept override {
+    bool close() noexcept {
         begin_close();
         return finish_close().value_or(false);
     }
@@ -199,34 +236,64 @@ class FixtureTransport final : public b::HumanPhysicalTransport {
 // The same queued native transport used by the Python edge, with a pure
 // native local provider to distinguish native resource ownership from the
 // Python interpreter's independently reproducible import allocations.
-class NativeQueueFixture final : public b::HumanQueuePort {
+class NativeQueueFixture final {
     int read_ = -1, write_ = -1;
     unsigned next_ = 0;
     std::deque<b::QueuedHumanReceipt> receipts_;
     std::string partial_;
 
   public:
-    ~NativeQueueFixture() override {
+    std::string auth_fields() noexcept {
+        return {};
+    }
+    b::IngressFence fence(bool) noexcept {
+        return b::IngressFence::unsupported;
+    }
+    b::ChannelCapabilities capabilities() const noexcept {
+        return b::ChannelCapabilities::none;
+    }
+    b::LocalDeliveryCode submit_cache_notice(b::QueuedCacheNotice) noexcept {
+        return b::LocalDeliveryCode::wrong_route;
+    }
+    std::optional<b::HumanRouteFacts> task_default() const noexcept {
+        return {};
+    }
+    b::LocalDeliveryCode submit_sleep_notice(b::QueuedSleepNotice) noexcept {
+        return b::LocalDeliveryCode::wrong_route;
+    }
+    bool tool_activity() const noexcept {
+        return false;
+    }
+    int echo_fd() const noexcept {
+        return -1;
+    }
+    bool framed_ingress() const noexcept {
+        return false;
+    }
+    bool receive_ready() noexcept {
+        return false;
+    }
+    b::LocalDeliveryCode submit_task_notice(b::QueuedTaskNotice) noexcept {
+        return b::LocalDeliveryCode::wrong_route;
+    }
+    ~NativeQueueFixture() {
         if (read_ >= 0 || write_ >= 0)
             std::terminate();
     }
-    bool open(std::string root, c::ExternalChannelDeclaration) noexcept override {
+    bool open(std::string root, c::ExternalChannelDeclaration) noexcept {
         if (root.empty())
             return false;
         int fds[2];
-        if (::pipe(fds))
+        if (uv_pipe(fds, UV_NONBLOCK_PIPE, UV_NONBLOCK_PIPE))
             return false;
         read_ = fds[0];
         write_ = fds[1];
-        for (auto fd : fds)
-            if (::fcntl(fd, F_SETFL, O_NONBLOCK) || ::fcntl(fd, F_SETFD, FD_CLOEXEC))
-                return false;
         return true;
     }
-    int wake_fd() noexcept override {
+    int wake_fd() noexcept {
         return read_;
     }
-    b::QueuedHumanIngress take_input() noexcept override {
+    b::QueuedHumanIngress take_input() noexcept {
         if (next_ >= 3)
             return b::QueueRead::empty;
         auto request = "fixture-private-" + std::to_string(next_);
@@ -235,7 +302,7 @@ class NativeQueueFixture final : public b::HumanQueuePort {
         return b::QueuedHumanInput{"fixture-actor", n::transfer::move(request), next_,
                                    n::transfer::move(input)};
     }
-    b::QueueRouteSnapshot route_snapshot(b::QueueRouteKey key) noexcept override {
+    b::QueueRouteSnapshot route_snapshot(b::QueueRouteKey key) noexcept {
         if (!key.token || key.token > next_ ||
             key.request != "fixture-private-" + std::to_string(key.token - 1))
             return {};
@@ -243,7 +310,7 @@ class NativeQueueFixture final : public b::HumanQueuePort {
                                       {"private_request", n::transfer::move(key).request}}
                     .dump()};
     }
-    b::LocalDeliveryCode submit(b::QueuedHumanPresentation value) noexcept override {
+    b::LocalDeliveryCode submit(b::QueuedHumanPresentation value) noexcept {
         if (!value.route_token || value.route_token > next_ ||
             value.request != "fixture-private-" + std::to_string(value.route_token - 1))
             return b::LocalDeliveryCode::wrong_route;
@@ -274,14 +341,14 @@ class NativeQueueFixture final : public b::HumanQueuePort {
             return b::LocalDeliveryCode::io;
         return b::LocalDeliveryCode::ok;
     }
-    b::QueuedHumanDelivery take_receipt() noexcept override {
+    b::QueuedHumanDelivery take_receipt() noexcept {
         if (receipts_.empty())
             return b::QueueRead::empty;
         auto value = receipts_.front();
         receipts_.pop_front();
         return value;
     }
-    bool close() noexcept override {
+    bool close() noexcept {
         auto clean = receipts_.empty();
         if (read_ >= 0 && ::close(std::exchange(read_, -1)))
             clean = false;
@@ -290,21 +357,34 @@ class NativeQueueFixture final : public b::HumanQueuePort {
         return clean;
     }
 };
-class FixtureFactory final : public b::ExternalChannelFactoryPort {
+class FixtureFactory final {
     std::string command_;
 
   public:
+    std::optional<b::ChannelGeneration> generation(std::string) const noexcept {
+        return {};
+    }
+    bool refresh_menu(c::CommandMenu) noexcept {
+        return false;
+    }
+    b::ChannelRelease release(std::string, b::ChannelGeneration) noexcept {
+        return b::ChannelRelease::unsupported;
+    }
+    bool retire(bool joined) noexcept {
+        return joined;
+    }
     explicit FixtureFactory(std::string command) : command_(n::transfer::move(command)) {}
-    std::unique_ptr<b::HumanPhysicalTransport> create(uv_loop_s* loop,
-                                                      c::ExternalChannelDeclaration declaration,
-                                                      std::uint64_t prefix) noexcept override {
+    pal::native_v1::port::Owner<b::HumanPhysicalTransport>
+    create(uv_loop_s* loop, c::ExternalChannelDeclaration declaration,
+           std::uint64_t prefix) noexcept {
         if (command_ == "dialogue-external-refused" || declaration.provider != "fixture-provider" ||
             declaration.kind != "fixture_provider")
             return {};
         if (command_ == "dialogue-queued-fixture")
-            return b::make_queued_human_transport(loop, n::transfer::move(declaration), prefix,
-                                                  std::make_unique<NativeQueueFixture>());
-        return std::make_unique<FixtureTransport>(prefix, command_);
+            return b::make_queued_human_transport(
+                loop, n::transfer::move(declaration), prefix,
+                pal::native_v1::port::make<b::HumanQueuePort, NativeQueueFixture>());
+        return n::port::make<b::HumanPhysicalTransport, FixtureTransport>(prefix, command_);
     }
 };
 
@@ -314,22 +394,29 @@ int main(int argc, char** argv) {
         return 2;
     auto command = std::string_view(argv[1]);
     if (command == "dialogue-resident-socket")
-        return b::run_common_resident(argv[3], {}, output) == b::ResidentBootstrapCode::clean ? 0
-                                                                                              : 1;
+        return b::run_common_resident(argv[3], {}, output, c::LocalMountMode::recovery,
+                                      b::ExternalChannelFactory{},
+                                      false) == b::ResidentBootstrapCode::clean
+                   ? 0
+                   : 1;
     if (command == "dialogue-installed-native")
-        return b::run_common_resident(argv[3], {}, output, c::LocalMountMode::configured, {}, {},
-                                      b::InstalledComposition{}) == b::ResidentBootstrapCode::clean
+        return b::run_common_resident(argv[3], {}, output, c::LocalMountMode::configured,
+                                      b::InstalledComposition{},
+                                      false) == b::ResidentBootstrapCode::clean
                    ? 0
                    : 1;
     if (command != "dialogue-external-fixture" && command != "dialogue-external-invalid-route" &&
         command != "dialogue-external-refused" && command != "dialogue-external-invalid-receipt" &&
         command != "dialogue-external-lost-receipt" && command != "dialogue-queued-fixture")
         return 2;
-    b::ExternalChannelFactory factory{{{"fixture_provider", "fixture-provider"}},
-                                      std::make_unique<FixtureFactory>(std::string(command)),
-                                      c::ExternalProviderSource::injected_fixture};
+    b::ExternalChannelFactory factory{
+        {{"fixture_provider", "fixture-provider", {}}},
+        pal::native_v1::port::make<b::ExternalChannelFactoryPort, FixtureFactory>(
+            std::string(command)),
+        c::ExternalProviderSource::injected_fixture};
     return b::run_common_resident(argv[3], {}, output, c::LocalMountMode::configured,
-                                  n::transfer::move(factory)) == b::ResidentBootstrapCode::clean
+                                  n::transfer::move(factory),
+                                  false) == b::ResidentBootstrapCode::clean
                ? 0
                : 1;
 }

@@ -115,7 +115,7 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
         std::optional<std::string> body{std::in_place};
         std::optional<BoundedDiagnosticFrames> diagnostic_frames;
         std::optional<typename Converter::StreamDecoder> decoder;
-        std::unique_ptr<ResponseHook> response_hook;
+        ResponseHookOwner response_hook;
         std::optional<Observation> terminal_candidate;
         std::optional<std::vector<Observation>> pending;
         std::size_t pending_index = 0;
@@ -125,7 +125,7 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
         std::optional<WireSendReceipt> wire_send;
         [[no_unique_address]] PolicyAttempt policy_attempt;
         Stream(http::Request request, std::string message_id, bool streaming,
-               std::optional<PolicyAttempt>* attempt, std::unique_ptr<ResponseHook> hook)
+               std::optional<PolicyAttempt>* attempt, ResponseHookOwner hook)
             : prepared(transfer::move(request)), response_message_id(transfer::move(message_id)),
               response_hook(transfer::move(hook)),
               policy_attempt(*std::exchange(*attempt, std::nullopt)) {
@@ -162,7 +162,7 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
         // a cold Count preceding any compatible generation prefix.
         std::unique_ptr<ProjectionCache<Converter>> raw_count_projection;
         std::map<std::uint64_t, Stream> streams;
-        std::map<std::uint64_t, std::unique_ptr<JsonExchangeBase>> auxiliaries;
+        std::map<std::uint64_t, JsonExchangeOwner> auxiliaries;
         CountCache count_cache;
         std::uint64_t next_id = 1, next_aux = 1;
         static constexpr bool supports_count =
@@ -586,7 +586,7 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
             }
             if (auto error = unpublished.prepare_evidence(cmd.request.get()))
                 return complete<GenerateResult>(transfer::move(done), *transfer::move(error));
-            std::unique_ptr<ResponseHook> hook;
+            ResponseHookOwner hook;
             if (config.response_hooks) {
                 auto started = (*config.response_hooks)->start(cmd.request);
                 if (std::holds_alternative<Failure>(started))
@@ -729,7 +729,7 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
                 return complete<Observation>(transfer::move(done), transfer::move(value));
             }
             auto receiver = http::owned_receiver([this, id = cmd.id.value,
-                                                  done](http::Observation value) mutable noexcept {
+                                                  done](http::Observation value) noexcept {
                 auto it = streams.find(id);
                 if (it == streams.end())
                     std::terminate();
@@ -1041,7 +1041,7 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
                 return complete<CloseResult>(transfer::move(done),
                                              failure(FailureKind::unavailable, Extent::unknown));
             auto receiver = http::owned_receiver([this, id = cmd.id.value,
-                                                  done](http::Observation value) mutable noexcept {
+                                                  done](http::Observation value) noexcept {
                 auto it = streams.find(id);
                 if (it == streams.end())
                     std::terminate();
@@ -1104,7 +1104,7 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
             if (!id || streams.size() + auxiliaries.size() >= 8)
                 return complete<Result>(transfer::move(done), failure(FailureKind::unavailable));
             auto settlement = [this, id, done, joined_effect = transfer::move(joined_effect)](
-                                  Result value, JoinState joined) mutable noexcept {
+                                  Result value, JoinState joined) noexcept {
                 if (joined == JoinState::joined) {
                     auxiliaries.erase(id);
                     joined_effect(&value);
@@ -1117,8 +1117,8 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
                 });
             };
             using Exchange = JsonExchange<Result, Decode, decltype(settlement), decltype(receiver)>;
-            auto exchange = storage::try_owner<Exchange>(io, transfer::move(settlement),
-                                                         transfer::move(receiver));
+            auto exchange = image::create<JsonExchangePort, Exchange>(
+                io, transfer::move(settlement), transfer::move(receiver));
             if (!exchange)
                 return complete<Result>(transfer::move(done), failure(FailureKind::unavailable));
             auto [where, inserted] = auxiliaries.emplace(id, nullptr);
@@ -1172,18 +1172,20 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
                                     return Converter::prepare_compact_http(c, request, current,
                                                                            root, markers);
                                 },
-                                true, Converter::compact_projection_purpose(&config)));
+                                true, Converter::compact_projection_purpose(&config),
+                                ProjectionUse::encode, false));
                     } else
                         transfer::install(
-                            &prepared, compact_projection.encode_with(
-                                           &config, cmd.request.get(), wire_storage.get(),
-                                           [this](ir::MessageRange segment) {
-                                               return validate_messages(&config, segment, features);
-                                           },
-                                           [](EndpointConfig const* c, ir::Json* root) {
-                                               return Converter::prepare_compact_http(c, root);
-                                           },
-                                           true));
+                            &prepared,
+                            compact_projection.encode_with(
+                                &config, cmd.request.get(), wire_storage.get(),
+                                [this](ir::MessageRange segment) {
+                                    return validate_messages(&config, segment, features);
+                                },
+                                [](EndpointConfig const* c, ir::Json* root) {
+                                    return Converter::prepare_compact_http(c, root);
+                                },
+                                true, ProjectionPurpose::ordinary, ProjectionUse::encode, false));
                 } else if constexpr (requires {
                                          Converter::encode_compact(&config, cmd.request.get(),
                                                                    &marker_count);
@@ -1257,7 +1259,7 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
                                 [mode = cmd.mode](EndpointConfig const* c, ir::Json* root) {
                                     return Converter::prepare_count_http(c, root, mode);
                                 },
-                                omit, purpose, use));
+                                omit, purpose, use, false));
                         if (use == ProjectionUse::inspect &&
                             std::holds_alternative<http::Request>(prepared))
                             raw_count_projection.reset();
@@ -1351,7 +1353,7 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
                                     [request](ProjectionDraft<Converter> draft) {
                                         return draft.describe(request);
                                     },
-                                    purpose);
+                                    purpose, false);
                             }
                         }
                         return Converter::describe_compact(&config, request);
@@ -1377,7 +1379,7 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
                 auto value = std::get<PreparedCount>(transfer::move(prepared));
                 auto op = CountOp{value.key};
                 return admit_auxiliary(transfer::move(done),
-                                       Outbound{transfer::move(value).request}, op);
+                                       Outbound{transfer::move(value).request}, op, {});
             } else if (cmd.kind == AuxKind::compact) {
                 auto prepared =
                     prepare_compact({std::exchange(cmd.request, {}), cmd.target_input_tokens,
@@ -1396,7 +1398,7 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
         template <class Done>
         portal::async_submission
         admit_auxiliary(Done done, Outbound wire, Operation operation,
-                        std::optional<std::uint64_t> compact_marker_count = {}) {
+                        std::optional<std::uint64_t> compact_marker_count) {
             if (!next_id || streams.size() + auxiliaries.size() >= 8)
                 return complete<AuxPrepareResult>(transfer::move(done),
                                                   failure(FailureKind::unavailable));
@@ -1432,9 +1434,9 @@ template <class Converter> Service* create_service(EndpointConfig config, IoPort
         binding);
     if (!ctx)
         return nullptr;
-    return storage::try_owner<ServiceAdapter<Backend>>(transfer::move(ctx)).release();
+    return Service::create<ServiceAdapter<Backend>>(transfer::move(ctx));
 }
 inline void destroy_service(Service* s) noexcept {
-    std::unique_ptr<Service> retired(s);
+    Service::destroy(s);
 }
 }

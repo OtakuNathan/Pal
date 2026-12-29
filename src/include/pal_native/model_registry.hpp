@@ -34,6 +34,14 @@ template <class R> class BoundInvocation final {
     using Call = lane::Invocation<R>;
     std::variant<std::error_code, Call> prepared_;
     bool new_work_;
+    template <class Handler> struct Callback {
+        LanePin<Generation> pin;
+        Handler handler;
+        void operator()(portal::async_result<R> result) noexcept {
+            detail::CallGuard callback_guard(pin.get());
+            handler(transfer::move(result));
+        }
+    };
 
   public:
     using result_type = R;
@@ -61,11 +69,7 @@ template <class R> class BoundInvocation final {
         detail::CallGuard guard(pin.get());
         auto call = std::get<Call>(
             std::exchange(prepared_, std::make_error_code(std::errc::operation_canceled)));
-        transfer::move(call).start([pin, handler = transfer::move(handler)](
-                                       portal::async_result<R> result) mutable noexcept {
-            detail::CallGuard callback_guard(pin.get());
-            handler(transfer::move(result));
-        });
+        transfer::move(call).start(Callback<Handler>{pin, transfer::move(handler)});
     }
 };
 class BoundService {
@@ -127,8 +131,12 @@ class Registry final {
                            std::filesystem::path strategy, std::string strategy_id,
                            BindingPolicyQuery) const noexcept;
     [[nodiscard]] RegistryValue<BindingPolicy>
+    describe_binding(std::filesystem::path image, BindingPolicyQuery query) const noexcept {
+        return describe_binding(transfer::move(image), transfer::move(query), {});
+    }
+    [[nodiscard]] RegistryValue<BindingPolicy>
     describe_binding(std::filesystem::path, BindingPolicyQuery,
-                     std::string expected_identity = {}) const noexcept;
+                     std::string expected_identity) const noexcept;
     using AccessSelection =
         std::variant<AccessSelectionResult, BoundInvocation<AccessSelectionResult>>;
     [[nodiscard]] AccessSelection on_user_selected(std::filesystem::path, ColdAccessSelection,

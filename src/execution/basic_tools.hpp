@@ -14,7 +14,7 @@ using Id = sidecar_host::Id;
 using Done = sidecar_host::Once<ToolFacetInvokeReply>;
 using execution::Retry;
 using ir::Effect;
-inline ToolFacetInvokeReply receipt(std::string text, Json payload, Effect effect = Effect::none) {
+inline ToolFacetInvokeReply receipt(std::string text, Json payload, Effect effect) {
     ToolFacetInvokeReply out;
     out.transport_ok = out.ok = true;
     out.provider_id.assign("execution");
@@ -24,10 +24,12 @@ inline ToolFacetInvokeReply receipt(std::string text, Json payload, Effect effec
     out.receipt.emplace(InvocationReceipt{InvocationKind::complete, effect});
     return out;
 }
+inline ToolFacetInvokeReply receipt(std::string text, Json payload) {
+    return receipt(transfer::move(text), transfer::move(payload), Effect::none);
+}
+
 inline ToolFacetInvokeReply reject(std::string code, std::string reason, std::string recovery,
-                                   Effect effect = Effect::not_started,
-                                   Retry retry = Retry::correct_input,
-                                   Json facts = Json::object()) {
+                                   Effect effect, Retry retry, Json facts) {
     bool rejected = effect == Effect::not_started;
     wire_json::put(&facts, "error_code", code);
     wire_json::put(&facts, "error", {{"code", code}, {"message", reason}});
@@ -40,6 +42,17 @@ inline ToolFacetInvokeReply reject(std::string code, std::string reason, std::st
         Json{{"code", transfer::move(code)}, {"recovery", transfer::move(recovery)}}.dump());
     return reply;
 }
+inline ToolFacetInvokeReply reject(std::string code, std::string reason, std::string recovery) {
+    return reject(transfer::move(code), transfer::move(reason), transfer::move(recovery),
+                  Effect::not_started, Retry::correct_input, Json::object());
+}
+
+inline ToolFacetInvokeReply reject(std::string code, std::string reason, std::string recovery,
+                                   Effect effect, Retry retry) {
+    return reject(transfer::move(code), transfer::move(reason), transfer::move(recovery),
+                  transfer::move(effect), transfer::move(retry), Json::object());
+}
+
 inline ToolFacetInvokeReply invalid(std::string detail) {
     return *invocation_failure("invalid_arguments", "execution", transfer::move(detail));
 }
@@ -54,10 +67,15 @@ inline bool number(Json const* object, std::string_view key, Id low, Id high) {
     return entry == object->end() ||
            (entry->is_number_unsigned() && entry->get<Id>() >= low && entry->get<Id>() <= high);
 }
-class ProcessHandle {
+class Child;
+class ProcessHandle final {
+    Child* const child_;
+    friend class Child;
+    explicit ProcessHandle(Child* child) noexcept : child_(child) {}
+
   public:
-    virtual void cancel() const noexcept = 0;
-    virtual ~ProcessHandle() = default;
+    ProcessHandle(ProcessHandle const&) = delete;
+    void cancel() const noexcept;
 };
 using CancelPort = lease::access::shared_access<ProcessHandle const>;
 std::optional<CancelPort> run_shell(Loop, Json, Done) noexcept;

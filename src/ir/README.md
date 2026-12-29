@@ -199,8 +199,11 @@ The scalar JSON lexer now exposes `pal_native/json_tokens.hpp`. It owns
 lexical syntax validation and the raw-NUL and byte boundary, and emits
 tokens to a synchronous `JsonTokenSink`. The existing canonical ordered
 DOM builder and the new compiled Responses envelope parser both consume
-this contract. The scanner is compiled in the common IR library rather
-than instantiated again inside each provider image. Sinks own their field,
+this contract. The shared IR library owns numeric and string decoding,
+UTF-8 validation and the SIMD classifiers. The bounded grammar binds
+each concrete sink through a C++20 concept and a single exclusive Lease.
+Selecting the classifier once per input keeps SIMD variants independent
+of sink types. The reference SAX path also binds the concrete sink. Sinks own their field,
 depth, node and duplicate-key obligations and return typed refusals.
 String values may be moved at the synchronous callback boundary; no
 retained pointer or string view to scanner storage crosses it. Future

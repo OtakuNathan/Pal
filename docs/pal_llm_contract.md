@@ -657,9 +657,12 @@ References:
 
 ## Model-facing LLM inspection
 
-`inspect_llm()` is the single indirect, parameterless LLM inspection tool. It
-always returns configured/effective endpoint IDs, a complete list of loaded
-enabled endpoints, current thinking, and process accounting summaries. Each
+`inspect_llm()` returns the active endpoint by default. If no endpoint is
+active the row list is empty. Use `endpoint_id` for one loaded enabled endpoint
+or `all_endpoints=true` for the complete catalogue. An unknown ID or a request
+for both an ID and the full list is rejected. The configured and effective IDs,
+`endpoint_count` (total loaded enabled endpoints), current thinking and process
+accounting summaries always describe the runtime, regardless of the filter. Each
 endpoint includes public model/provider/transport, capability and limit fields;
 only the selected endpoint's display label carries `(active)`. Endpoint IDs stay
 unchanged. No separate active-model capability object repeats that information.

@@ -1,4 +1,7 @@
 #pragma once
+#include "../include/pal_native/stdio_line.hpp"
+#include "pal_native/interop/uv/handle.hpp"
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "../history/turn_table.hpp"
 #include "../persistence/io.hpp"
@@ -15,15 +18,20 @@ struct Result {
     int code = 0;
     int cleanup = 0;
 };
-inline void report(Result result, std::size_t turns = 0) {
-    std::fprintf(
-        stderr,
-        "pal-diag {\"event\":\"resident_debug_dump\",\"stage\":\"%s\",\"code\":%d,\"cleanup\":%d,\"turns\":%zu}\n",
-        result.stage, result.code, result.cleanup, turns);
+inline void report(Result result, std::size_t turns) {
+    stdio::line(stderr, {"pal-diag {\"event\":\"resident_debug_dump\",\"stage\":\"", result.stage,
+                         "\",\"code\":", std::to_string(result.code),
+                         ",\"cleanup\":", std::to_string(result.cleanup),
+                         ",\"turns\":", std::to_string(turns), "}"});
 }
+inline void report(Result result) {
+    return report(transfer::move(result), 0);
+}
+
 inline Result publish(std::string root, std::string token) {
     using persistence::Descriptor;
-    Descriptor parent(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    Descriptor parent(::pal::native_v1::posix::open_file(root.c_str(), O_RDONLY | O_DIRECTORY |
+                                                                           O_NOFOLLOW | O_CLOEXEC));
     if (!parent.valid())
         return {"root", errno};
     auto data = persistence::open_child(parent.get(), "data", false);
@@ -34,8 +42,8 @@ inline Result publish(std::string root, std::string token) {
         return {"directory", dir.failure.system};
     auto fd = dir.value.get();
     auto name = ".resident-l1." + std::to_string(::getpid()) + "." + std::to_string(uv_hrtime());
-    Descriptor file(
-        ::openat(fd, name.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
+    Descriptor file(::pal::native_v1::posix::open_at(
+        fd, name.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
     if (!file.valid())
         return {"open", errno};
     int error = 0;
@@ -104,7 +112,7 @@ class Writer {
     }
     void submit(uv_loop_t* loop, Capture capture) {
         capture_.emplace(transfer::move(capture));
-        request_.data = this;
+        uv_req_set_data(interop::uv_request(&request_), this);
         auto code = uv_queue_work(
             loop, &request_,
             [](uv_work_t* req) {

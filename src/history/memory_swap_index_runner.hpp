@@ -12,7 +12,7 @@ namespace pal::native_v1::memory::swap_runner {
 struct Batch {
     std::string root, id, generation, provider, row;
     swap::Json profile;
-    std::unique_ptr<index_refresh::Operation> facet;
+    port::Owner<index_refresh::Operation> facet;
 };
 enum class Code { batch, terminal, refused, failed, unconfirmed };
 struct Result {
@@ -41,8 +41,7 @@ inline std::optional<Json> one(swap::Receipt const* receipt) {
         return {};
     return value;
 }
-inline Result refused(swap::Receipt receipt, std::string message,
-                      index_refresh::Code physical = index_refresh::Code::refused) {
+inline Result refused(swap::Receipt receipt, std::string message, index_refresh::Code physical) {
     return {receipt.extent == swap::Extent::unknown || physical == index_refresh::Code::unconfirmed
                 ? Code::unconfirmed
                 : Code::refused,
@@ -52,6 +51,10 @@ inline Result refused(swap::Receipt receipt, std::string message,
             transfer::move(receipt),
             physical};
 }
+inline Result refused(swap::Receipt receipt, std::string message) {
+    return refused(transfer::move(receipt), transfer::move(message), index_refresh::Code::refused);
+}
+
 inline std::optional<Json> parse_profile(std::string text, bool describe) {
     auto value = Json::parse(text, nullptr, false);
     if (!value.is_object() || value.size() != (describe ? 1u : 5u) || !value.contains("profile") ||
@@ -114,8 +117,8 @@ inline Result accept(Batch batch, Json report, std::string stamp) {
 // committed generation. Prepublication migration requires a separate
 // scoped source/target facet and cannot silently enter this runner.
 inline Result start(std::string root, std::string id, std::string stamp,
-                    std::unique_ptr<index_refresh::Operation> facet, bool resume = true,
-                    std::optional<swap::RecoverySelection> recovery = {}) {
+                    port::Owner<index_refresh::Operation> facet, bool resume,
+                    std::optional<swap::RecoverySelection> recovery) {
     using namespace detail;
     Json preparation{{"job_id", id}, {"resume", resume}};
     if (recovery) {
@@ -223,8 +226,7 @@ inline Result publish(Batch batch, index_refresh::Receipt physical, std::string 
                       index_refresh::Code::unconfirmed, transfer::move(stamp));
     return accept(transfer::move(batch), *transfer::move(value), transfer::move(stamp));
 }
-inline Result next(Batch batch, std::string stamp,
-                   std::unique_ptr<index_refresh::Dispatch>* dispatch) {
+inline Result next(Batch batch, std::string stamp, port::Owner<index_refresh::Dispatch>* dispatch) {
     auto admitted = detail::accept(transfer::move(batch), nullptr, stamp);
     if (!admitted.next)
         return admitted;

@@ -251,7 +251,7 @@ inline settings::Reply insert_initial_selection(sqlite3* db, std::string endpoin
 // Cold insertion only. Initial selection requires a separate single-use
 // admission; no existing active model, effort or secrets are changed.
 inline InsertOutcome insert_persisted(std::string path, ColdEndpointAdmission admission,
-                                      std::optional<InitialSelectionAdmission> selection = {}) {
+                                      std::optional<InitialSelectionAdmission> selection) {
     insert_detail::PendingInsert pending{transfer::move(admission).take()};
     const bool select = selection.has_value();
     if (select &&

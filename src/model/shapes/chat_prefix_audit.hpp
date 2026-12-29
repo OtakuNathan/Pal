@@ -115,7 +115,7 @@ class ChatPrefixAudit {
         return {};
     }
     ShapeStatus capture_span(std::optional<SpanEnd>* slot, std::size_t item, CacheDigest digest,
-                             std::string_view suffix = {}) {
+                             std::string_view suffix) {
         if (!digest.append(suffix))
             return cache_digest_refused();
         auto characters = raw_characters(digest.characters);
@@ -159,7 +159,7 @@ class ChatPrefixAudit {
         if (!row->array && row->item) {
             for (auto* span : {&context_, &draft_target_, &draft_row_})
                 if (*span && (*span)->item == *row->item)
-                    if (auto error = capture_span(&*span, *row->item, row->digest))
+                    if (auto error = capture_span(&*span, *row->item, row->digest, {}))
                         return error;
         }
         rolling_.restore(&row->digest);
@@ -167,7 +167,7 @@ class ChatPrefixAudit {
         return {};
     }
     ShapeStatus append_block(ir::Json const* block, ChatMarkerTargets targets,
-                             ir::Json const* raw = nullptr) {
+                             ir::Json const* raw) {
         auto* row = &*open_;
         if (!row->array || row->blocks == std::numeric_limits<std::size_t>::max())
             return invalid_shape_request("chat audit block extent");
@@ -206,8 +206,8 @@ class ChatPrefixAudit {
         return {};
     }
     ShapeStatus begin_row(ir::Json const* row, std::optional<std::size_t> item, bool mergeable,
-                          ChatMarkerTargets targets, ir::Json const* raw = nullptr,
-                          ir::WireComponent region = ir::WireComponent::history) {
+                          ChatMarkerTargets targets, ir::Json const* raw,
+                          ir::WireComponent region) {
         if (auto error = close_row())
             return error;
         if (!row->is_object() || actual_rows_ == std::numeric_limits<std::size_t>::max())
@@ -287,12 +287,12 @@ class ChatPrefixAudit {
     struct Supplement {
         ir::Json value;
         ShapeStatus row(ChatPrefixAudit* audit) const {
-            return audit->begin_row(&value, {}, false, {});
+            return audit->begin_row(&value, {}, false, {}, nullptr, ir::WireComponent::history);
         }
         ShapeStatus block(ChatPrefixAudit* audit) const {
             if (auto error = audit->diagnostics_.guidance_block(&value, audit->open_->region))
                 return error;
-            return audit->append_block(&value, {});
+            return audit->append_block(&value, {}, nullptr);
         }
     };
     ShapeStatus append_guidance() {
@@ -321,7 +321,8 @@ class ChatPrefixAudit {
     }
 
   public:
-    explicit ChatPrefixAudit(std::string guidance = {}) : guidance_(transfer::move(guidance)) {}
+    ChatPrefixAudit() = default;
+    explicit ChatPrefixAudit(std::string guidance) : guidance_(transfer::move(guidance)) {}
     bool leading() const noexcept {
         return leading_;
     }
@@ -346,7 +347,7 @@ class ChatPrefixAudit {
         return {};
     }
     ShapeStatus row(ir::Json const* row, bool mergeable, ChatMarkerTargets* targets,
-                    ir::Region prompt_region, ir::Json const* raw = nullptr) {
+                    ir::Region prompt_region, ir::Json const* raw) {
         auto region = diagnostic_region(prompt_region);
         auto role = row->find("role");
         if (role == row->end() || !role->is_string())
@@ -371,7 +372,7 @@ class ChatPrefixAudit {
                 for (auto block = (*content).cbegin(); block != (*content).cend(); ++block) {
                     if (auto error = diagnostics_.merged_block(&*block, open_->region, region))
                         return error;
-                    if (auto error = append_block(&*block, merged))
+                    if (auto error = append_block(&*block, merged, nullptr))
                         return error;
                 }
                 return span_end(*open_->item, merged, false);
@@ -424,7 +425,7 @@ class ChatPrefixAudit {
     }
     void observe(ir::MessageView message, ChatMarkerTargets targets) {
         index_->observe(message, targets.last,
-                        message.continuity_start() ? targets.first : std::nullopt);
+                        message.continuity_start() ? targets.first : std::nullopt, {});
         if (draft_target_)
             context_.emplace(*draft_target_);
         else if (draft_row_)
@@ -437,13 +438,9 @@ class ChatPrefixAudit {
         if (!index_)
             return;
         auto candidates = index_->possible_paths();
-        auto obsolete = std::ranges::remove_if(
-            points_,
-            [allowed = std::span(candidates)](MarkerPath path) {
-                return !std::ranges::binary_search(allowed, path);
-            },
-            &MarkerDigestPoint::path);
-        points_.erase(obsolete.begin(), obsolete.end());
+        retain_markers(&points_, [allowed = std::span(candidates)](MarkerPath path) {
+            return std::ranges::binary_search(allowed, path);
+        });
     }
     ShapeStatus freeze_units() {
         return diagnostics_.freeze();

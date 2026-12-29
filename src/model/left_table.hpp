@@ -239,7 +239,7 @@ class LeftTable {
                found->second.published->token == access.token;
     }
     std::variant<ir::FrozenLeftRef, LeftReceipt> resolve(LeftAccess access, ir::MessageBatch right,
-                                                         ir::ActiveInput active = {}) const {
+                                                         ir::ActiveInput active) const {
         auto found = values_.find(access.key);
         if (found == values_.end() || found->second.published->token != access.token ||
             !access.token)
@@ -257,6 +257,11 @@ class LeftTable {
                 return LeftReceipt{LeftCode::schema, "right overlaps frozen left identity"};
         return found->second.published->value;
     }
+    std::variant<ir::FrozenLeftRef, LeftReceipt> resolve(LeftAccess access,
+                                                         ir::MessageBatch right) const {
+        return resolve(transfer::move(access), transfer::move(right), {});
+    }
+
     LeftReceipt forget(LeftAccess access) noexcept {
         auto found = values_.find(access.key);
         if (!valid(&access.key))

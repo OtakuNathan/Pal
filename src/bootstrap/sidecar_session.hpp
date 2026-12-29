@@ -1,4 +1,6 @@
 #pragma once
+#include <pal_native/bind_once.hpp>
+#include "../include/pal_native/stdio_line.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "plugin_loop.hpp"
@@ -39,43 +41,104 @@ class Session final {
     using S = service::S;
     using Action = service::Action;
     Loop owner_;
-    mutable Declaration spec_;
+    Declaration spec_;
     std::function<void()> revoke_;
     transport::Demand demand_;
     using Views = std::vector<std::pair<Id, Json>>;
     std::function<Views()> published_;
-    mutable Id recovering_{};
-    mutable plugin_child::Child child_;
-    mutable transport::Channel channel_;
-    mutable transport::Socket transfer_;
+    Id recovering_{};
+    plugin_child::Child child_;
+    transport::Channel channel_;
+    transport::Socket transfer_;
     transport::Pair events_;
-    mutable Id attachment_{}, touched_{}, kill_by_{};
-    mutable std::vector<Notify> opening_, closing_;
+    Id attachment_{}, touched_{}, kill_by_{};
+    std::vector<Notify> opening_, closing_;
     // A fresh demand may arrive after idle eviction has started draining. It
     // never uses the retiring channel. Explicit retirement revokes the queue.
-    mutable std::optional<std::vector<Notify>> after_eviction_;
-    mutable int cleanup_error_{};
-    mutable std::size_t holds_{};
+    std::optional<std::vector<Notify>> after_eviction_;
+    int cleanup_error_{};
+    std::size_t holds_{};
     // Deadline sweeps run independently of the invocation queue. A management
     // probe can join a short sweep, but it may never wait out an actual tool.
-    mutable std::size_t sweeps_{};
-    mutable Id sweep_serial_{}, probe_until_{};
-    mutable std::optional<Notify> after_sweep_;
-    mutable std::set<std::string> deliveries_;
-    lease::access::shared_access<Session const> access_ =
-        lease::access::make_ro(std::as_const(*this));
+    std::size_t sweeps_{};
+    Id sweep_serial_{}, probe_until_{};
+    std::optional<Notify> after_sweep_;
+    std::set<std::string> deliveries_;
+    // Loop-local command surface. Peers retain a read lease on this
+    // endpoint, never the Session or the process and channel it owns.
+    class Contact final {
+        friend Session;
+        Session* const slot_;
+
+      public:
+        explicit Contact(Session* owner) noexcept : slot_(owner) {}
+        Contact(Contact const&) = delete;
+        std::string identity() const {
+            return slot_->identity();
+        }
+        Id attachment() const noexcept {
+            return slot_->attachment();
+        }
+        std::size_t pending_requests() const noexcept {
+            return slot_->pending_requests();
+        }
+        bool active() const noexcept {
+            return slot_->active();
+        }
+        bool unavailable() const noexcept {
+            return slot_->unavailable();
+        }
+        void activate(Notify done) const noexcept {
+            slot_->activate(transfer::move(done));
+        }
+        void retire(Notify done) const noexcept {
+            slot_->retire(transfer::move(done));
+        }
+        void begin_sweep() const noexcept {
+            slot_->begin_sweep();
+        }
+        void end_sweep() const noexcept {
+            slot_->end_sweep();
+        }
+        bool transfer(int fd, Id link) const noexcept {
+            return slot_->transfer(fd, link);
+        }
+        void hold() const noexcept {
+            slot_->hold();
+        }
+        void release() const noexcept {
+            slot_->release();
+        }
+        bool reserve(std::string token) const {
+            return slot_->reserve(transfer::move(token));
+        }
+        bool reserved(std::string token) const {
+            return slot_->reserved(transfer::move(token));
+        }
+        void settle(std::string token) const {
+            slot_->settle(transfer::move(token));
+        }
+        template <class M>
+        Id request(std::string body, transport::Deadline deadline,
+                   transport::ResponsePort done) const noexcept {
+            return slot_->request<M>(transfer::move(body), deadline, transfer::move(done));
+        }
+    } contact_{this};
+    lease::access::shared_access<Contact const> access_ =
+        lease::access::make_ro(std::as_const(contact_));
     void trace(char const* stage, int error) const noexcept {
-        std::fprintf(stderr, "plugin %s attachment %llu %s (%d)\n", spec_.id.c_str(),
-                     static_cast<unsigned long long>(attachment_), stage, error);
+        stdio::line(stderr,
+                    {"plugin ", spec_.id.c_str(), " attachment ", std::to_string(attachment_), " ",
+                     stage, " (", std::to_string(error), ")"});
     }
     static void complete(std::vector<Notify> pending, int code) noexcept {
         for (auto cb = pending.begin(); cb != pending.end(); ++cb)
             (*cb)(code);
     }
-    void wake(int rc) const noexcept {
+    void wake(int rc) noexcept {
         complete(std::exchange(opening_, {}), rc);
     }
-    void joined(int rc) const noexcept {
+    void joined(int rc) noexcept {
         kill_by_ = 0;
         auto error = std::exchange(cleanup_error_, 0);
         if (error || rc)
@@ -89,7 +152,7 @@ class Session final {
         lease::access::make_rw(opening_).assign(*transfer::move(waiting));
         spawn(child_.launch());
     }
-    void exited(plugin_child::Exit exit) const noexcept {
+    void exited(plugin_child::Exit exit) noexcept {
         if (exit.generation != child_.generation())
             return trace("stale exit", UV_EINVAL);
         auto step = child_.exited(exit.generation, owner_->now());
@@ -105,15 +168,15 @@ class Session final {
         if (!settling.empty())
             trace("unsettled deliveries", static_cast<int>(settling.size()));
         if (step.action == Action::delay) {
-            std::fprintf(stderr, "plugin %s attachment exited, retry delay %llu ms\n",
-                         spec_.id.c_str(), static_cast<unsigned long long>(step.delay_ms));
+            stdio::line(stderr, {"plugin ", spec_.id.c_str(), " attachment exited, retry delay ",
+                                 std::to_string(step.delay_ms), " ms"});
             auto retry = [self = access_](Id id) {
-                auto next = self->child_.retry(id, self->owner_->now());
+                auto next = self->slot_->child_.retry(id, self->slot_->owner_->now());
                 if (next.action == Action::spawn) {
-                    self->recovering_ = next.generation;
-                    self->spawn(next);
+                    self->slot_->recovering_ = next.generation;
+                    self->slot_->spawn(next);
                 } else
-                    self->trace("retry refused", static_cast<int>(next.code));
+                    self->slot_->trace("retry refused", static_cast<int>(next.code));
             };
             auto rc = owner_->submit(
                 [this, step](uv_loop_t* loop, plugin_child::Wake wake) noexcept {
@@ -133,14 +196,14 @@ class Session final {
             trace("exit transition refused", static_cast<int>(step.code));
         complete(transfer::move(failed), UV_ECONNRESET);
     }
-    void terminate() const noexcept {
+    void terminate() noexcept {
         if (!child_.pid())
             return;
         auto rc = child_.terminate(child_.generation(), SIGKILL);
         if (rc && rc != UV_ESRCH)
             trace("termination failed", rc);
     }
-    void broken(int rc) const noexcept {
+    void broken(int rc) noexcept {
         trace("activation failed", rc);
         auto failed = std::exchange(opening_, {});
         if (child_.state() == S::Starting) {
@@ -154,7 +217,7 @@ class Session final {
         }
         complete(transfer::move(failed), rc);
     }
-    void authenticated(Id id, transport::Response response) const noexcept {
+    void authenticated(Id id, transport::Response response) noexcept {
         if (id != attachment_ || child_.state() != S::Starting)
             return;
         auto* body = std::get_if<sidecar::Receipt>(&response);
@@ -174,12 +237,13 @@ class Session final {
             return (void)channel_.exchange<sidecar::Configure>(
                 *transfer::move(wire), spec_.activation_timeout,
                 transport::ResponsePort{[self = access_, id](auto answer) {
-                    if (id != self->attachment_ || self->child_.state() != S::Starting)
+                    if (id != self->slot_->attachment_ ||
+                        self->slot_->child_.state() != S::Starting)
                         return;
                     auto* ack = std::get_if<sidecar::Receipt>(&answer);
                     if (!ack || !ack->accepted || !ack->body.empty())
-                        return self->broken(UV_EPROTO);
-                    self->available();
+                        return self->slot_->broken(UV_EPROTO);
+                    self->slot_->available();
                 }});
         }
         if (spec_.contract.contains("tool_observations") || spec_.contract.contains("tasks")) {
@@ -195,47 +259,50 @@ class Session final {
             return (void)channel_.exchange<sidecar::Configure>(
                 msg.dump(), spec_.activation_timeout,
                 transport::ResponsePort{[self = access_, id](auto answer) {
-                    if (id != self->attachment_ || self->child_.state() != S::Starting)
+                    if (id != self->slot_->attachment_ ||
+                        self->slot_->child_.state() != S::Starting)
                         return;
                     auto* ack = std::get_if<sidecar::Receipt>(&answer);
                     if (!ack || !ack->accepted)
-                        return self->broken(UV_EPROTO);
-                    self->available();
+                        return self->slot_->broken(UV_EPROTO);
+                    self->slot_->available();
                 }});
         }
         if (recovering() && published_)
             return restore(published_());
         available();
     }
-    void restore(Views expected) const noexcept {
+    void restore(Views expected) noexcept {
         if (expected.empty())
             return available();
         auto revision = expected.back().first;
         channel_.exchange<sidecar::Projection>(
             Json{{"revision", revision}}.dump(), spec_.activation_timeout,
-            transport::ResponsePort{[self = access_, id = attachment_,
-                                     expected = transfer::move(expected)](auto response) mutable {
-                if (id != self->attachment_ || self->child_.state() != S::Starting)
-                    return;
-                auto* ack = std::get_if<sidecar::Receipt>(&response);
-                if (!ack || !ack->accepted ||
-                    Json::parse(ack->body, nullptr, false) != expected.back().second)
-                    return self->broken(UV_EPROTO);
-                expected.pop_back();
-                self->restore(std::exchange(expected, {}));
-            }});
+            transport::ResponsePort{ff_static::bind_once(
+                [self = access_, id = attachment_](auto expected, auto response) {
+                    if (id != self->slot_->attachment_ ||
+                        self->slot_->child_.state() != S::Starting)
+                        return;
+                    auto* ack = std::get_if<sidecar::Receipt>(&response);
+                    if (!ack || !ack->accepted ||
+                        Json::parse(ack->body, nullptr, false) != expected.back().second)
+                        return self->slot_->broken(UV_EPROTO);
+                    expected.pop_back();
+                    self->slot_->restore(std::exchange(expected, {}));
+                },
+                transfer::move(expected))});
     }
-    void available() const noexcept {
+    void available() noexcept {
         touched_ = owner_->now();
         if (child_.authenticate(child_.generation(), touched_).action != Action::available)
             return broken(UV_EINVAL);
         if (recovering()) {
-            std::fprintf(stderr, "plugin %s attachment restored\n", spec_.id.c_str());
+            stdio::line(stderr, {"plugin ", spec_.id.c_str(), " attachment restored"});
             recovering_ = 0;
         }
         wake(0);
     }
-    void handshake(Id id, transport::Response response) const noexcept {
+    void handshake(Id id, transport::Response response) noexcept {
         if (id != attachment_ || child_.state() != S::Starting)
             return;
         auto* hello = std::get_if<sidecar::Receipt>(&response);
@@ -243,10 +310,10 @@ class Session final {
             return broken(UV_EPROTO);
         channel_.exchange<sidecar::Describe>(
             {}, spec_.activation_timeout, transport::ResponsePort{[self = access_, id](auto desc) {
-                self->authenticated(id, transfer::move(desc));
+                self->slot_->authenticated(id, transfer::move(desc));
             }});
     }
-    void spawn(service::Step step) const noexcept {
+    void spawn(service::Step step) noexcept {
         if (step.action != Action::spawn)
             return wake(UV_EINVAL);
         attachment_ = owner_->issue();
@@ -278,7 +345,7 @@ class Session final {
         if (auto rc = owner_->submit(
                 [this, step](uv_loop_t* loop, plugin_child::Launch spec) noexcept {
                     return child_.spawn(loop, step, transfer::move(spec),
-                                        [self = access_](auto exit) { self->exited(exit); });
+                                        [self = access_](auto exit) { self->slot_->exited(exit); });
                 },
                 std::get<plugin_child::Launch>(transfer::move(plan))))
             return broken(rc);
@@ -286,10 +353,10 @@ class Session final {
         channel_.exchange<sidecar::Handshake>(
             spec_.id, spec_.activation_timeout,
             transport::ResponsePort{[self = access_, id = attachment_](auto hello) {
-                self->handshake(id, transfer::move(hello));
+                self->slot_->handshake(id, transfer::move(hello));
             }});
     }
-    void shutdown(transport::Response result) const noexcept {
+    void shutdown(transport::Response result) noexcept {
         if (child_.state() != S::Stopping)
             return;
         auto* drain = std::get_if<sidecar::Receipt>(&result);
@@ -300,18 +367,19 @@ class Session final {
         channel_.exchange<sidecar::Shutdown>(
             {}, 1500, transport::ResponsePort{[self = access_](transport::Response reply) {
                 auto* ack = std::get_if<sidecar::Receipt>(&reply);
-                if (self->child_.state() != S::Stopping)
+                if (self->slot_->child_.state() != S::Stopping)
                     return;
                 if (!ack || !ack->accepted) {
-                    self->cleanup_error_ = UV_EIO;
-                    return self->terminate();
+                    self->slot_->cleanup_error_ = UV_EIO;
+                    return self->slot_->terminate();
                 }
-                self->kill_by_ = self->owner_->now() + self->spec_.shutdown_timeout;
+                self->slot_->kill_by_ =
+                    self->slot_->owner_->now() + self->slot_->spec_.shutdown_timeout;
             }});
     }
 
   public:
-    Session(Loop owner, Declaration spec, std::function<void()> revoke = {})
+    Session(Loop owner, Declaration spec, std::function<void()> revoke)
         : owner_(transfer::move(owner)), spec_(transfer::move(spec)),
           revoke_(transfer::move(revoke)) {
         if (spec_.contract.contains("tool_observations") || spec_.contract.contains("tasks")) {
@@ -322,7 +390,10 @@ class Session final {
             }
         }
     }
-    bool replace(Declaration spec) const noexcept {
+    Session(Loop owner, Declaration spec)
+        : Session(transfer::move(owner), transfer::move(spec), {}) {}
+
+    bool replace(Declaration spec) noexcept {
         if (!dormant() || !opening_.empty() || !closing_.empty() || holds_ ||
             !deliveries_.empty() || spec.id != spec_.id)
             return false;
@@ -360,7 +431,7 @@ class Session final {
     Id attachment() const noexcept {
         return attachment_;
     }
-    auto pending_requests() const noexcept {
+    std::size_t pending_requests() const noexcept {
         return channel_.pending();
     }
     bool active() const noexcept {
@@ -375,7 +446,7 @@ class Session final {
     auto port() const noexcept {
         return access_;
     }
-    void activate(Notify done) const noexcept {
+    void activate(Notify done) noexcept {
         if (active()) {
             touched_ = owner_->now();
             return done(0);
@@ -397,7 +468,7 @@ class Session final {
     Json admitted() const {
         return spec_.contract;
     }
-    void retire(Notify done, bool idle = false) const noexcept {
+    void retire(Notify done, bool idle) noexcept {
         if (dormant())
             return done(0);
         closing_.push_back(transfer::move(done));
@@ -422,19 +493,23 @@ class Session final {
             return terminate();
         channel_.exchange<sidecar::Drain>({}, 1500,
                                           transport::ResponsePort{[self = access_](auto reply) {
-                                              self->shutdown(transfer::move(reply));
+                                              self->slot_->shutdown(transfer::move(reply));
                                           }});
     }
-    void begin_sweep() const noexcept {
+    void retire(Notify done) noexcept {
+        return retire(transfer::move(done), false);
+    }
+
+    void begin_sweep() noexcept {
         ++sweeps_;
         ++sweep_serial_;
     }
-    Notify take_probe() const noexcept {
+    Notify take_probe() noexcept {
         auto pending = after_sweep_->take();
         after_sweep_.reset();
         return pending;
     }
-    void end_sweep() const noexcept {
+    void end_sweep() noexcept {
         if (!sweeps_)
             return trace("unmatched deadline sweep", UV_EINVAL);
         if (!--sweeps_ && after_sweep_) {
@@ -444,7 +519,7 @@ class Session final {
             probe(transfer::move(done), false, probe_until_);
         }
     }
-    void probe(Notify done, bool eviction = false, Id until = 0) const noexcept {
+    void probe(Notify done, bool eviction, Id until) noexcept {
         if (dormant() || child_.state() == S::Failed || child_.state() == S::Waiting)
             return done(0);
         if (!active() || holds_ || !deliveries_.empty())
@@ -464,22 +539,29 @@ class Session final {
                            : std::string{};
         channel_.exchange<sidecar::ProbeIdle>(
             transfer::move(silence), 1500,
-            transport::ResponsePort{[self = access_, prev, eviction, until, sweep = sweep_serial_,
-                                     done = transfer::move(done)](
-                                        transport::Response response) mutable {
-                auto* reply = std::get_if<sidecar::Receipt>(&response);
-                if (!reply || !reply->accepted || (reply->body != "true" && reply->body != "false"))
-                    return done(UV_EPROTO);
-                if (!eviction && self->sweep_serial_ != sweep && self->active() &&
-                    self->owner_->now() < until)
-                    return self->probe(done.take(), false, until);
-                done(reply->body == "true" && self->active() && !self->channel_.pending() &&
-                             !self->holds_ && self->deliveries_.empty() && self->touched_ == prev
-                         ? 0
-                         : UV_EBUSY);
-            }});
+            transport::ResponsePort{ff_static::bind_once(
+                [self = access_, prev, eviction, until,
+                 sweep = sweep_serial_](auto done, transport::Response response) {
+                    auto* reply = std::get_if<sidecar::Receipt>(&response);
+                    if (!reply || !reply->accepted ||
+                        (reply->body != "true" && reply->body != "false"))
+                        return done(UV_EPROTO);
+                    if (!eviction && self->slot_->sweep_serial_ != sweep && self->slot_->active() &&
+                        self->slot_->owner_->now() < until)
+                        return self->slot_->probe(done.take(), false, until);
+                    done(reply->body == "true" && self->slot_->active() &&
+                                 !self->slot_->channel_.pending() && !self->slot_->holds_ &&
+                                 self->slot_->deliveries_.empty() && self->slot_->touched_ == prev
+                             ? 0
+                             : UV_EBUSY);
+                },
+                transfer::move(done))});
     }
-    void tick(bool serving = false) const noexcept {
+    void probe(Notify done) noexcept {
+        return probe(transfer::move(done), false, 0);
+    }
+
+    void tick(bool serving) noexcept {
         Id now = owner_->now();
         if (after_sweep_ && now >= probe_until_)
             take_probe()(UV_EBUSY);
@@ -502,17 +584,22 @@ class Session final {
         touched_ = now;
         probe(Notify{[self = access_](int rc) {
                   if (!rc)
-                      self->retire(Notify{[self](int status) {
-                                       if (status)
-                                           self->trace("idle retirement failed", status);
-                                   }},
-                                   true);
+                      self->slot_->retire(Notify{[self](int status) {
+                                              if (status)
+                                                  self->slot_->trace("idle retirement failed",
+                                                                     status);
+                                          }},
+                                          true);
                   else if (rc != UV_EBUSY)
-                      self->trace("idle probe failed", rc);
+                      self->slot_->trace("idle probe failed", rc);
               }},
-              true);
+              true, 0);
     }
-    bool transfer(int descriptor, Id link, bool staging = false) const noexcept {
+    void tick() noexcept {
+        return tick(false);
+    }
+
+    bool transfer(int descriptor, Id link, bool staging) noexcept {
         if ((!active() && !(staging && child_.state() == S::Starting)) || !transfer_ ||
             descriptor < 0 || !link || channel_.pending() >= 32)
             return false;
@@ -521,11 +608,13 @@ class Session final {
         auto label = std::to_string(link);
         iovec bytes{label.data(), label.size()};
         alignas(cmsghdr) unsigned char control[CMSG_SPACE(sizeof(int))]{};
-        msghdr m{};
-        m.msg_iov = &bytes;
-        m.msg_iovlen = 1;
-        m.msg_control = control;
-        m.msg_controllen = sizeof(control);
+        msghdr m{.msg_name = nullptr,
+                 .msg_namelen = 0,
+                 .msg_iov = &bytes,
+                 .msg_iovlen = 1,
+                 .msg_control = control,
+                 .msg_controllen = sizeof(control),
+                 .msg_flags = 0};
         // One SCM_RIGHTS item. CMSG_LEN(0) includes native header padding.
         static_assert(sizeof(cmsghdr) <= CMSG_LEN(0));
         static_assert(CMSG_LEN(0) + sizeof(int) <= sizeof(control));
@@ -545,40 +634,44 @@ class Session final {
         } while (n < 0 && errno == EINTR);
         return n == static_cast<ssize_t>(label.size());
     }
-    void hold() const noexcept {
+    bool transfer(int descriptor, Id link) noexcept {
+        return transfer(descriptor, transfer::move(link), false);
+    }
+
+    void hold() noexcept {
         ++holds_;
     }
-    void release() const noexcept {
+    void release() noexcept {
         if (!holds_)
             return trace("unmatched release", UV_EINVAL);
         --holds_;
         touched_ = owner_->now();
     }
-    bool reserve(std::string token) const {
+    bool reserve(std::string token) {
         return active() && deliveries_.insert(transfer::move(token)).second;
     }
-    bool reserved(std::string token) const {
+    bool reserved(std::string token) {
         return deliveries_.contains(token);
     }
-    void settle(std::string token) const {
+    void settle(std::string token) {
         deliveries_.erase(token);
     }
     template <class M>
     Id request(std::string body, transport::Deadline timeout,
-               transport::ResponsePort done) const noexcept {
+               transport::ResponsePort done) noexcept {
         if (!active()) {
             done(transport::Trouble{UV_ENOTCONN, transport::wire::errc::transport_failed, false});
             return 0;
         }
         touched_ = owner_->now();
-        return channel_.exchange<M>(
-            transfer::move(body), timeout,
-            transport::ResponsePort{[self = access_, done = transfer::move(done)](
-                                        transport::Response response) mutable {
-                self->touched_ = self->owner_->now();
-                done(transfer::move(response));
-            }});
+        return channel_.exchange<M>(transfer::move(body), timeout,
+                                    transport::ResponsePort{ff_static::bind_once(
+                                        [self = access_](auto done, transport::Response response) {
+                                            self->slot_->touched_ = self->slot_->owner_->now();
+                                            done(transfer::move(response));
+                                        },
+                                        transfer::move(done))});
     }
 };
-using Endpoint = lease::access::shared_access<Session const>;
+using Endpoint = decltype(std::declval<Session const>().port());
 }

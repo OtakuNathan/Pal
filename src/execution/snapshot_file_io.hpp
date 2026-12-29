@@ -1,4 +1,6 @@
 #pragma once
+#include "../include/pal_native/stdio_line.hpp"
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "snapshot_ledger.hpp"
 #include "pal_native/transfer.hpp"
 #include "snapshot_file_failure.hpp"
@@ -26,8 +28,11 @@ template <class T> struct Outcome {
     Failure failure{};
     T value{};
 };
-inline Failure system_failure(FileStage stage, int error = errno) noexcept {
+inline Failure system_failure(FileStage stage, int error) noexcept {
     return {FileCode::system, stage, error, 0};
+}
+inline Failure system_failure(FileStage stage) noexcept {
+    return system_failure(stage, errno);
 }
 inline Failure crypto_failure() noexcept {
     return {FileCode::crypto, FileStage::digest, 0, 0};
@@ -67,7 +72,8 @@ class Descriptor {
     Descriptor& operator=(Descriptor&&) = delete;
     ~Descriptor() {
         if (auto error = close())
-            std::fprintf(stderr, "native snapshot descriptor cleanup failed (%d)\n", error);
+            stdio::line(stderr, {"native snapshot descriptor cleanup failed (",
+                                 std::to_string(error), ")"});
     }
     [[nodiscard]] int get() const noexcept {
         return fd_;
@@ -148,7 +154,8 @@ class OpenWriter final {
     OpenWriter& operator=(OpenWriter const&) = delete;
     ~OpenWriter() {
         if (auto error = cleanup())
-            std::fprintf(stderr, "native snapshot unpublished file cleanup failed (%d)\n", error);
+            stdio::line(stderr, {"native snapshot unpublished file cleanup failed (",
+                                 std::to_string(error), ")"});
     }
     static Opened open(OpenRequest request) {
         if (!valid_identity(request.identity) || !root_valid(request.root))
@@ -160,8 +167,8 @@ class OpenWriter final {
             return {system_failure(FileStage::directory, parents_error.value())};
         if (::mkdir(request.root.c_str(), 0700) != 0 && errno != EEXIST)
             return {system_failure(FileStage::directory)};
-        Descriptor directory(
-            ::open(request.root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+        Descriptor directory(::pal::native_v1::posix::open_file(
+            request.root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
         if (directory.get() < 0)
             return {system_failure(FileStage::directory)};
         return open_in(transfer::move(directory), transfer::move(request));
@@ -173,8 +180,9 @@ class OpenWriter final {
         if (!digest || EVP_DigestInit_ex(digest.get(), EVP_sha256(), nullptr) != 1)
             return {crypto_failure()};
         auto pending = request.identity + ".pending";
-        Descriptor file(::openat(directory.get(), pending.c_str(),
-                                 O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
+        Descriptor file(::pal::native_v1::posix::open_at(
+            directory.get(), pending.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW,
+            0600));
         if (file.get() < 0)
             return {system_failure(FileStage::open)};
         return {{},
@@ -263,7 +271,8 @@ inline Failure remove_snapshot(std::string root, Ref ref) {
     if (!valid_identity(ref.id) || ref.path != root + "/" + ref.id + ".txt" ||
         root.find('\0') != std::string::npos)
         return {FileCode::invalid, FileStage::unlink};
-    Descriptor directory(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    Descriptor directory(::pal::native_v1::posix::open_file(
+        root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     if (directory.get() < 0)
         return errno == ENOENT ? Failure{} : system_failure(FileStage::directory);
     auto name = ref.id + ".txt";

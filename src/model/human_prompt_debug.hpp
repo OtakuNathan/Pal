@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "pal_native/model_host_values.hpp"
@@ -30,7 +31,8 @@ inline PromptDebugCode append(std::string text) {
         return refused();
     if (::mkdir(directory.c_str(), 0700) && errno != EEXIST)
         return refused();
-    int parent = ::open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    int parent = ::pal::native_v1::posix::open_file(directory.c_str(), O_RDONLY | O_DIRECTORY |
+                                                                           O_CLOEXEC | O_NOFOLLOW);
     if (parent < 0)
         return refused();
     struct stat info{};
@@ -38,8 +40,9 @@ inline PromptDebugCode append(std::string text) {
         ::close(parent);
         return refused();
     }
-    int fd = ::openat(parent, "pal.log",
-                      O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
+    int fd = ::pal::native_v1::posix::open_at(
+        parent, "pal.log", O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK,
+        0600);
     int parent_close = ::close(parent);
     if (fd < 0)
         return refused();

@@ -16,7 +16,7 @@ inline Decision priced(Tokens estimate, Tokens target, Tokens threshold, Tokens 
     return {Code::ok, estimate, premium ? physical : target, premium};
 }
 inline Admission admit(AdmissionBasis basis, Tokens estimate, Tokens target,
-                       unsigned estimate_high = 0) noexcept {
+                       unsigned estimate_high) noexcept {
     return {target != 0 && (estimate_high != 0 || estimate > target), basis};
 }
 struct MeasuredBudget {
@@ -66,7 +66,7 @@ inline Planned choose_count(BoundedBudget bounded) noexcept {
                            result.premium,
                            CountAction::local,
                            {},
-                           admit(admission, result.estimate, result.target)}};
+                           admit(admission, result.estimate, result.target, 0)}};
 }
 inline constexpr auto preflight_policy =
     flux_foundry::make_blueprint<MeasuredBudget, Reply>() | flux_foundry::transform(&bind_limits) |
@@ -106,7 +106,7 @@ inline CountSettlement settle_provider_count(CountTerms terms, Tokens count) noe
             decision.premium,
             0,
             {},
-            admit(terms.admission, count, decision.target)};
+            admit(terms.admission, count, decision.target, 0)};
 }
 inline Decision settle_budget(CountResult result) noexcept {
     auto t = result.terms;

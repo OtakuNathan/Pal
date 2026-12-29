@@ -1,8 +1,13 @@
+#include "../include/pal_native/stdio_line.hpp"
+#include "pal_native/interop/uv/thread/start.hpp"
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include <utility>
 #include <span>
 #include <pal_native/static_flow.hpp>
+#include <pal_native/bind_once.hpp>
+#include <pal_native/loop_commands.hpp>
 #include <pal_native/interop/uv/handle.hpp>
 #include <pal_native/storage/owner.hpp>
 #include <pal_native/drain.hpp>
@@ -68,9 +73,9 @@ void discard_observation(ir::SnapshotRef ref, std::string root) {
          std::exchange(ref.digest, {}), ref.size_bytes, std::exchange(ref.origin_call_id, {}),
          transfer::move(ref).coverage});
     if (!removed.ok())
-        std::fprintf(stderr,
-                     "pal-diag {\"event\":\"observation_snapshot_cleanup_failed\",\"errno\":%d}\n",
-                     removed.system_error);
+        stdio::line(stderr,
+                    {"pal-diag {\"event\":\"observation_snapshot_cleanup_failed\",\"errno\":",
+                     std::to_string(removed.system_error), "}"});
 }
 }
 namespace pal::native_v1::bootstrap {
@@ -302,21 +307,25 @@ void attach_spill(ToolCallResult* out, std::optional<execution::snapshots::Ref> 
     auto prev_commit = std::exchange(out->commit_delivery, {});
     lease::access::make_rw(out->commit_delivery)
         .assign(std::function<bool()>{[prev_commit = transfer::move(prev_commit), path = ref.path,
-                                       bytes = ref.size]() mutable noexcept {
+                                       bytes = ref.size]() noexcept {
             struct stat details{};
             return ::lstat(path.c_str(), &details) == 0 && S_ISREG(details.st_mode) &&
                    details.st_size >= 0 && static_cast<std::uint64_t>(details.st_size) == bytes &&
                    (!prev_commit || prev_commit());
         }});
-    auto prev_abort = std::exchange(out->abort_delivery, {});
-    lease::access::make_rw(out->abort_delivery)
-        .assign(std::function<bool()>{[prev_abort = transfer::move(prev_abort),
-                                       ref = transfer::move(ref)]() mutable noexcept {
+    struct Discard {
+        std::function<bool()> previous;
+        execution::snapshots::Ref ref;
+        bool operator()() noexcept {
             auto root = std::filesystem::path(ref.path).parent_path().string();
             auto removed =
                 snapshot_files::remove_snapshot(transfer::move(root), std::exchange(ref, {}));
-            return (!prev_abort || prev_abort()) && removed.ok();
-        }});
+            return (!previous || previous()) && removed.ok();
+        }
+    };
+    auto previous = std::exchange(out->abort_delivery, {});
+    lease::access::make_rw(out->abort_delivery)
+        .assign(std::function<bool()>{Discard{transfer::move(previous), transfer::move(ref)}});
 }
 
 // Prompt material is indivisible. Admission precedes both publication and
@@ -335,25 +344,28 @@ bool prompt_fits(std::span<history::ToolContextBody const> contexts) noexcept {
 // Charge body and attached output to one invocation. Snapshot
 // references, recovery guidance and delivery metadata sit outside the budget.
 void budget_receipt(ToolCallResult* out, std::size_t limit, std::string_view root,
-                    ContentPurpose purpose = ContentPurpose::tool_output) {
+                    ContentPurpose purpose) {
     if (!limit)
         return;
-    auto publish = [out, root, remaining = limit](std::string* text) mutable {
+    auto publish = [out, root](std::string* text, std::size_t remaining) -> std::size_t {
         if (text->empty())
-            return;
+            return remaining;
         if (execution::prefix_bytes(*text, remaining) == text->size()) {
-            remaining -= execution::catalog_text_detail::scalar_count(*text);
-            return;
+            return remaining - execution::catalog_text_detail::scalar_count(*text);
         }
+        // The random snapshot handle and the clipped preview are presentation only.
+        // Preserve facet-supplied comparison text when present.
+        if (text == &out->result.value.content && !out->stagnation_text)
+            out->stagnation_text.emplace(*text);
         auto receipt = execution::spill_or_clamp(std::exchange(*text, {}), remaining, root);
-        remaining = 0;
         text->assign(std::exchange(receipt.text, {}));
         attach_spill(out, transfer::move(receipt).capture);
+        return 0;
     };
-    publish(&out->result.value.content);
+    auto remaining = publish(&out->result.value.content, limit);
     if (purpose == ContentPurpose::tool_output)
         for (auto body = out->contexts.begin(); body != out->contexts.end(); ++body)
-            publish(&body->content);
+            remaining = publish(&body->content, remaining);
 }
 
 std::string make_signature(ir::ToolDefinition const* def) {
@@ -365,7 +377,7 @@ std::string make_signature(ir::ToolDefinition const* def) {
 
 // Only local schema facts belong in a suggestion. Never copy defaults,
 // enumerated values, examples or a provider's pre-rendered signature.
-std::string hint_type(ir::Json const* schema, unsigned depth = 0) {
+std::string hint_type(ir::Json const* schema, unsigned depth) {
     if (!schema->is_object() || depth >= 8)
         return "value";
     std::vector<std::string> kinds;
@@ -409,7 +421,7 @@ std::string hint_signature(execution::AliasEntry const* target, ir::Json const* 
     std::string out = direct ? target->alias + "("
                              : "call_tool(name=" + ir::Json(target->alias).dump() + ", args={";
     if (schema->contains("type") && (*schema)["type"] != "object")
-        out += hint_type(schema);
+        out += hint_type(schema, 0);
     else if (auto fields = schema->find("properties");
              fields != schema->end() && fields->is_object()) {
         auto required = schema->find("required");
@@ -434,7 +446,7 @@ std::string hint_signature(execution::AliasEntry const* target, ir::Json const* 
                     ? name
                     : ir::Json(name).dump();
             out += optional ? "?: " : ": ";
-            out += hint_type(&((*fields)[name]));
+            out += hint_type(&((*fields)[name]), 0);
         }
     }
     return out + (direct ? ")" : "})");
@@ -520,7 +532,7 @@ std::string_view failure_instruction(ir::Effect effect, execution::Retry retry) 
     return "Check the reported condition first. Retry only once it has cleared.";
 }
 
-void append_model_metadata(ToolCallResult* out, std::string_view metadata_json = {}) {
+void append_model_metadata(ToolCallResult* out, std::string_view metadata_json) {
     const auto receipt = out->receipt;
     const bool failure = !out->result.value.ok && receipt.has_value();
     if (metadata_json.empty() && !failure)
@@ -593,9 +605,7 @@ struct ResultLabel {
     std::string call_id, tool_name;
 };
 ToolCallResult make_error_result(ResultLabel req, std::string code, std::string message,
-                                 std::string retry = "correct_input",
-                                 std::string provider_id = "native.execution",
-                                 ir::Effect effect = ir::Effect::none) {
+                                 std::string retry, std::string provider_id, ir::Effect effect) {
     using Retry = execution::Retry;
     if (retry == "correct_input" &&
         (code == "unavailable" || code == "catalog_error" || code == "invalid_contract"))
@@ -635,9 +645,24 @@ ToolCallResult make_error_result(ResultLabel req, std::string code, std::string 
     out.provider_id.assign(transfer::move(provider_id));
     return out;
 }
+ToolCallResult make_error_result(ResultLabel req, std::string code, std::string message) {
+    return make_error_result(transfer::move(req), transfer::move(code), transfer::move(message),
+                             "correct_input", "native.execution", ir::Effect::none);
+}
 
-ToolCallResult make_ok_result(ResultLabel req, ir::Json structured,
-                              std::string provider_id = "native.execution") {
+ToolCallResult make_error_result(ResultLabel req, std::string code, std::string message,
+                                 std::string retry) {
+    return make_error_result(transfer::move(req), transfer::move(code), transfer::move(message),
+                             transfer::move(retry), "native.execution", ir::Effect::none);
+}
+
+ToolCallResult make_error_result(ResultLabel req, std::string code, std::string message,
+                                 std::string retry, std::string provider_id) {
+    return make_error_result(transfer::move(req), transfer::move(code), transfer::move(message),
+                             transfer::move(retry), transfer::move(provider_id), ir::Effect::none);
+}
+
+ToolCallResult make_ok_result(ResultLabel req, ir::Json structured, std::string provider_id) {
     auto dumped = structured.dump();
     ToolCallResult out;
     out.result.value.call_id.assign(std::exchange(req.call_id, {}));
@@ -651,6 +676,9 @@ ToolCallResult make_ok_result(ResultLabel req, ir::Json structured,
     out.provider_id.assign(transfer::move(provider_id));
     return out;
 }
+ToolCallResult make_ok_result(ResultLabel req, ir::Json structured) {
+    return make_ok_result(transfer::move(req), transfer::move(structured), "native.execution");
+}
 
 // A stable FF worker lane for the optional physical language facet.
 // No per-invocation thread creation; its executor drains before thread join.
@@ -661,8 +689,7 @@ class FacetWorkerLane {
     std::binary_semaphore ready_{0};
     int error_ = UV_EINVAL;
     bool started_ = false;
-    static void entry(void* raw) noexcept {
-        auto* self = static_cast<FacetWorkerLane*>(raw);
+    static void entry(FacetWorkerLane* self) noexcept {
         auto status = uv_loop_init(&self->loop_);
         if (status) {
             self->error_ = status;
@@ -685,7 +712,7 @@ class FacetWorkerLane {
 
   public:
     FacetWorkerLane() noexcept {
-        auto status = uv_thread_create(&thread_, entry, this);
+        auto status = interop::start_thread<FacetWorkerLane, entry>(&thread_, this);
         if (status) {
             error_ = status;
             return;
@@ -713,32 +740,30 @@ class FacetWorkerLane {
 };
 
 struct DeliveryPin;
-struct FacetState;
-using FacetAccess = lease::access::shared_access<FacetState const, lease::access::shared>;
 struct FacetState {
     // The host owns the service while mounted. If the host disappears before
     // quiescence, the outstanding FF drain owns the final release. The last
     // ticket takes the owner out before running callbacks or destroying ports.
-    mutable std::unique_ptr<FacetState> drain;
-    mutable std::unique_ptr<ToolFacet> facet;
-    mutable std::unique_ptr<FacetWorkerLane> worker;
-    explicit FacetState(std::unique_ptr<ToolFacet> endpoint)
+    std::unique_ptr<FacetState> drain;
+    port::Owner<ToolFacet> facet;
+    std::unique_ptr<FacetWorkerLane> worker;
+    explicit FacetState(port::Owner<ToolFacet> endpoint)
         : facet(transfer::move(endpoint)),
           worker(facet ? storage::try_owner<FacetWorkerLane>() : nullptr) {}
     detail::Notification retired;
     bool alive() const noexcept {
         return !retired.sent();
     }
-    mutable flux_foundry::detail::close_gate calls;
+    flux_foundry::detail::close_gate calls;
     // Only the owner loop mutates the ledger. Workers use the physical ports.
-    mutable std::vector<std::function<void()>> waiters;
+    std::vector<std::function<void()>> waiters;
     // The owner loop accounts for accepted calls, including jobs still queued
     // on the worker and delivery handles retained by history publication.
     struct Pins {
         std::size_t count{}, deadlines{};
         std::function<void(std::uint64_t)> retired;
     };
-    mutable std::map<std::uint64_t, Pins> pins;
+    std::map<std::uint64_t, Pins> pins;
     // Owner-loop delivery handles may outlive their original admission and
     // submit settlement while the FF gate is already closed to new invocations.
     struct Reservation {
@@ -752,13 +777,8 @@ struct FacetState {
             : token(transfer::move(value)), check_snapshot(transfer::move(check)),
               remove_snapshot(transfer::move(remove)) {}
     };
-    mutable std::list<Reservation> reservations;
-    mutable std::size_t deliveries{};
-    void end_turn(std::string turn_id) const noexcept {
-        if (facet)
-            (void)facet->lifecycle(ToolFacetLifecycleKind::end_turn, turn_id);
-        discard_transforms(turn_id);
-    }
+    std::list<Reservation> reservations;
+    std::size_t deliveries{};
     bool active_invocations() const noexcept {
         return read_range::any(pins.cbegin(), pins.cend(), [](auto const* pin) {
             return pin->second.count != pin->second.deadlines;
@@ -768,102 +788,177 @@ struct FacetState {
         return calls.drained() && !deliveries;
     }
     using TransformKey = std::pair<std::string, std::string>;
-    mutable std::map<TransformKey, ToolFacetInvokeRequest> suspended;
-    FacetAccess access = lease::access::make_ro<lease::access::shared>(std::as_const(*this));
-    // Only the loop grants a pin. Workers use the protected ports while
-    // their pin is live, never borrowing the owning pointers themselves.
-    bool available() const noexcept {
-        return worker && !calls.closing();
-    }
-    bool mounted() const noexcept {
-        return bool(facet);
-    }
-    bool submit(flux_foundry::task_wrapper_sbo task) const noexcept {
-        return worker && worker->submit(transfer::move(task));
-    }
-    bool asynchronous_delivery() const noexcept {
-        return facet && facet->asynchronous_delivery();
-    }
-    bool settle_delivery(std::string token, ToolFacetDeliveryAction action) const noexcept {
-        return facet && facet->settle_delivery(transfer::move(token), action);
-    }
-    void start_delivery(std::string token, ToolFacetDeliveryAction action,
-                        FacetReplyOwner<int> port) const noexcept {
-        facet->start_delivery(transfer::move(token), action, transfer::move(port));
-    }
-    void invoke(ToolFacetInvokeRequest req, ToolReplyOwner port) const noexcept {
-        facet->start(transfer::move(req), transfer::move(port));
-    }
-    void recall(recall_tool::Work item, ToolReplyOwner port) const noexcept {
-        worker->start_recall(transfer::move(item), transfer::move(port));
-    }
-    void bind(ToolBindingWork item, FacetReplyOwner<ToolBindingOutcome> port) const noexcept {
-        facet->start_bindings(transfer::move(item), transfer::move(port));
-    }
-    void deadline(std::uint64_t generation, channel::TaskDestinations routes,
-                  DeadlineReplyOwner port) const noexcept {
-        facet->start_deadline(generation, transfer::move(routes), transfer::move(port));
-    }
-    void control(std::uint64_t generation, std::string wire,
-                 ControlReplyOwner port) const noexcept {
-        facet->start_control(generation, transfer::move(wire), transfer::move(port));
-    }
-    void release_generation(std::uint64_t generation) const noexcept {
-        auto found = pins.find(generation);
-        if (--found->second.count || !found->second.retired)
-            return;
-        auto done = std::exchange(found->second.retired, {});
-        pins.erase(found);
-        if (alive())
-            done(generation);
-    }
-    void release_deadline(std::uint64_t generation) const noexcept {
-        --pins.find(generation)->second.deadlines;
-        release_generation(generation);
-    }
-    void retire(std::uint64_t generation, std::function<void(std::uint64_t)> done) const noexcept {
-        auto found = pins.find(generation);
-        if (found != pins.end()) {
-            if (found->second.count) {
-                lease::access::make_rw(found->second.retired).assign(transfer::move(done));
-                return;
-            }
-            pins.erase(found);
+    std::map<TransformKey, ToolFacetInvokeRequest> suspended;
+    // One immovable owner. Only the physical invocation methods are used on
+    // the FF worker, while its admission pin protects both ports. The loop
+    // controls all ledger mutations and retains the final release obligation.
+    class Endpoint final {
+        FacetState* const owner_;
+
+      public:
+        explicit Endpoint(FacetState* owner) noexcept : owner_(owner) {}
+        Endpoint(Endpoint const&) = delete;
+        using Slot = std::list<Reservation>::iterator;
+        Slot reserve(std::string token, std::function<bool()> check,
+                     std::function<bool()> remove) const noexcept {
+            return owner_->reservations.emplace(owner_->reservations.end(), transfer::move(token),
+                                                transfer::move(check), transfer::move(remove));
         }
-        done(generation);
-    }
-    void discard_transforms(std::optional<std::string_view> turn) const noexcept {
-        for (;;) {
-            auto found =
-                read_range::first(suspended.begin(), suspended.end(), [turn](auto const* item) {
-                    return !turn || item->first.first == *turn;
-                });
-            if (found == suspended.end())
+        void erase(Slot slot) const noexcept {
+            owner_->reservations.erase(slot);
+        }
+        void retain(std::uint64_t generation) const noexcept {
+            ++owner_->pins[generation].count;
+        }
+        void retain_deadline(std::uint64_t generation) const noexcept {
+            auto it = owner_->pins.try_emplace(generation).first;
+            ++it->second.count;
+            ++it->second.deadlines;
+        }
+        void retain_delivery(std::uint64_t generation) const noexcept {
+            ++owner_->pins.find(generation)->second.count;
+            ++owner_->deliveries;
+        }
+        void release_delivery(std::uint64_t generation) const noexcept {
+            // Retirement may re-enter quiesce or destroy the host. Keep the
+            // drain obligation until the generation callback has returned.
+            release_generation(generation);
+            if (--owner_->deliveries == 0)
+                notify_drained();
+        }
+        bool pinned(std::uint64_t id) const noexcept {
+            return owner_->pins.contains(id);
+        }
+        bool alive() const noexcept {
+            return owner_->alive();
+        }
+        bool active_invocations() const noexcept {
+            return owner_->active_invocations();
+        }
+        bool acquire() const noexcept {
+            return owner_->calls.try_acquire();
+        }
+        void close(std::function<void()> joined) const noexcept {
+            if (joined)
+                owner_->waiters.push_back(transfer::move(joined));
+            // The first close ticket covers discard, including reentrant releases.
+            if (!owner_->calls.request_close(true))
+                return notify_drained();
+            discard_transforms({});
+            complete();
+        }
+        bool suspend(ToolFacetInvokeRequest request) const noexcept {
+            auto generation = request.generation;
+            TransformKey key{request.turn_id, request.call_id};
+            if (owner_->calls.closing() ||
+                !owner_->suspended.emplace(transfer::move(key), transfer::move(request)).second)
+                return false;
+            retain(generation);
+            return true;
+        }
+        void end_turn(std::string turn_id) const noexcept {
+            if (owner_->facet)
+                (void)owner_->facet->lifecycle(ToolFacetLifecycleKind::end_turn, turn_id, {}, {});
+            discard_transforms(turn_id);
+        }
+        // Only the loop grants a pin. Workers use the protected ports while
+        // their pin is live, never borrowing the owning pointers themselves.
+        bool available() const noexcept {
+            return owner_->worker && !owner_->calls.closing();
+        }
+        bool mounted() const noexcept {
+            return bool(owner_->facet);
+        }
+        bool submit(flux_foundry::task_wrapper_sbo task) const noexcept {
+            return owner_->worker && owner_->worker->submit(transfer::move(task));
+        }
+        bool asynchronous_delivery() const noexcept {
+            return owner_->facet && owner_->facet->asynchronous_delivery();
+        }
+        bool settle_delivery(std::string token, ToolFacetDeliveryAction action) const noexcept {
+            return owner_->facet && owner_->facet->settle_delivery(transfer::move(token), action);
+        }
+        void start_delivery(std::string token, ToolFacetDeliveryAction action,
+                            FacetReplyOwner<int> port) const noexcept {
+            owner_->facet->start_delivery(transfer::move(token), action, transfer::move(port));
+        }
+        void invoke(ToolFacetInvokeRequest req, ToolReplyOwner port) const noexcept {
+            owner_->facet->start(transfer::move(req), transfer::move(port));
+        }
+        void recall(recall_tool::Work item, ToolReplyOwner port) const noexcept {
+            owner_->worker->start_recall(transfer::move(item), transfer::move(port));
+        }
+        void bind(ToolBindingWork item, FacetReplyOwner<ToolBindingOutcome> port) const noexcept {
+            owner_->facet->start_bindings(transfer::move(item), transfer::move(port));
+        }
+        void deadline(std::uint64_t generation, channel::TaskDestinations routes,
+                      DeadlineReplyOwner port) const noexcept {
+            owner_->facet->start_deadline(generation, transfer::move(routes), transfer::move(port));
+        }
+        void control(std::uint64_t generation, std::string wire,
+                     ControlReplyOwner port) const noexcept {
+            owner_->facet->start_control(generation, transfer::move(wire), transfer::move(port));
+        }
+        void release_generation(std::uint64_t generation) const noexcept {
+            auto found = owner_->pins.find(generation);
+            if (--found->second.count || !found->second.retired)
                 return;
-            auto generation = found->second.generation;
-            suspended.erase(found);
+            auto done = std::exchange(found->second.retired, {});
+            owner_->pins.erase(found);
+            if (alive())
+                done(generation);
+        }
+        void release_deadline(std::uint64_t generation) const noexcept {
+            --owner_->pins.find(generation)->second.deadlines;
             release_generation(generation);
         }
-    }
-    void notify_drained() const noexcept {
-        if (!drained())
-            return;
-        // All physical work and escaped delivery closures have released custody.
-        // Destroy the language-owned facet before any waiter may unload its image.
-        // Keep the retiring owner alive through reentrant callbacks, with the drain slot already empty.
-        auto departing = std::exchange(drain, {});
-        worker.reset();
-        facet.reset();
-        auto done = std::exchange(waiters, {});
-        for (auto callback = done.begin(); callback != done.end(); ++callback)
-            if (*callback)
-                (*callback)();
-    }
-    void complete() const noexcept {
-        calls.release();
-        notify_drained();
-    }
+        void retire(std::uint64_t generation,
+                    std::function<void(std::uint64_t)> done) const noexcept {
+            auto found = owner_->pins.find(generation);
+            if (found != owner_->pins.end()) {
+                if (found->second.count) {
+                    lease::access::make_rw(found->second.retired).assign(transfer::move(done));
+                    return;
+                }
+                owner_->pins.erase(found);
+            }
+            done(generation);
+        }
+        void discard_transforms(std::optional<std::string_view> turn) const noexcept {
+            for (;;) {
+                auto found = read_range::first(
+                    owner_->suspended.begin(), owner_->suspended.end(),
+                    [turn](auto const* item) { return !turn || item->first.first == *turn; });
+                if (found == owner_->suspended.end())
+                    return;
+                auto generation = found->second.generation;
+                owner_->suspended.erase(found);
+                release_generation(generation);
+            }
+        }
+        void notify_drained() const noexcept {
+            if (!owner_->drained())
+                return;
+            // All physical work and escaped delivery closures have released custody.
+            // Destroy the language-owned facet before any waiter may unload its image.
+            // Keep the retiring owner alive through reentrant callbacks, with the drain slot already empty.
+            auto departing = std::exchange(owner_->drain, {});
+            owner_->worker.reset();
+            owner_->facet.reset();
+            auto done = std::exchange(owner_->waiters, {});
+            for (auto callback = done.begin(); callback != done.end(); ++callback)
+                if (*callback)
+                    (*callback)();
+        }
+        void complete() const noexcept {
+            owner_->calls.release();
+            notify_drained();
+        }
+    } endpoint{this};
+    using Route = lease::access::shared_access<Endpoint const, lease::access::shared>;
+    Route access = lease::access::make_ro<lease::access::shared>(std::as_const(endpoint));
 };
+using FacetAccess = FacetState::Route;
 
 // One invocation admission runs through the libuv close callback.
 struct InvocationPin {
@@ -871,12 +966,12 @@ struct InvocationPin {
     std::uint64_t generation;
     InvocationPin(FacetAccess value, std::uint64_t id)
         : state(transfer::move(value)), generation(id) {
-        ++state->pins[generation].count;
+        state->retain(generation);
     }
     InvocationPin(InvocationPin const&) = delete;
     InvocationPin& operator=(InvocationPin const&) = delete;
-    [[nodiscard]] DeliveryPin delivery(std::string token, std::function<bool()> check = {},
-                                       std::function<bool()> remove = {}) const noexcept;
+    [[nodiscard]] DeliveryPin delivery(std::string token, std::function<bool()> check,
+                                       std::function<bool()> remove) const noexcept;
     ~InvocationPin() {
         state->release_generation(generation);
         state->complete();
@@ -904,12 +999,8 @@ struct DeliveryPin {
         if (slot->refs == 1)
             settle_abandoned();
         if (!--slot->refs)
-            state->reservations.erase(slot);
-        // Retirement may re-enter quiesce or destroy the host. Retain the drain
-        // obligation until the generation callback has returned.
-        state->release_generation(generation);
-        if (--state->deliveries == 0)
-            state->notify_drained();
+            state->erase(slot);
+        state->release_delivery(generation);
     }
 
     // Admit before any snapshot effect. Only the owner loop touches this slot.
@@ -974,16 +1065,15 @@ struct DeliveryPin {
     DeliveryPin(FacetAccess access, std::uint64_t id, std::string token,
                 std::function<bool()> check, std::function<bool()> remove) noexcept
         : state(transfer::move(access)), generation(id),
-          slot(state->reservations.emplace(state->reservations.end(), transfer::move(token),
-                                           transfer::move(check), transfer::move(remove))) {
+          slot(state->reserve(transfer::move(token), transfer::move(check),
+                              transfer::move(remove))) {
         retain();
     }
     void retain() noexcept {
         if (!state || !generation)
             return;
         ++slot->refs;
-        ++state->pins.find(generation)->second.count;
-        ++state->deliveries;
+        state->retain_delivery(generation);
     }
 };
 DeliveryPin InvocationPin::delivery(std::string token, std::function<bool()> check,
@@ -1057,7 +1147,7 @@ struct NativeToolExecutionHost::Impl {
         int open(uv_loop_t* loop) noexcept {
             auto code = uv_timer_init(loop, &handle);
             if (!code)
-                handle.data = this;
+                uv_handle_set_data(interop::uv_handle(&handle), this);
             return code;
         }
         static void retire(uv_handle_t* raw) noexcept {
@@ -1073,19 +1163,34 @@ struct NativeToolExecutionHost::Impl {
     // The reply port publishes only to the mailbox. It cannot mutate the
     // loop's admission ledger, or touch the worker's still-live input.
     template <class Job, class Result> struct Completion {
-        mutable uv_async_t async{};
-        mutable std::optional<Result> receipt;
-        mutable detail::ToolCompletion join;
-        using Signal = lease::access::shared_access<Completion const, lease::access::shared>;
-        Signal signal = lease::access::make_ro<lease::access::shared>(std::as_const(*this));
+        uv_async_t async{};
+        std::optional<Result> receipt;
+        detail::ToolCompletion join;
+        // The worker can only report its two arrivals. ToolCompletion
+        // synchronizes the single receipt writer with take() on the loop.
+        class Publisher final {
+            Completion* const owner_;
+
+          public:
+            explicit Publisher(Completion* owner) noexcept : owner_(owner) {}
+            Publisher(Publisher const&) = delete;
+            void replied(Result value) const noexcept {
+                owner_->replied(transfer::move(value));
+            }
+            void submitted() const noexcept {
+                owner_->submitted();
+            }
+        } publisher{this};
+        using Signal = lease::access::shared_access<Publisher const, lease::access::shared>;
+        Signal signal = lease::access::make_ro<lease::access::shared>(std::as_const(publisher));
 
         int open(uv_loop_t* loop, uv_async_cb cb) noexcept {
             auto code = uv_async_init(loop, &async, cb);
             if (!code)
-                async.data = static_cast<Job*>(this);
+                uv_handle_set_data(interop::uv_handle(&async), static_cast<Job*>(this));
             return code;
         }
-        void wake(detail::ToolCompletion::Arrival step) const noexcept {
+        void wake(detail::ToolCompletion::Arrival step) noexcept {
             using Arrival = detail::ToolCompletion::Arrival;
             if (step == Arrival::waiting)
                 return;
@@ -1094,38 +1199,38 @@ struct NativeToolExecutionHost::Impl {
                 return;
             }
             if (auto code = uv_async_send(&async))
-                std::fprintf(stderr, "Native tool wake failed (%d)\n", code);
+                stdio::line(stderr, {"Native tool wake failed (", std::to_string(code), ")"});
             if (!join.send_returned())
                 std::fputs("Native tool invalid wake state\n", stderr);
         }
-        void replied(Result result) const noexcept {
+        void replied(Result result) noexcept {
             receipt.emplace(transfer::move(result));
             wake(join.replied());
         }
-        void submitted() const noexcept {
+        void submitted() noexcept {
             wake(join.submitted());
         }
-        bool ready() const noexcept {
+        bool ready() noexcept {
             // libuv may call us before the sender returns. Keep the handle live.
             if (join.ready())
                 return true;
             if (auto code = uv_async_send(&async))
-                std::fprintf(stderr, "Native tool wake retry failed (%d)\n", code);
+                stdio::line(stderr, {"Native tool wake retry failed (", std::to_string(code), ")"});
             return false;
         }
         Result take() noexcept {
             return std::exchange(receipt, std::nullopt).value();
         }
-        struct Reply final : FacetReplyPort<Result> {
+        struct Reply final {
             std::optional<Signal> port;
             explicit Reply(Signal signal) noexcept : port(transfer::move(signal)) {}
-            void finish(Result result) noexcept override {
+            void finish(Result result) noexcept {
                 if (!port)
                     return;
                 auto signal = std::exchange(port, std::nullopt).value();
                 signal->replied(transfer::move(result));
             }
-            ~Reply() override {
+            ~Reply() {
                 if (!port)
                     return;
                 if constexpr (std::is_same_v<Result, int>)
@@ -1168,15 +1273,17 @@ struct NativeToolExecutionHost::Impl {
             auto state = custody.state;
             auto* pending = job.release();
             auto signal = pending->signal;
-            flux_foundry::task_wrapper_sbo task{[state, signal, token = custody.slot->token,
-                                                 action]() mutable noexcept {
-                auto port = storage::try_owner<Reply>(signal);
-                if (!port)
-                    signal->replied(-1);
-                else
-                    state->start_delivery(std::exchange(token, {}), action, transfer::move(port));
-                signal->submitted();
-            }};
+            flux_foundry::task_wrapper_sbo task{ff_static::bind_once(
+                [state, signal, action](auto token) noexcept {
+                    auto port = port::create<port::Completion<int>, Reply>(signal);
+                    if (!port)
+                        signal->replied(-1);
+                    else
+                        state->start_delivery(std::exchange(token, {}), action,
+                                              transfer::move(port));
+                    signal->submitted();
+                },
+                custody.slot->token)};
             if (!state->submit(transfer::move(task))) {
                 signal->replied(-1);
                 signal->submitted();
@@ -1194,8 +1301,8 @@ struct NativeToolExecutionHost::Impl {
                 if (mutation)
                     return signal->replied(mutation->execute());
                 if (!recall && !state->mounted())
-                    return signal->replied({});
-                auto port = storage::try_owner<Reply>(signal);
+                    return signal->replied(ToolFacetInvokeReply{});
+                auto port = port::create<port::Completion<ToolFacetInvokeReply>, Reply>(signal);
                 if (!port) {
                     ToolFacetInvokeReply failed;
                     failed.diagnostic.assign("tool completion allocation failed");
@@ -1239,17 +1346,19 @@ struct NativeToolExecutionHost::Impl {
 
     Enqueue schedule_deferred(std::function<void(ToolCallOutcome)> finish,
                               ToolCallOutcome outcome) noexcept {
-        return defer([finish = transfer::move(finish), outcome = transfer::move(outcome),
-                      limit = max_inline_chars_, root = snapshot_root_]() mutable {
-            // Local failures are metadata. Snapshot pages have already been
-            // bounded before encoding, and must never spill into another snapshot.
-            if (auto* result = std::get_if<ToolCallResult>(&outcome);
-                result && result->result.value.ok &&
-                result->result.value.name != "read_result_snapshot")
-                budget_receipt(result, limit, root);
-            if (finish)
-                finish(std::exchange(outcome, {}));
-        });
+        return defer(ff_static::bind_once(
+            [finish = transfer::move(finish), limit = max_inline_chars_,
+             root = snapshot_root_](auto outcome) {
+                // Local failures are metadata. Snapshot pages have already been
+                // bounded before encoding, and must never spill into another snapshot.
+                if (auto* result = std::get_if<ToolCallResult>(&outcome);
+                    result && result->result.value.ok &&
+                    result->result.value.name != "read_result_snapshot")
+                    budget_receipt(result, limit, root, ContentPurpose::tool_output);
+                if (finish)
+                    finish(std::exchange(outcome, {}));
+            },
+            transfer::move(outcome)));
     }
     Enqueue defer(std::function<void()> action) noexcept {
         auto job = storage::try_owner<DeferredResult>(facet_owner_->access, transfer::move(action));
@@ -1258,7 +1367,7 @@ struct NativeToolExecutionHost::Impl {
         if (!facet_owner_->calls.try_acquire())
             return Enqueue::closed;
         if (job->open(loop_)) {
-            facet_owner_->complete();
+            facet_owner_->access->complete();
             return Enqueue::full;
         }
         auto* pending = job.release();
@@ -1781,7 +1890,8 @@ struct NativeToolExecutionHost::Impl {
             return make_error_result({req.call_id, req.tool_name}, "unavailable",
                                      "result snapshot storage unavailable", "inspect_storage");
         auto path = (std::filesystem::path(snapshot_root_) / (id + ".txt")).string();
-        int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+        int fd = ::pal::native_v1::posix::open_file(path.c_str(),
+                                                    O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
         if (fd < 0 && errno != ENOENT)
             return make_error_result({req.call_id, req.tool_name}, "io_error",
                                      snapshot_io_reason("open", errno), "inspect_storage");
@@ -1863,7 +1973,7 @@ struct NativeToolExecutionHost::Impl {
                         std::string args_json, std::string mode,
                         std::function<void(ToolCallOutcome)> finish,
                         std::optional<lease::access::shared_access<Management const>> management,
-                        std::uint64_t resumed_generation = 0) noexcept {
+                        std::uint64_t resumed_generation) noexcept {
         if (!facet_owner_ || !facet_owner_->facet) {
             return schedule_deferred(
                 transfer::move(finish),
@@ -1954,7 +2064,7 @@ struct NativeToolExecutionHost::Impl {
                                 transfer::move(mutation)},
             transfer::move(req), transfer::move(done), transfer::move(management));
         if (!job) {
-            facet_owner_->complete();
+            facet_owner_->access->complete();
             return Enqueue::full;
         }
         // Own the cold-rendered body across reload. The history publication
@@ -1986,18 +2096,17 @@ struct NativeToolExecutionHost::Impl {
                 // A physical invocation may have reserved a delivery even when
                 // its consumer retired or its transport receipt failed. No L1
                 // publication happened, so release that reservation on the owner.
-                auto abort_unpublished =
-                    [self, handle, finish_port = &cb, token = &reply.delivery_token](
-                        Fault failure, std::optional<ToolCallResult> rejection = {}) noexcept {
-                        bool live = self->admission.state->alive();
-                        auto finish = [done = live ? std::exchange(*finish_port, {})
-                                                   : NativeToolDone{},
-                                       failure_slot = ff_static::pending(transfer::move(failure)),
-                                       rejection =
-                                           transfer::move(rejection)](bool released) mutable {
+                auto abort_unpublished = [self, handle, finish_port = &cb,
+                                          token = &reply.delivery_token](
+                                             Fault failure,
+                                             std::optional<ToolCallResult> rejection) noexcept {
+                    bool live = self->admission.state->alive();
+                    auto finish = ff_static::bind_once(
+                        [](NativeToolDone done, Fault error,
+                           std::optional<ToolCallResult> rejection, bool released) {
                             if (released && done && rejection)
                                 return done(std::exchange(rejection, std::nullopt).value());
-                            auto error = failure_slot.steal();
+
                             if (!released)
                                 error.diagnostic += "; unpublished delivery abort failed";
                             if (done)
@@ -2006,25 +2115,28 @@ struct NativeToolExecutionHost::Impl {
                                 std::fputs(
                                     "native tool delivery abort failed after consumer retirement\n",
                                     stderr);
-                        };
-                        if (!*token || (*token)->empty())
-                            return finish(true);
-                        auto state = self->admission.state;
-                        if (!state->asynchronous_delivery())
-                            return finish(
-                                state->settle_delivery(**token, ToolFacetDeliveryAction::abort));
-                        DeliveryJob::submit(handle->loop,
-                                            self->admission.delivery(std::exchange(**token, {})),
-                                            ToolFacetDeliveryAction::abort, transfer::move(finish));
-                    };
+                        },
+                        live ? std::exchange(*finish_port, {}) : NativeToolDone{},
+                        transfer::move(failure), transfer::move(rejection));
+                    if (!*token || (*token)->empty())
+                        return finish(true);
+                    auto state = self->admission.state;
+                    if (!state->asynchronous_delivery())
+                        return finish(
+                            state->settle_delivery(**token, ToolFacetDeliveryAction::abort));
+                    DeliveryJob::submit(
+                        handle->loop, self->admission.delivery(std::exchange(**token, {}), {}, {}),
+                        ToolFacetDeliveryAction::abort, transfer::move(finish));
+                };
                 if (!self->admission.state->alive() || !cb)
                     return abort_unpublished(
-                        {FaultKind::stale, Extent::uncertain, "tool consumer retired"});
+                        {FaultKind::stale, Extent::uncertain, "tool consumer retired"}, {});
                 if (!reply.transport_ok)
                     return abort_unpublished({FaultKind::transport, Extent::uncertain,
                                               reply.diagnostic.empty()
                                                   ? std::string("tool facet transport failure")
-                                                  : std::exchange(reply.diagnostic, {})});
+                                                  : std::exchange(reply.diagnostic, {})},
+                                             {});
                 if (reply.transform) {
                     if (!self->transform_policy || self->input.request.transform ||
                         reply.delivery_token || reply.receipt || !reply.captures.empty() ||
@@ -2032,19 +2144,13 @@ struct NativeToolExecutionHost::Impl {
                         !reply.structured_json.empty() || !reply.model_metadata_json.empty() ||
                         reply.finalization_required || reply.stop_after_batch) {
                         return abort_unpublished(
-                            {FaultKind::schema, Extent::uncertain, "invalid tool transform"});
+                            {FaultKind::schema, Extent::uncertain, "invalid tool transform"}, {});
                     }
-                    auto key = FacetState::TransformKey{self->input.request.turn_id,
-                                                        self->input.request.call_id};
-                    if (self->admission.state->calls.closing() ||
-                        !self->admission.state->suspended
-                             .emplace(transfer::move(key), std::exchange(self->input.request, {}))
-                             .second) {
+                    if (!self->admission.state->suspend(std::exchange(self->input.request, {}))) {
                         cb(Fault{FaultKind::stale, Extent::not_applied,
                                  "tool transform no longer admissible"});
                         return;
                     }
-                    ++self->admission.state->pins[generation].count;
                     auto transform = transfer::move(reply).transform.value();
                     cb(ToolTransform{std::exchange(transform.instruction, {}),
                                      transfer::move(transform).source, *self->transform_policy});
@@ -2052,7 +2158,7 @@ struct NativeToolExecutionHost::Impl {
                 }
                 if (reply.receipt && !reply.receipt->valid(reply.ok)) {
                     return abort_unpublished(
-                        {FaultKind::schema, Extent::uncertain, "invalid tool receipt"});
+                        {FaultKind::schema, Extent::uncertain, "invalid tool receipt"}, {});
                 }
                 ToolCallResult out;
                 if (reply.receipt)
@@ -2079,7 +2185,7 @@ struct NativeToolExecutionHost::Impl {
                                             return prior->snapshot_id == capture->id;
                                         })) {
                         return abort_unpublished(
-                            {FaultKind::schema, Extent::uncertain, "invalid capture receipt"});
+                            {FaultKind::schema, Extent::uncertain, "invalid capture receipt"}, {});
                     }
                     auto path =
                         (std::filesystem::path(snap_root) / (capture->id + ".txt")).string();
@@ -2162,30 +2268,31 @@ struct NativeToolExecutionHost::Impl {
                     }
                 }
                 if (!reply.refresh_provider.empty()) {
-                    auto complete = [cb = transfer::move(cb),
-                                     result_slot = ff_static::pending(transfer::move(out)),
-                                     metadata = std::exchange(reply.model_metadata_json, {})](
-                                        ToolPluginReceipt publication) mutable {
-                        auto out = result_slot.steal();
-                        if (!publication.ok) {
-                            out.result.value.ok = false;
-                            out.result.value.status.assign("error");
-                            out.result.value.content +=
-                                "\nTool catalogue refresh failed. " + publication.diagnostic;
-                            out.result.structured_json.emplace(ir::Json{
-                                {"error",
-                                 {{"code", "projection_failed"},
-                                  {"retry", "reconcile_first"}}}}.dump());
-                            out.receipt.emplace(InvocationReceipt{
-                                InvocationKind::failed,
-                                out.result.value.effect.value_or(ir::Effect::unknown),
-                                execution::Retry::reconcile_first});
-                            out.success_hint.reset();
-                            metadata.assign(ir::Json{{"code", "projection_failed"}}.dump());
-                        }
-                        append_model_metadata(&out, metadata);
-                        cb(transfer::move(out));
-                    };
+                    auto complete = ff_static::bind_once(
+                        [cb = transfer::move(cb)](auto result_slot, auto metadata,
+                                                  ToolPluginReceipt publication) {
+                            auto out = transfer::move(result_slot);
+
+                            if (!publication.ok) {
+                                out.result.value.ok = false;
+                                out.result.value.status.assign("error");
+                                out.result.value.content +=
+                                    "\nTool catalogue refresh failed. " + publication.diagnostic;
+                                out.result.structured_json.emplace(ir::Json{
+                                    {"error",
+                                     {{"code", "projection_failed"},
+                                      {"retry", "reconcile_first"}}}}.dump());
+                                out.receipt.emplace(InvocationReceipt{
+                                    InvocationKind::failed,
+                                    out.result.value.effect.value_or(ir::Effect::unknown),
+                                    execution::Retry::reconcile_first});
+                                out.success_hint.reset();
+                                metadata.assign(ir::Json{{"code", "projection_failed"}}.dump());
+                            }
+                            append_model_metadata(&out, metadata);
+                            cb(transfer::move(out));
+                        },
+                        transfer::move(out), std::exchange(reply.model_metadata_json, {}));
                     if (!self->management || !reply.receipt || reply.delivery_token) {
                         ToolPluginReceipt refused{};
                         refused.diagnostic.assign("refresh requires a managed provider receipt");
@@ -2204,16 +2311,15 @@ struct NativeToolExecutionHost::Impl {
         // a distinct mailbox and can arrive even while run() is on the stack.
         auto* pending = job.release();
         auto state = pending->admission.state;
-        flux_foundry::task_wrapper_sbo work{
-            [input =
-                 ff_static::pending(lease::access::make_rw<lease::access::shared>(pending->input)),
-             state, signal = pending->signal]() mutable noexcept {
+        flux_foundry::task_wrapper_sbo work{ff_static::bind_once(
+            [state, signal = pending->signal](auto input) noexcept {
                 {
-                    auto writer = input.steal();
+                    auto writer = transfer::move(input);
                     writer->run(state, signal);
                 }
                 signal->submitted();
-            }};
+            },
+            lease::access::make_rw<lease::access::shared>(pending->input))};
         if (!state->submit(transfer::move(work))) {
             uv_close(interop::uv_handle(&pending->async), FacetWorkJob::retire);
             return Enqueue::full;
@@ -2237,8 +2343,8 @@ struct NativeToolExecutionHost::Impl {
                                                           execution::Retry::reconcile_first});
                     ok->result.value.effect.emplace(ir::Effect::unknown);
                 }
-                budget_receipt(ok, limit, root);
-                append_model_metadata(ok);
+                budget_receipt(ok, limit, root, ContentPurpose::tool_output);
+                append_model_metadata(ok, {});
             }
             return result;
         }
@@ -2256,15 +2362,17 @@ struct NativeToolExecutionHost::Impl {
         if (output.outer != req.tool_name)
             output.alias.assign(req.tool_name);
         if (auto* start = std::get_if<NativeToolStart>(operation)) {
-            return defer([begin = *start, request = ff_static::pending(transfer::move(req)),
-                          output = ff_static::pending(transfer::move(output)),
-                          finish = transfer::move(finish)]() mutable {
-                begin(request.steal(),
-                      [output = output.steal(),
-                       finish = std::exchange(finish, {})](ToolCallOutcome result) mutable {
-                          finish(output.deliver(transfer::move(result)));
-                      });
-            });
+            return defer(ff_static::bind_once(
+                [begin = *start](auto request, auto output, auto finish) {
+                    begin(transfer::move(request),
+                          ff_static::bind_once(
+                              [](NativeOutput render, NativeToolDone complete,
+                                 ToolCallOutcome result) {
+                                  complete(render.deliver(transfer::move(result)));
+                              },
+                              transfer::move(output), std::exchange(finish, {})));
+                },
+                transfer::move(req), transfer::move(output), transfer::move(finish)));
         }
         if (auto* prepare = std::get_if<NativeToolPreparation>(operation)) {
             bool detached = parallel_.contains(req.tool_name);
@@ -2283,7 +2391,7 @@ struct NativeToolExecutionHost::Impl {
                     Detached(NativeDelivery work, NativeToolDone complete, FacetAccess state)
                         : delivery(transfer::move(work)), done(transfer::move(complete)),
                           owner(transfer::move(state)) {
-                        task.data = this;
+                        uv_req_set_data(interop::uv_request(&task), this);
                     }
                 };
                 auto state = facet_owner_->access;
@@ -2292,7 +2400,7 @@ struct NativeToolExecutionHost::Impl {
                     transfer::move(finish), state);
                 if (!job)
                     return Enqueue::full;
-                if (!state->calls.try_acquire())
+                if (!state->acquire())
                     return Enqueue::closed;
                 if (uv_queue_work(
                         loop_, &job->task,
@@ -2322,10 +2430,11 @@ struct NativeToolExecutionHost::Impl {
                 {transfer::move(work), transfer::move(output)}, transfer::move(finish));
         }
         auto result = std::get<NativeToolHandler>(*operation)(transfer::move(req));
-        return defer([finish = transfer::move(finish), output = transfer::move(output),
-                      result = ff_static::pending(transfer::move(result))]() mutable {
-            finish(output.deliver(result.steal()));
-        });
+        return defer(ff_static::bind_once(
+            [finish = transfer::move(finish)](auto output, auto result) {
+                finish(output.deliver(transfer::move(result)));
+            },
+            transfer::move(output), transfer::move(result)));
     }
 
     Enqueue
@@ -2409,8 +2518,8 @@ struct NativeToolExecutionHost::Impl {
                     supplied ? std::exchange(req.arguments[args], {}) : ir::Json::object();
                 if (req.transform) {
                     auto state = facet_owner_->access;
-                    auto found = state->suspended.find({req.turn_id, req.call_id});
-                    if (found == state->suspended.end() || found->second.alias != alias ||
+                    auto found = facet_owner_->suspended.find({req.turn_id, req.call_id});
+                    if (found == facet_owner_->suspended.end() || found->second.alias != alias ||
                         found->second.arguments_json != inner_args.dump() ||
                         found->second.round_index != req.round_index ||
                         found->second.call_index != req.position.index ||
@@ -2419,7 +2528,7 @@ struct NativeToolExecutionHost::Impl {
                                                  Fault{FaultKind::stale, Extent::not_applied,
                                                        "invalid transform continuation"});
                     auto prior = std::exchange(found->second, {});
-                    state->suspended.erase(found);
+                    facet_owner_->suspended.erase(found);
                     auto queued = dispatch_facet_call(transfer::move(req), transfer::move(alias),
                                                       std::exchange(prior.canonical, {}),
                                                       std::exchange(prior.arguments_json, {}),
@@ -2514,7 +2623,7 @@ struct NativeToolExecutionHost::Impl {
                     return defer([port = transfer::move(management).value(),
                                   req = transfer::move(req), finish = transfer::move(finish),
                                   name = transfer::move(name), op = transfer::move(op), action,
-                                  limit = max_inline_chars_, root = snapshot_root_]() mutable {
+                                  limit = max_inline_chars_, root = snapshot_root_]() {
                         auto code = port->begin(
                             name, action,
                             [name, op, req, finish, limit, root](ToolPluginReceipt receipt) {
@@ -2549,7 +2658,7 @@ struct NativeToolExecutionHost::Impl {
                                 else if (receipt.preference_unknown && !receipt.reconciliation_only)
                                     out.result.value.effect.emplace(out.receipt->effect =
                                                                         ir::Effect::unknown);
-                                budget_receipt(&out, limit, root);
+                                budget_receipt(&out, limit, root, ContentPurpose::tool_output);
                                 if (!receipt.ok) {
                                     out.failure_advice.emplace(ToolCallResult::FailureAdvice{
                                         "plugin_management_failed",
@@ -2558,7 +2667,7 @@ struct NativeToolExecutionHost::Impl {
                                         : receipt.preference_unknown
                                             ? "Verify saved enablement and current attachment before retrying. The saved preference is unconfirmed."
                                             : "Check the reported attachment and enablement, then resolve the reported blocker before retrying."});
-                                    append_model_metadata(&out);
+                                    append_model_metadata(&out, {});
                                 }
                                 finish(transfer::move(out));
                             });
@@ -2581,7 +2690,7 @@ struct NativeToolExecutionHost::Impl {
                 return dispatch_facet_call(transfer::move(req), transfer::move(alias),
                                            transfer::move(canonical).canonical, inner_args.dump(),
                                            "indirect", transfer::move(finish),
-                                           transfer::move(management));
+                                           transfer::move(management), 0);
             }
         }
 
@@ -2640,7 +2749,7 @@ struct NativeToolExecutionHost::Impl {
         auto arguments = req.arguments.dump();
         return dispatch_facet_call(transfer::move(req), transfer::move(normalized),
                                    transfer::move(canonical).canonical, transfer::move(arguments),
-                                   "direct", transfer::move(finish), transfer::move(management));
+                                   "direct", transfer::move(finish), transfer::move(management), 0);
     }
 };
 
@@ -2689,20 +2798,13 @@ void NativeToolExecutionHost::settle_channel_change(PluginChangeDone done,
 void NativeToolExecutionHost::quiesce(std::function<void()> joined) noexcept {
     auto guard = impl_->facet_owner_->access;
     if (management_ && management_->state->clock) {
-        if (guard->calls.try_acquire())
+        if (guard->acquire())
             lease::access::make_rw(management_->state->clock->closed).assign([guard] {
                 guard->complete();
             });
         management_->state->clock.reset();
     }
-    if (joined)
-        guard->waiters.push_back(transfer::move(joined));
-    // Retiring a suspended generation can re-enter quiesce or release the host.
-    // Hold the first close ticket through the entire discard operation.
-    if (!guard->calls.request_close(true))
-        return guard->notify_drained();
-    guard->discard_transforms({});
-    guard->complete();
+    guard->close(transfer::move(joined));
 }
 
 NativeToolExecutionHost::~NativeToolExecutionHost() {
@@ -3071,7 +3173,7 @@ NativeToolExecutionHost::Impl::assemble(ToolFacetManifest merged, NativeToolHost
     auto const registered_direct = merged.provider_tools.size();
     using discovery_controls::Control;
     auto add_if_absent = [manifest = &merged, ranked = &impl->ranked_](
-                             ir::ToolDefinition def, std::optional<Control> control = {}) {
+                             ir::ToolDefinition def, std::optional<Control> control) {
         if (std::ranges::find(manifest->provider_tools, def.name, &ir::ToolDefinition::name) !=
             manifest->provider_tools.end())
             return;
@@ -3089,7 +3191,7 @@ NativeToolExecutionHost::Impl::assemble(ToolFacetManifest merged, NativeToolHost
         add_if_absent(builtin_call_tool_def(), Control::call);
     }
     if (impl->snapshot_reader_builtin_)
-        add_if_absent(builtin_read_snapshot_def());
+        add_if_absent(builtin_read_snapshot_def(), {});
 
     if (merged.search_rank) {
         execution::search::normalize(&impl->ranked_);
@@ -3193,7 +3295,7 @@ NativeToolExecutionHost::submit_binding(ToolBindingWork work,
             return Enqueue::full;
     } else {
         auto id = std::get<ToolBindingRelease>(work).generation;
-        if (!id || id == generation() || state->pins.contains(id))
+        if (!id || id == generation() || state->pinned(id))
             return Enqueue::invalid;
     }
     return submit_lane(transfer::move(work), transfer::move(finish));
@@ -3258,7 +3360,8 @@ NativeToolExecutionHost::Impl::submit_lane(Work work,
                 if constexpr (std::is_same_v<Work, ToolBindingWork> ||
                               std::is_same_v<Work, DeadlineWork> ||
                               std::is_same_v<Work, Management::ControlWork>) {
-                    auto port = storage::try_owner<typename Base::Reply>(signal);
+                    auto port =
+                        port::create<port::Completion<Result>, typename Base::Reply>(signal);
                     if (!port) {
                         if constexpr (std::is_same_v<Work, DeadlineWork>)
                             return signal->replied(-1);
@@ -3296,7 +3399,7 @@ NativeToolExecutionHost::Impl::submit_lane(Work work,
     auto job = storage::try_owner<Job>(state, transfer::move(work), transfer::move(finish));
     if (!job)
         return Enqueue::full;
-    if (!state->calls.try_acquire())
+    if (!state->acquire())
         return Enqueue::closed;
     if (job->open(loop_, [](uv_async_t* handle) {
             auto* pending = static_cast<Job*>(handle->data);
@@ -3313,15 +3416,15 @@ NativeToolExecutionHost::Impl::submit_lane(Work work,
         return Enqueue::full;
     }
     auto* pending = job.release();
-    flux_foundry::task_wrapper_sbo execute{
-        [input = ff_static::pending(lease::access::make_rw<lease::access::shared>(pending->input)),
-         state, signal = pending->signal]() mutable noexcept {
+    flux_foundry::task_wrapper_sbo execute{ff_static::bind_once(
+        [state, signal = pending->signal](auto input) noexcept {
             {
-                auto writer = input.steal();
+                auto writer = transfer::move(input);
                 writer->run(state, signal);
             }
             signal->submitted();
-        }};
+        },
+        lease::access::make_rw<lease::access::shared>(pending->input))};
     if (!state->submit(transfer::move(execute))) {
         uv_close(interop::uv_handle(&pending->async), Job::retire);
         return Enqueue::full;
@@ -3357,7 +3460,7 @@ std::uint64_t NativeToolExecutionHost::generation() const noexcept {
 
 std::optional<ToolHostError> NativeToolExecutionHost::publish_routes(
     std::uint64_t expected, ToolFacetManifest candidate, std::function<void(std::uint64_t)> retired,
-    std::optional<std::unique_ptr<TaskEventSource>> events) noexcept {
+    std::optional<port::Owner<TaskEventSource>> events) noexcept {
     if (!impl_->owner_.here() || !retired || !impl_->facet_owner_->facet ||
         impl_->facet_owner_->calls.closing() || expected != generation() ||
         candidate.generation <= expected)
@@ -3421,18 +3524,22 @@ std::optional<ToolHostError> NativeToolExecutionHost::publish_routes(
     // publish_controls invokes the barrier synchronously. All copies
     // observe the same single-use event change and its receipt.
     struct EventChange {
-        mutable std::optional<std::unique_ptr<TaskEventSource>> source;
-        mutable int error{};
-        bool commit(lease::access::shared_access<Management const> port) const noexcept {
+        std::optional<port::Owner<TaskEventSource>> source;
+        int error{};
+        LoopCommands<EventChange> commands{lease::access::make_rw(*this)};
+        auto barrier(std::optional<lease::access::shared_access<Management const>> port) {
+            return [pending = commands.port(), port] {
+                return !port || pending->call<&EventChange::commit>(*port);
+            };
+        }
+        bool commit(lease::access::shared_access<Management const> port) noexcept {
             if (source)
                 error = port->change_events(std::exchange(source, std::nullopt).value());
             return error == 0;
         }
     } change{transfer::move(events)};
-    auto commit_events = [pending = lease::access::make_ro(std::as_const(change)),
-                          port = management_
-                                     ? std::optional{management_->continuation}
-                                     : std::nullopt] { return !port || pending->commit(*port); };
+    auto commit_events =
+        change.barrier(management_ ? std::optional{management_->continuation} : std::nullopt);
     if (!controls.empty() || (registry && !registry->controls.empty())) {
         if (!registry || !registry->current || !registry->ports.publish_controls ||
             !registry->ports.resolve_action || registry->current->candidate != next->generation_)
@@ -3552,12 +3659,12 @@ bool NativeToolExecutionHost::begin_turn(std::string turn_id,
 void NativeToolExecutionHost::seal_batch(std::string turn_id) noexcept {
     if (impl_ && impl_->facet_owner_ && impl_->facet_owner_->facet)
         (void)impl_->facet_owner_->facet->lifecycle(ToolFacetLifecycleKind::seal_batch,
-                                                    transfer::move(turn_id));
+                                                    transfer::move(turn_id), {}, {});
 }
 void NativeToolExecutionHost::interrupt_turn(std::string turn_id) noexcept {
     if (impl_ && impl_->facet_owner_ && impl_->facet_owner_->facet)
         (void)impl_->facet_owner_->facet->lifecycle(ToolFacetLifecycleKind::interrupt_turn,
-                                                    transfer::move(turn_id));
+                                                    transfer::move(turn_id), {}, {});
 }
 void NativeToolExecutionHost::end_turn(std::string turn_id) noexcept {
     auto state = impl_->facet_owner_->access;
@@ -3608,21 +3715,24 @@ Enqueue NativeToolExecutionHost::Management::submit_review(std::string owner, ir
     lease::access::make_rw(state->control_done).assign(transfer::move(done));
     auto code = state->host->submit_lane<Management::ControlWork, std::string>(
         {generation, transfer::move(input)},
-        [port = continuation, generation, owner = transfer::move(owner),
-         kind = registration->second.kind, request = transfer::move(request),
-         preview = transfer::move(preview)](std::string wire) mutable {
-            auto value = ir::Json::parse(wire, nullptr, false);
-            if (!port->current_generation(generation) || !value.is_object() ||
-                value.value("kind", ir::Json{}) != kind ||
-                value.value("scope", ir::Json{}) != owner ||
-                value.value("confirm", ir::Json{}) != false || !value.contains("args") ||
-                !value["args"].is_object() || value.contains("text_run") != bool(preview) ||
-                (preview && value.contains("review_request")))
-                return port->control_finish({false, "Review operation refused."});
-            wire_json::put(&request, "operation", "execute");
-            wire_json::put(&request, "action", transfer::move(value));
-            port->execute_review(std::exchange(request, {}), std::exchange(preview, {}));
-        });
+        ff_static::bind_once(
+            [port = continuation, generation, owner = transfer::move(owner),
+             kind = registration->second.kind](PendingControl pending, auto preview,
+                                               std::string wire) {
+                auto request = transfer::move(pending).request;
+                auto value = ir::Json::parse(wire, nullptr, false);
+                if (!port->current_generation(generation) || !value.is_object() ||
+                    value.value("kind", ir::Json{}) != kind ||
+                    value.value("scope", ir::Json{}) != owner ||
+                    value.value("confirm", ir::Json{}) != false || !value.contains("args") ||
+                    !value["args"].is_object() || value.contains("text_run") != bool(preview) ||
+                    (preview && value.contains("review_request")))
+                    return port->control_finish({false, "Review operation refused."});
+                wire_json::put(&request, "operation", "execute");
+                wire_json::put(&request, "action", transfer::move(value));
+                port->execute_review(std::exchange(request, {}), std::exchange(preview, {}));
+            },
+            PendingControl{transfer::move(request)}, transfer::move(preview)));
     if (code != Enqueue::queued)
         lease::access::make_rw(state->control_done).assign(PluginControlDone{});
     return code;
@@ -3672,11 +3782,13 @@ NativeToolExecutionHost::defer_attachment(std::string id,
                                           std::function<void(ToolPluginReceipt)> done) const {
     // Yield between batch items. A chain of synchronous refusals must
     // not recurse through the rest of the roster.
-    return impl_->defer([port = management_->continuation, id = transfer::move(id),
-                         done = transfer::move(done)]() mutable {
-        if (port->begin(std::exchange(id, {}), ToolPluginAction::attach, done) != Enqueue::queued)
-            done({false, false, false, false, 0, "Plugin attachment unavailable"});
-    });
+    return impl_->defer(ff_static::bind_once(
+        [port = management_->continuation](auto id, auto done) {
+            if (port->begin(std::exchange(id, {}), ToolPluginAction::attach, done) !=
+                Enqueue::queued)
+                done({false, false, false, false, 0, "Plugin attachment unavailable"});
+        },
+        transfer::move(id), transfer::move(done)));
 }
 NativeToolExecutionHost::Replacement NativeToolExecutionHost::replacement() const {
     if (!management_)
@@ -3789,22 +3901,23 @@ Enqueue NativeToolExecutionHost::submit_deadline(channel::TaskDestinations route
         return Enqueue::full;
     const auto id = generation();
     auto owner = impl_->facet_owner_->access;
-    ++owner->pins[id].count;
-    ++owner->pins[id].deadlines;
+    owner->retain_deadline(id);
     auto code = submit_lane<DeadlineWork, int>(
-        {id, transfer::move(routes)}, [port = management_->continuation, owner, id,
-                                       done = transfer::move(done)](int delay) mutable {
-            // A review wake reads the same physical generation on a second FF
-            // job. Retire the original pin only once that job has joined too.
-            if (!port->current_generation(id))
-                return owner->release_deadline(id);
-            port->review_deadline(id, delay,
-                                  [port, owner, id, done = std::exchange(done, {})](int next) {
-                                      owner->release_deadline(id);
-                                      if (owner->alive() && port->current_generation(id))
-                                          done(next);
-                                  });
-        });
+        {id, transfer::move(routes)},
+        ff_static::bind_once(
+            [port = management_->continuation, owner, id](auto done, int delay) {
+                // A review wake reads the same physical generation on a second FF
+                // job. Retire the original pin only once that job has joined too.
+                if (!port->current_generation(id))
+                    return owner->release_deadline(id);
+                port->review_deadline(id, delay,
+                                      [port, owner, id, done = std::exchange(done, {})](int next) {
+                                          owner->release_deadline(id);
+                                          if (owner->alive() && port->current_generation(id))
+                                              done(next);
+                                      });
+            },
+            transfer::move(done)));
     if (code != Enqueue::queued)
         owner->release_deadline(id);
     return code;
@@ -3851,10 +3964,11 @@ Enqueue NativeToolExecutionHost::submit_control(PluginControlInput input, std::s
     }
     auto code = submit_lane<Management::ControlWork, std::string>(
         {generation(), request.dump()},
-        [port = management_->continuation,
-         request = ff_static::pending(transfer::move(call))](std::string value) mutable {
-            port->parsed_control(request.steal(), transfer::move(value));
-        });
+        ff_static::bind_once(
+            [port = management_->continuation](auto request, std::string value) {
+                port->parsed_control(transfer::move(request), transfer::move(value));
+            },
+            transfer::move(call)));
     if (code != Enqueue::queued)
         lease::access::make_rw(registry->control_done).assign(PluginControlDone{});
     return code;

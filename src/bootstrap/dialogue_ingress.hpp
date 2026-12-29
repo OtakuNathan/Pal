@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/flags.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "pal_native/interop/uv/handle.hpp"
 #include "pal_native/prompt_ir.hpp"
@@ -113,7 +114,7 @@ class DialogueIngress final {
         }
         auto buffer =
             uv_buf_init(scratch_.data(), static_cast<unsigned>(std::min(room(), scratch_.size())));
-        read_.data = this;
+        uv_req_set_data(interop::uv_request(&read_), this);
         auto result = uv_fs_read(loop_, &read_, fd_, &buffer, 1, -1, [](uv_fs_t* request) {
             auto* self = static_cast<DialogueIngress*>(request->data);
             auto count = request->result;
@@ -179,8 +180,11 @@ class DialogueIngress final {
     }
 
   public:
-    explicit DialogueIngress(uv_loop_t* loop, InputFormat format = InputFormat::lines) noexcept
+    explicit DialogueIngress(uv_loop_t* loop, InputFormat format) noexcept
         : loop_(loop), format_(format) {}
+    explicit DialogueIngress(uv_loop_t* loop) noexcept
+        : DialogueIngress(loop, InputFormat::lines) {}
+
     DialogueIngress(DialogueIngress const&) = delete;
     DialogueIngress& operator=(DialogueIngress const&) = delete;
     ~DialogueIngress() {
@@ -190,7 +194,7 @@ class DialogueIngress final {
     [[nodiscard]] bool start(int source) noexcept {
         if (phase_.state() != S::Fresh || !loop_)
             return false;
-        fd_ = ::fcntl(source, F_DUPFD_CLOEXEC, 0);
+        fd_ = posix::duplicate_cloexec(source, 0);
         if (fd_ < 0) {
             failed();
             return false;
@@ -202,14 +206,14 @@ class DialogueIngress final {
                 failed();
                 return false;
             }
-            flags_ = ::fcntl(fd_, F_GETFL);
+            flags_ = posix::file_flags(fd_);
             if (flags_ < 0 || uv_poll_init(loop_, &poll_, fd_)) {
                 failed();
                 return false;
             }
             poll_initialized_ = true;
             stopped_ = true;
-            poll_.data = this;
+            uv_handle_set_data(interop::uv_handle(&poll_), this);
         }
         move_phase<E::Start>();
         arm();
@@ -351,7 +355,7 @@ class DialogueIngress final {
     }
     // Begin and join are owner-loop operations. The wake callback only
     // schedules observation; it must not destroy the ingress inline.
-    void begin_close(std::function<void()> wake = {}) noexcept {
+    void begin_close(std::function<void()> wake) noexcept {
         if (phase_.state() == S::Closed || phase_.state() == S::Closing)
             return;
         if (wake)
@@ -378,7 +382,7 @@ class DialogueIngress final {
         if (!close_ready())
             return {};
         if (fd_ >= 0) {
-            if (flags_ >= 0 && ::fcntl(fd_, F_SETFL, flags_) < 0)
+            if (flags_ >= 0 && !posix::set_flags(fd_, flags_))
                 close_ok_ = false;
             if (::close(fd_))
                 close_ok_ = false;
@@ -391,7 +395,7 @@ class DialogueIngress final {
     // Standalone cold adapters may drive their own loop. A Resident's
     // running loop must use the split begin/finish contract above.
     [[nodiscard]] bool close() noexcept {
-        begin_close();
+        begin_close({});
         for (;;) {
             if (auto joined = finish_close())
                 return *joined;

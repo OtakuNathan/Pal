@@ -199,10 +199,13 @@ namespace edge {
 namespace {
 
 class EdgeSession final : public PythonEdge, public GatePort {
+    friend class ::pal::native_v1::PythonEdge;
+    ResidentSlot<EffectPort, EdgeSession> effects_{this};
+
   public:
     EdgeSession(EdgeConfig const& config, OwnerConfig owner_config, std::unique_ptr<Owner> owner)
-        : owner_config_(std::move(owner_config)), owner_(std::move(owner)),
-          capacity_(config.capacity) {}
+        : PythonEdge(std::in_place_type<EdgeSession>), owner_config_(std::move(owner_config)),
+          owner_(std::move(owner)), capacity_(config.capacity) {}
 
     ~EdgeSession() override {
         try {
@@ -228,7 +231,7 @@ class EdgeSession final : public PythonEdge, public GatePort {
         }
     }
 
-    Enqueue submit(Effect effect) noexcept override {
+    Enqueue submit(Effect effect) noexcept {
         try {
             std::lock_guard<std::mutex> lock(mutex_);
             if (state_ != Lifecycle::ready) {
@@ -251,7 +254,7 @@ class EdgeSession final : public PythonEdge, public GatePort {
         return Enqueue::queued;
     }
 
-    void cancel_generation(Ticket ticket) noexcept override {
+    void cancel_generation(Ticket ticket) noexcept {
         try {
             bool forward = false;
             {

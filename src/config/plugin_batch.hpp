@@ -59,8 +59,8 @@ class Owner final {
         std::size_t index = 0;
         S phase = S::Start;
         Step pending{};
-        Step advance(E event, Action action, std::string target_id = {}, Status status = Status::ok,
-                     std::string blocked = {}, std::string diagnostic = {}) {
+        Step advance(E event, Action action, std::string target_id, Status status,
+                     std::string blocked, std::string diagnostic) {
             auto updated_phase = target(phase, event);
             if (!updated_phase)
                 return {Code::invalid};
@@ -78,8 +78,16 @@ class Owner final {
             lease::access::make_rw(pending).assign(transfer::move(updated));
             return pending;
         }
-        Step finish(Status status = Status::ok, std::string blocked = {},
-                    std::string diagnostic = {}) {
+        Step advance(E event, Action action) {
+            return advance(transfer::move(event), transfer::move(action), {}, Status::ok, {}, {});
+        }
+
+        Step advance(E event, Action action, std::string target_id) {
+            return advance(transfer::move(event), transfer::move(action), transfer::move(target_id),
+                           Status::ok, {}, {});
+        }
+
+        Step finish(Status status, std::string blocked, std::string diagnostic) {
             return advance(E::Finish, Action::done, {}, status, transfer::move(blocked),
                            transfer::move(diagnostic));
         }
@@ -87,7 +95,7 @@ class Owner final {
             if (index == order.size()) {
                 if (mode == Mode::shutdown)
                     return advance(E::Verify, Action::verify_empty);
-                return finish();
+                return finish(Status::ok, {}, {});
             }
             auto target_id = order[index];
             if (mode == Mode::startup)
@@ -140,7 +148,7 @@ class Owner final {
                 break;
             case Action::verify_empty:
                 if (auto* fact = std::get_if<Fact>(&value.payload))
-                    return fact->value ? finish() : finish(Status::error);
+                    return fact->value ? finish(Status::ok, {}, {}) : finish(Status::error, {}, {});
                 break;
             case Action::done:
                 break;

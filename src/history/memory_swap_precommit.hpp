@@ -51,13 +51,14 @@ inline RecoveryFault fault(swap::Stage stage, int code) {
 }
 // One catalogue transaction per receipt. No physical provider call or
 // backup is performed under the catalogue writer transaction.
-template <class Fn> inline swap::Receipt transaction(std::string root, bool writing, Fn fn) {
+template <class Fn, class... Input>
+inline swap::Receipt transaction(std::string root, bool writing, Fn fn, Input... input) {
     struct Transaction {
         bool writing;
         swap::Receipt receipt{};
         metadata::detail::Connection connection{};
         bool committing = false;
-        swap::Receipt finish(swap::Stage stage, int code = 0) {
+        swap::Receipt finish(swap::Stage stage, int code) {
             receipt.stage = stage;
             receipt.sqlite = code;
             receipt.system = connection.system;
@@ -82,7 +83,7 @@ template <class Fn> inline swap::Receipt transaction(std::string root, bool writ
                 receipt.stage = swap::Stage::cleanup;
             return std::exchange(receipt, {});
         }
-        swap::Receipt execute(std::string root, Fn work) {
+        swap::Receipt execute(std::string root, Fn work, Input... payload) {
             if (!connection.open(root, writing))
                 return finish(swap::Stage::open, connection.code);
             auto db = connection.db.get();
@@ -91,7 +92,7 @@ template <class Fn> inline swap::Receipt transaction(std::string root, bool writ
                 return finish(swap::Stage::begin, code);
             if (writing && (code = sqlite3_busy_timeout(db, 0)) != SQLITE_OK)
                 return finish(swap::Stage::begin, code);
-            auto value = work(db);
+            auto value = work(db, transfer::move(payload)...);
             if (auto* error = std::get_if<RecoveryFault>(&value))
                 return finish(error->stage, error->sqlite);
             receipt.jobs.push_back(std::get<Job>(transfer::move(value)).original);
@@ -101,10 +102,11 @@ template <class Fn> inline swap::Receipt transaction(std::string root, bool writ
                     return finish(swap::Stage::commit, code);
                 receipt.extent = swap::Extent::committed;
             }
-            return finish(swap::Stage::complete);
+            return finish(swap::Stage::complete, 0);
         }
     };
-    return Transaction{writing}.execute(transfer::move(root), transfer::move(fn));
+    return Transaction{writing}.execute(transfer::move(root), transfer::move(fn),
+                                        transfer::move(input)...);
 }
 inline bool ok(swap::Receipt const* value, bool writing) noexcept {
     return value->stage == swap::Stage::complete && !value->system && !value->sqlite &&
@@ -120,7 +122,7 @@ inline std::optional<Job> observed(swap::Receipt const* receipt) {
     return job;
 }
 inline Result admit(sqlite3* db, Action action, std::string id, std::string source,
-                    std::string candidate, std::string expected = {}) {
+                    std::string candidate, std::string expected) {
     auto loaded = read_job(db, transfer::move(id), true);
     if (auto* error = std::get_if<int>(&loaded))
         return fault(swap::Stage::read, *error);
@@ -279,8 +281,8 @@ inline int profile(sqlite3* db, Json expected) {
 inline Receipt
 run(std::string root, Action action, std::string id, std::string source, std::string candidate,
     std::string stamp,
-    std::optional<lease::access::shared_access<active_fence::Owner const>> fence_access = {},
-    std::string expected = {}) {
+    std::optional<lease::access::shared_access<active_fence::Owner const>> fence_access,
+    std::string expected) {
     using namespace detail;
     struct Progress {
         data::detail::Files target;
@@ -288,7 +290,7 @@ run(std::string root, Action action, std::string id, std::string source, std::st
         std::optional<swap::Receipt> admission, settlement;
         std::optional<data::Receipt> effect, source, candidate;
         std::string job;
-        Receipt finish(Stage stage, int system = 0, int code = 0) {
+        Receipt finish(Stage stage, int system, int code) {
             if (auto error = target.close()) {
                 cleanup = error;
                 if (stage == Stage::complete)
@@ -305,6 +307,10 @@ run(std::string root, Action action, std::string id, std::string source, std::st
                     std::exchange(candidate, {}),
                     std::exchange(job, {})};
         }
+        Receipt finish(Stage stage) {
+            return finish(transfer::move(stage), 0, 0);
+        }
+
     } result;
     if (static_cast<unsigned>(action) > static_cast<unsigned>(Action::verify) || root.empty() ||
         !text(root) || !identifier(id) || !identifier(source) || stamp.empty() || !text(stamp) ||
@@ -359,9 +365,9 @@ run(std::string root, Action action, std::string id, std::string source, std::st
         // An actual target writer lease covers the provider profile check and
         // the subsequent exact durable phase settlement.
         if (auto error = result.target.open(root, candidate, false))
-            return result.finish(Stage::profile, error);
+            return result.finish(Stage::profile, error, 0);
         if (auto error = result.target.target_lock(false))
-            return result.finish(Stage::profile, error);
+            return result.finish(Stage::profile, error, 0);
         auto opened = data::detail::open(result.target.path, true);
         if (auto* error = std::get_if<int>(&opened))
             return result.finish(Stage::profile, 0, *error);
@@ -435,4 +441,19 @@ run(std::string root, Action action, std::string id, std::string source, std::st
     result.job.assign(result.settlement->jobs.front());
     return result.finish(Stage::complete);
 }
+inline Receipt run(std::string root, Action action, std::string id, std::string source,
+                   std::string candidate, std::string stamp) {
+    return run(transfer::move(root), transfer::move(action), transfer::move(id),
+               transfer::move(source), transfer::move(candidate), transfer::move(stamp), {}, {});
+}
+
+inline Receipt
+run(std::string root, Action action, std::string id, std::string source, std::string candidate,
+    std::string stamp,
+    std::optional<lease::access::shared_access<active_fence::Owner const>> fence_access) {
+    return run(transfer::move(root), transfer::move(action), transfer::move(id),
+               transfer::move(source), transfer::move(candidate), transfer::move(stamp),
+               transfer::move(fence_access), {});
+}
+
 }

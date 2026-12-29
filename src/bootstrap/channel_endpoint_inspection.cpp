@@ -131,28 +131,27 @@ NativeToolSpec endpoint_declaration(ObserveEndpoint observe, std::string root) {
     auto name = "inspect_channel_endpoint";
     auto description =
         "Inspect one channel endpoint's lifecycle, authentication, connection health and message backlog together.";
-    auto prepare =
-        NativeToolPreparation{[observe = transfer::move(observe), db = root + "/pal.sqlite3"](
-                                  ToolCallRequest request) -> NativeToolWork {
-            auto selected = endpoint_name(std::exchange(request.arguments, {}));
-            auto view = std::holds_alternative<std::string>(selected)
-                            ? observe(std::get<std::string>(selected))
-                            : channel::HubObservation{channel::HubCode::invalid_snapshot};
-            auto handler = inspection_handler(
-                "channel",
-                [view = transfer::move(view), selected = transfer::move(selected),
-                 db](Json, std::string timestamp) mutable -> ObservationPayload {
-                    if (std::holds_alternative<ObservationRejected>(selected))
-                        return std::get<ObservationRejected>(std::exchange(selected, {}));
-                    return endpoint(std::exchange(view, {}),
-                                    std::get<std::string>(std::exchange(selected, {})),
-                                    std::exchange(db, {}), transfer::move(timestamp));
-                });
-            return
-                [handler = transfer::move(handler), request = transfer::move(request)]() mutable {
-                    return handler(std::exchange(request, {}));
-                };
-        }};
+    auto prepare = NativeToolPreparation{[observe = transfer::move(observe),
+                                          db = root + "/pal.sqlite3"](
+                                             ToolCallRequest request) -> NativeToolWork {
+        auto selected = endpoint_name(std::exchange(request.arguments, {}));
+        auto view = std::holds_alternative<std::string>(selected)
+                        ? observe(std::get<std::string>(selected))
+                        : channel::HubObservation{channel::HubCode::invalid_snapshot};
+        auto handler = inspection_handler(
+            "channel", ff_static::bind_once(
+                           [](channel::HubObservation view,
+                              std::variant<std::string, ObservationRejected> selected,
+                              std::string db, Json, std::string timestamp) -> ObservationPayload {
+                               if (std::holds_alternative<ObservationRejected>(selected))
+                                   return std::get<ObservationRejected>(transfer::move(selected));
+                               return endpoint(transfer::move(view),
+                                               std::get<std::string>(transfer::move(selected)),
+                                               transfer::move(db), transfer::move(timestamp));
+                           },
+                           transfer::move(view), transfer::move(selected), db));
+        return prepared_inspection(transfer::move(handler), transfer::move(request));
+    }};
     NativeToolSpec tool{
         ToolSchedule::parallel,
         {name,

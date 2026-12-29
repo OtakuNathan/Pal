@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "pal_native/interop/posix/symbol.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
@@ -69,12 +70,15 @@ ImageRead inspect_image(int directory, std::filesystem::path root, Image image) 
     struct ImageFile {
         p::Descriptor fd;
         std::string identity;
-        ImageRead fail(BundleCode code, int system = 0) noexcept {
+        ImageRead fail(BundleCode code, int system) noexcept {
             return BundleFailure{code, system, std::exchange(identity, {}), fd.close()};
         }
+        ImageRead fail(BundleCode code) noexcept {
+            return fail(transfer::move(code), 0);
+        }
     };
-    ImageFile file{p::Descriptor(::openat(directory, name.c_str(),
-                                          O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)),
+    ImageFile file{p::Descriptor(::pal::native_v1::posix::open_at(
+                       directory, name.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)),
                    std::string(image.identity)};
     if (!file.fd.valid())
         return file.fail(BundleCode::image_open, errno);
@@ -162,7 +166,8 @@ BundleRead read_native_bundle() {
     if (std::holds_alternative<BundleFailure>(located))
         return std::get<BundleFailure>(transfer::move(located));
     auto directory = std::filesystem::path(std::get<std::string>(transfer::move(located)));
-    p::Descriptor root(::open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    p::Descriptor root(::pal::native_v1::posix::open_file(
+        directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     if (!root.valid())
         return BundleFailure{BundleCode::directory, errno};
     m::HostEndpointPolicyQuery query;

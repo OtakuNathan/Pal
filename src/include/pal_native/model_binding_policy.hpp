@@ -23,11 +23,11 @@ struct BindingRoutePolicy {
 // Value-only result from the selected strategy image. No image-owned code escapes.
 struct BindingStrategyPlan {
     bool valid = false;
-    std::string diagnostic;
-    std::string mode, dialect, profile_id, strategy, affinity, affinity_profile;
-    std::optional<BindingMarker> marker;
-    std::optional<BindingEconomics> economic;
-    BindingRoutePolicy route;
+    std::string diagnostic{};
+    std::string mode{}, dialect{}, profile_id{}, strategy{}, affinity{}, affinity_profile{};
+    std::optional<BindingMarker> marker{};
+    std::optional<BindingEconomics> economic{};
+    BindingRoutePolicy route{};
 };
 // The cold compiler receives only persisted configuration facts.
 struct ColdBindingRequest {
@@ -51,11 +51,11 @@ struct BindingPolicyQuery {
 // Data-only cold plan from the actual selected image. It never contains
 // resolved secrets or a provider submission permit.
 struct BindingColdPolicy {
-    std::string base_url, access_profile, replay_family;
+    std::string base_url{}, access_profile{}, replay_family{};
     ir::Json mount_options = ir::Json::object();
     replay::HistoryAdmission history{};
     std::array<bool, 5> instructions{};
-    std::optional<ir::ReasoningContext> reasoning_context;
+    std::optional<ir::ReasoningContext> reasoning_context{};
     // The selected assembly can offer a physical paid-cache carrier.
     // This is capability, not proof of a paid anchor or permission to renew.
     bool paid_carrier_capture = false;

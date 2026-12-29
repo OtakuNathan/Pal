@@ -1,3 +1,4 @@
+#include "pal_native/bind_once.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "package_activation.hpp"
@@ -37,15 +38,17 @@ void Binding::mount(flow::Change request, bool attach, flow::Changed result,
     auto action = attach ? ToolPluginAction::attach : ToolPluginAction::detach;
     auto code = ports_.gate.change(
         request.ticket.job, transfer::move(id), action,
-        [done, attach, result = transfer::move(result)](ToolPluginReceipt receipt) mutable {
-            if (!receipt.ok || receipt.attached != attach || receipt.preference_unknown ||
-                receipt.reconciliation_only)
-                return done(pkg::Failure{receipt.diagnostic.empty()
-                                             ? "Package membership change unconfirmed"
-                                             : std::exchange(receipt.diagnostic, {}),
-                                         EIO});
-            done(std::exchange(result, pub::Success{}));
-        });
+        ff_static::bind_once(
+            [done, attach](flow::Changed result, ToolPluginReceipt receipt) {
+                if (!receipt.ok || receipt.attached != attach || receipt.preference_unknown ||
+                    receipt.reconciliation_only)
+                    return done(pkg::Failure{receipt.diagnostic.empty()
+                                                 ? "Package membership change unconfirmed"
+                                                 : std::exchange(receipt.diagnostic, {}),
+                                             EIO});
+                done(transfer::move(result));
+            },
+            transfer::move(result)));
     if (code != Enqueue::queued)
         done(pkg::Failure{"Package membership change unavailable", static_cast<int>(code)});
 }
@@ -80,16 +83,18 @@ Enqueue Binding::change(flow::Change request, flow::ChangedDone done) {
     if (effect != E::Activate && effect != E::Restore)
         return Enqueue::invalid;
     auto kind = request.identity.kind;
-    return ports_.scan(scan_port_, kind,
-                       [port = callback_, request = transfer::move(request),
-                        done = transfer::move(done)](Scan::Result result) mutable {
-                           port->scanned(std::exchange(request, {}), std::exchange(done, {}),
-                                         transfer::move(result));
-                       });
+    return ports_.scan(
+        scan_port_, kind,
+        ff_static::bind_once(
+            [port = callback_](flow::Change request, flow::ChangedDone done, Scan::Result result) {
+                port->scanned(transfer::move(request), transfer::move(done),
+                              transfer::move(result));
+            },
+            transfer::move(request), transfer::move(done)));
 }
 void Binding::Access::scanned(flow::Change request, flow::ChangedDone done,
                               Scan::Result result) const {
-    owner->scanned(transfer::move(request), transfer::move(done), transfer::move(result));
+    (*writer_)->scanned(transfer::move(request), transfer::move(done), transfer::move(result));
 }
 void Binding::scanned(flow::Change request, flow::ChangedDone done, Scan::Result result) {
     if (job_ != request.ticket.job)
@@ -171,23 +176,29 @@ Enqueue Binding::remove(pkg::removal::Ticket ticket, std::string id, package_rem
     }
     if (ticket.effect != r::Effect::Forget)
         return Enqueue::invalid;
-    return ports_.scan(
-        scan_port_, pkg::Kind::plugin,
-        [port = callback_, ticket, id = transfer::move(id),
-         done = transfer::move(done)](Scan::Result result) {
-            if (std::holds_alternative<pkg::Failure>(result))
-                return done({ticket, std::get<pkg::Failure>(transfer::move(result))});
-            auto* roster = std::get_if<p::Roster>(&result);
-            if (roster)
-                for (auto it = roster->rows.begin(); it != roster->rows.end(); ++it)
-                    if (it->manifest.id == id)
-                        return done({ticket, pkg::Failure{"Plugin registration removal unconfirmed",
-                                                          EBUSY}});
-            if (!roster || !port->owner->ports_.gate.forget(ticket.job, id))
+    return ports_.scan(scan_port_, pkg::Kind::plugin,
+                       ff_static::bind_once(
+                           [port = callback_, ticket](std::string id, package_removal::Done done,
+                                                      Scan::Result result) {
+                               port->forgot(ticket, transfer::move(id), transfer::move(done),
+                                            transfer::move(result));
+                           },
+                           transfer::move(id), transfer::move(done)));
+}
+void Binding::Access::forgot(pkg::removal::Ticket ticket, std::string id,
+                             package_removal::Done done, Scan::Result result) const {
+    namespace r = pkg::removal;
+    if (std::holds_alternative<pkg::Failure>(result))
+        return done({ticket, std::get<pkg::Failure>(transfer::move(result))});
+    auto* roster = std::get_if<p::Roster>(&result);
+    if (roster)
+        for (auto it = roster->rows.begin(); it != roster->rows.end(); ++it)
+            if (it->manifest.id == id)
                 return done(
                     {ticket, pkg::Failure{"Plugin registration removal unconfirmed", EBUSY}});
-            port->owner->ports_.publish(std::get<p::Roster>(transfer::move(result)));
-            done({ticket, r::Success{}});
-        });
+    if (!roster || !(*writer_)->ports_.gate.forget(ticket.job, id))
+        return done({ticket, pkg::Failure{"Plugin registration removal unconfirmed", EBUSY}});
+    (*writer_)->ports_.publish(std::get<p::Roster>(transfer::move(result)));
+    done({ticket, r::Success{}});
 }
 }

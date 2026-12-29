@@ -49,16 +49,17 @@ class CompactInputBuilder {
     const HistoricalArtifactProjection artifacts_;
 
   public:
-    explicit CompactInputBuilder(
-        HistoricalArtifactProjection artifacts = HistoricalArtifactProjection::refuse) noexcept
+    explicit CompactInputBuilder(HistoricalArtifactProjection artifacts) noexcept
         : artifacts_(artifacts) {}
+    CompactInputBuilder() noexcept : CompactInputBuilder(HistoricalArtifactProjection::refuse) {}
+
     std::size_t hidden_count() const noexcept {
         return hidden;
     }
     void reserve(std::size_t count) {
         out.ids.reserve(count);
     }
-    TableOutcome append(ir::MessageBatch owner, std::size_t index, bool closed = true) {
+    TableOutcome append(ir::MessageBatch owner, std::size_t index, bool closed) {
         if (!owner || index >= owner->size())
             return {TableCode::invalid, "invalid compact source range"};
         auto const* message = &(*owner.get())[index];
@@ -95,7 +96,7 @@ class CompactInputBuilder {
     }
     template <class CheckWindow>
     TableOutcome append_turn(ir::Json const* meta, SubmissionSpan messages, CompactSide side,
-                             CheckWindow check_window, bool closed = true) {
+                             CheckWindow check_window, bool closed) {
         std::set<std::string, std::less<>> excluded;
         if (auto context = meta->find("prompt_context_state"); context != meta->end()) {
             if (!context->is_object())
@@ -183,10 +184,10 @@ class CompactInputBuilder {
 // a sealed batch, not serialized by a facade or selected from legacy
 // metadata on each compact request.
 template <class CheckWindow>
-inline FrozenCompactInput project_owned_frozen_compact(
-    FrozenSpanPin pin, ir::MessageBatch preamble, bool require_full_cut, CheckWindow check_window,
-    bool canonical_regions = false,
-    HistoricalArtifactProjection artifacts = HistoricalArtifactProjection::refuse) {
+inline FrozenCompactInput
+project_owned_frozen_compact(FrozenSpanPin pin, ir::MessageBatch preamble, bool require_full_cut,
+                             CheckWindow check_window, bool canonical_regions,
+                             HistoricalArtifactProjection artifacts) {
     if (!pin.value || !preamble)
         return {{TableCode::invalid, "missing native compact source or preamble"}};
     auto count = preamble->size();
@@ -200,7 +201,7 @@ inline FrozenCompactInput project_owned_frozen_compact(
     CompactInputBuilder builder(artifacts);
     builder.reserve(count);
     for (std::size_t i = 0; i < preamble->size(); ++i)
-        if (auto status = builder.append(preamble, i); !status)
+        if (auto status = builder.append(preamble, i, true); !status)
             return {status};
     for (auto turn = pin.value->turns.cbegin(); turn != pin.value->turns.cend(); ++turn)
         if (auto status =
@@ -235,6 +236,15 @@ inline FrozenCompactInput project_owned_frozen_compact(
     }
     return out;
 }
+template <class CheckWindow>
+inline FrozenCompactInput project_owned_frozen_compact(FrozenSpanPin pin, ir::MessageBatch preamble,
+                                                       bool require_full_cut,
+                                                       CheckWindow check_window) {
+    return project_owned_frozen_compact(transfer::move(pin), transfer::move(preamble),
+                                        require_full_cut, transfer::move(check_window), false,
+                                        HistoricalArtifactProjection::refuse);
+}
+
 template <class CheckWindow>
 inline FrozenCompactInput project_frozen_compact(FrozenSpanPin pin, std::string fallback_stable,
                                                  bool require_full_cut, CheckWindow check_window) {
@@ -286,7 +296,7 @@ struct SuccessorProjection {
             return {{TableCode::invalid, "missing native compact successor preamble"}};
 
         for (std::size_t i = 0; i < preamble->size(); ++i)
-            if (auto status = builder.append(preamble, i); !status)
+            if (auto status = builder.append(preamble, i, true); !status)
                 return {status};
         auto status = table->visit_compact_right(&pin, [this, check_window](auto const* metadata,
                                                                             SubmissionSpan messages,
@@ -344,8 +354,8 @@ inline TableOutcome attach_compact_output(ir::Replay* replay, CompactJsonRead ou
 }
 template <class CheckWindow>
 inline TurnResult decode_pinned_compact_turn(std::string_view payload, CompactJsonRead output,
-                                             CheckWindow check_window, CompactPrefixRef prefix = {},
-                                             model::replay::CompactMarkerPin marker = {}) {
+                                             CheckWindow check_window, CompactPrefixRef prefix,
+                                             model::replay::CompactMarkerPin marker) {
     auto parsed = ir::parse_json(payload);
     if (std::holds_alternative<ir::Error>(parsed))
         return table_error(std::get<ir::Error>(transfer::move(parsed)));
@@ -377,8 +387,8 @@ inline TurnResult decode_pinned_compact_turn(std::string_view payload, CompactJs
 template <class CheckWindow>
 inline FrozenCompactInput
 insert_compact_seed(CompactSuccessorPin pin, std::string payload, CheckWindow check_window,
-                    std::optional<CompactJsonRead> output = {}, CompactPrefixRef prefix = {},
-                    model::replay::CompactMarkerPin marker = {}) {
+                    std::optional<CompactJsonRead> output, CompactPrefixRef prefix,
+                    model::replay::CompactMarkerPin marker) {
     if (!pin.value)
         return {{TableCode::invalid, "missing compact successor"}};
     auto parsed = ir::parse_json(payload);

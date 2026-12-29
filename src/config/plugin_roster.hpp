@@ -20,7 +20,7 @@ enum class RosterStage {
 struct RosterFault {
     RosterStage stage;
     Source source{};
-    std::string identity; // typed identity only, never source text or an entrypoint
+    std::string identity{}; // typed identity only, never source text or an entrypoint
     int system{};
     std::uint32_t line{}, column{};
 };
@@ -32,7 +32,7 @@ struct ManifestFacts {
     Source source;
     std::string id, module, version;
     bool enabled_default = true;
-    std::vector<std::string> requires_plugins, requires_ports, channel_types;
+    std::vector<std::string> requires_plugins{}, requires_ports{}, channel_types{};
     std::optional<NativeMemoryManifest> native_memory{};
     [[nodiscard]] bool provides_channel(std::string_view kind) const noexcept {
         return std::ranges::find(channel_types, kind) != channel_types.end();

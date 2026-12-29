@@ -1,8 +1,14 @@
+#include <pal_native/transfer.hpp>
+#include <utility>
+#include "fixture_worker.hpp"
+#include <pal_native/loop_commands.hpp>
+#include "../../../src/detail/notification.hpp"
 #include "../../../src/bootstrap/cache_notice_lifetime.hpp"
 #include <cstdlib>
 #include <cstdio>
-#include <atomic>
+#include <uv.h>
 #include <chrono>
+namespace transfer = pal::native_v1::transfer;
 #if defined(__EXCEPTIONS) || defined(_CPPUNWIND)
 #error Cache notice lifetime must compile without exceptions
 #endif
@@ -14,7 +20,7 @@ using C = b::Code;
 #define REQUIRE(expr)                                                                              \
     do {                                                                                           \
         if (!(expr)) {                                                                             \
-            std::fprintf(stderr, "failed: %s\n", #expr);                                           \
+            std::fputs("failed: " #expr "\n", stderr);                                             \
             std::abort();                                                                          \
         }                                                                                          \
     } while (false)
@@ -27,49 +33,72 @@ static m::reminder::DeadlinePlan plan() {
 }
 static b::Observation fresh() {
     auto value = plan();
-    return {std::move(value.key), value.mode, value.expires_at};
+    return {std::exchange(value.key, {}), value.mode, value.expires_at};
 }
 static b::Identity id() {
     return {"actor", "notice-1"};
 }
 static std::unique_ptr<b::Lifetime> acquire() {
     auto result = b::Lifetime::admit(id(), plan(), {10, 11}, 20.);
-    return std::get<std::unique_ptr<b::Lifetime>>(std::move(result));
+    return std::get<std::unique_ptr<b::Lifetime>>(transfer::move(result));
 }
 #ifdef PAL_NATIVE_NOTICE_KERNEL_TIMER_TEST
-struct NoEffects final : p::EffectPort {
-    p::Enqueue submit(p::Effect) noexcept override {
+struct NoEffects final {
+  private:
+    ::pal::native_v1::ResidentSlot<::pal::native_v1::EffectPort, NoEffects> effects_slot_{this};
+
+  public:
+    [[nodiscard]] auto bind_effects() {
+        return effects_slot_.bind_effects();
+    }
+    p::Enqueue submit(p::Effect) noexcept {
         return p::Enqueue::closed;
     }
-    void cancel_generation(p::Ticket) noexcept override {}
+    void cancel_generation(p::Ticket) noexcept {}
 };
-struct Trace final : p::Observer {
-    void observe(p::Trace) noexcept override {}
+struct Trace final {
+  private:
+    ::pal::native_v1::ResidentSlot<::pal::native_v1::Observer, Trace> observer_slot_{this};
+
+  public:
+    [[nodiscard]] auto bind_observer() {
+        return observer_slot_.bind_observer();
+    }
+    void observe(p::Trace) noexcept {}
 };
-struct TimerService final : p::LoopService {
-    std::unique_ptr<b::Lifetime> notice;
+// Admission and timer callbacks borrow distinct endpoints. The loop
+// owns all notice state until shutdown returns its final receipt.
+struct NoticeReceipts final {
     std::optional<b::Observation> observed;
-    std::atomic<bool> due_seen{false}, joined_seen{false};
+    std::unique_ptr<b::Lifetime> notice;
+    p::detail::Notification due_seen, joined_seen;
+    p::LoopCommands<NoticeReceipts> callbacks{lease::access::make_rw(*this)};
+    template <auto Method> auto receipt() const noexcept {
+        return p::ReceiptSink<p::TimerReceipt>{
+            [port = callbacks.port()](p::TimerReceipt value) noexcept {
+                return port->call<Method>(value);
+            }};
+    }
     static double now() {
         return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
             .count();
     }
-    bool attach(uv_loop_s*) noexcept override {
+    bool attach(uv_loop_s*) noexcept {
         auto current = now();
         auto value = plan();
         value.notice_at = current;
         value.expires_at = current + 30.;
         observed.emplace(b::Observation{value.key, value.mode, value.expires_at});
-        notice = std::get<std::unique_ptr<b::Lifetime>>(
-            b::Lifetime::admit(id(), std::move(value), {2, 1}, current));
+        lease::access::make_rw(notice).assign(std::get<std::unique_ptr<b::Lifetime>>(
+            b::Lifetime::admit(id(), transfer::move(value), {2, 1}, current)));
         return bool(notice);
     }
     p::ReceiptDelivery due(p::TimerReceipt receipt) noexcept {
         REQUIRE(receipt.disposition == p::TimerDisposition::due);
         auto current = now();
         REQUIRE(notice->timer(receipt, current) == C::ok && notice->state() == S::Due);
-        REQUIRE(notice->deliver(10, std::move(*observed), current) == C::ok);
-        due_seen.store(true, std::memory_order_release);
+        REQUIRE(notice->deliver(10, std::exchange(observed, {}).value(), current) == C::ok);
+        due_seen.notify();
         return p::ReceiptDelivery::delivered;
     }
     p::ReceiptDelivery cancel(p::TimerReceipt receipt) noexcept {
@@ -80,38 +109,50 @@ struct TimerService final : p::LoopService {
         REQUIRE(notice->settle_delivery(10, b::Delivery::delivered, current) == C::ok);
         REQUIRE(notice->withdraw(11) == C::ok);
         REQUIRE(notice->settle_withdrawal(11, true) == C::ok && notice->joined());
-        joined_seen.store(true, std::memory_order_release);
+        joined_seen.notify();
         return p::ReceiptDelivery::delivered;
     }
-    void shutdown() noexcept override {
+    void shutdown() noexcept {
         REQUIRE(notice && notice->joined());
         notice.reset();
+    }
+};
+struct TimerService final {
+  private:
+    ::pal::native_v1::ResidentSlot<::pal::native_v1::LoopService, TimerService> service_slot_{this};
+
+  public:
+    [[nodiscard]] auto bind_service() {
+        return service_slot_.bind_service();
+    }
+    NoticeReceipts timers;
+    bool attach(uv_loop_s* loop) noexcept {
+        return timers.attach(loop);
+    }
+    void shutdown() noexcept {
+        timers.shutdown();
     }
 };
 static void real_timer_lifetime() {
     NoEffects effects;
     Trace trace;
     TimerService service;
+    auto on_cancel = service.timers.receipt<&NoticeReceipts::cancel>();
+    auto on_due = service.timers.receipt<&NoticeReceipts::due>();
     auto resident = std::get<std::unique_ptr<p::Resident>>(p::Resident::create(
         {2, 16, 1}, {effects.bind_effects(), trace.bind_observer(), {}, service.bind_service()}));
-    REQUIRE(resident->schedule_timer(
-                {1, 30000, p::ReceiptSink<p::TimerReceipt>{[&](p::TimerReceipt receipt) noexcept {
-                     return service.cancel(receipt);
-                 }}}) == p::Enqueue::queued);
-    REQUIRE(resident->schedule_timer(
-                {2, 0, p::ReceiptSink<p::TimerReceipt>{[&](p::TimerReceipt receipt) noexcept {
-                     return service.due(receipt);
-                 }}}) == p::Enqueue::queued);
-    auto wait = [](std::atomic<bool> const& flag) {
+    REQUIRE(resident->schedule_timer({1, 30000, transfer::move(on_cancel)}) == p::Enqueue::queued);
+    REQUIRE(resident->schedule_timer({2, 0, transfer::move(on_due)}) == p::Enqueue::queued);
+    auto wait = [](lease::access::shared_access<p::detail::Notification const> flag) {
         auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (!flag.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline)
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        REQUIRE(flag.load(std::memory_order_acquire));
+        while (!flag->sent() && std::chrono::steady_clock::now() < deadline)
+            uv_sleep(1);
+        REQUIRE(flag->sent());
     };
-    wait(service.due_seen);
+    wait(lease::access::make_ro(std::as_const(service.timers.due_seen)));
     REQUIRE(resident->cancel_timer(1));
-    wait(service.joined_seen);
-    REQUIRE(resident->stop_and_join().clean && !service.notice);
+    wait(lease::access::make_ro(std::as_const(service.timers.joined_seen)));
+    REQUIRE(resident->stop_and_join().clean && !service.timers.notice);
 }
 #endif
 int main() {
@@ -179,7 +220,9 @@ int main() {
         REQUIRE(notice->withdraw(21) == C::ok);
         REQUIRE(notice->timer({11, cancelled}, 31.) == C::ok && !notice->joined());
         REQUIRE(notice->settle_withdrawal(21, true) == C::ok && notice->joined());
-        notice = acquire();
+    }
+    {
+        auto notice = acquire();
         REQUIRE(notice->timer({10, due}, 30.) == C::ok);
         REQUIRE(notice->deliver(20, fresh(), 30.) == C::ok);
         REQUIRE(notice->retire() == C::ok);
@@ -192,31 +235,40 @@ int main() {
         REQUIRE(notice->timer({10, due}, 30.) == C::ok);
         auto replaced = fresh();
         replaced.key.catalogue = 4;
-        REQUIRE(notice->deliver(20, std::move(replaced), 30.) == C::stale &&
+        REQUIRE(notice->deliver(20, transfer::move(replaced), 30.) == C::stale &&
                 notice->state() == S::Closed);
         REQUIRE(notice->timer({11, cancelled}, 30.) == C::ok && notice->joined());
-        notice = acquire();
+    }
+    {
+        auto notice = acquire();
         REQUIRE(notice->timer({10, due}, 30.) == C::ok);
         auto expired = fresh();
         expired.expires_at = 30.;
-        REQUIRE(notice->deliver(20, std::move(expired), 30.) == C::expired &&
+        REQUIRE(notice->deliver(20, transfer::move(expired), 30.) == C::expired &&
                 notice->state() == S::Closed);
         REQUIRE(notice->timer({11, cancelled}, 30.) == C::ok && notice->joined());
-        notice = acquire();
+    }
+    {
+        auto notice = acquire();
         REQUIRE(notice->timer({10, due}, 29.) == C::invalid && notice->state() == S::Closed);
         REQUIRE(notice->timer({11, cancelled}, 29.) == C::ok && notice->joined());
     }
     { // foreign owner cannot mutate or join any receipt.
         auto notice = acquire();
-        bool refused = false;
-        std::thread foreign([&] {
-            refused = notice->retire() == C::wrong_owner &&
-                      notice->timer({10, due}, 30.) == C::wrong_owner && !notice->joined() &&
-                      !notice->state() && !notice->pending_timers() &&
-                      !notice->withdrawal_unconfirmed();
-        });
-        foreign.join();
-        REQUIRE(refused);
+        struct ForeignCheck {
+            lease::access::exclusive_access<b::Lifetime, lease::access::shared> notice;
+            void operator()() noexcept {
+                REQUIRE(notice->retire() == C::wrong_owner);
+                REQUIRE(notice->timer({10, p::TimerDisposition::due}, 30.) == C::wrong_owner);
+                REQUIRE(!notice->joined() && !notice->state() && !notice->pending_timers() &&
+                        !notice->withdrawal_unconfirmed());
+            }
+        };
+        {
+            fixture::Worker foreign(
+                ForeignCheck{lease::access::make_rw<lease::access::shared>(*notice)});
+            foreign.join();
+        }
         REQUIRE(notice->timer({11, due}, 60.) == C::ok);
         REQUIRE(notice->timer({10, cancelled}, 60.) == C::ok && notice->joined());
     }

@@ -109,9 +109,8 @@ class Directory final {
     using Creation = std::variant<std::unique_ptr<Directory>, Fault>;
     using Acquisition = std::variant<Lease, Fault>;
     [[nodiscard]] static Creation build(std::vector<Declaration> declarations,
-                                        CacheControlMount cache = CacheControlMount::configured,
-                                        bool plugins = false) {
-        static detail::SerialNumber sequence;
+                                        CacheControlMount cache, bool plugins) {
+        static detail::SerialIssuer const sequence;
         auto identity = sequence.next();
         if (!identity)
             return Fault{Stage::declaration, kernel::ModuleCode::exhausted};
@@ -167,6 +166,15 @@ class Directory final {
                 return *fault;
         return directory;
     }
+    [[nodiscard]] static Creation build(std::vector<Declaration> declarations) {
+        return build(transfer::move(declarations), CacheControlMount::configured, false);
+    }
+
+    [[nodiscard]] static Creation build(std::vector<Declaration> declarations,
+                                        CacheControlMount cache) {
+        return build(transfer::move(declarations), transfer::move(cache), false);
+    }
+
     [[nodiscard]] bool admitted() {
         if (!on_owner() || bindings_.empty())
             return false;

@@ -43,11 +43,15 @@ inline TableColdSnapshotPrepared prepare_detached_checkpoint_packed(TurnTable* t
                                              transfer::move(repair_root),
                                              transfer::move(root_value));
 }
-inline cold_record::RecoveryReferences
-read_packed_recovery_references(persistence::Bytes bytes, bool exact_physical = false) {
+inline cold_record::RecoveryReferences read_packed_recovery_references(persistence::Bytes bytes,
+                                                                       bool exact_physical) {
     auto decoded = persistence::decode_value<ir::Json>(transfer::move(bytes));
     if (!decoded.failure.ok())
         return {{TableCode::syntax, "invalid packed recovery history"}};
     return cold_record::recovery_reference_receipt(transfer::move(decoded).value, exact_physical);
 }
+inline cold_record::RecoveryReferences read_packed_recovery_references(persistence::Bytes bytes) {
+    return read_packed_recovery_references(transfer::move(bytes), false);
+}
+
 }

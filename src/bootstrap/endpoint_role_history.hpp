@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "endpoint_history_guard.hpp"
@@ -209,19 +210,19 @@ inline std::optional<RoleHistoryFailure> artifact_bindings(std::filesystem::path
     if (!digest_name(*digest) || !type || type->empty() || !schema || schema->empty() || !media ||
         media->empty())
         return RoleHistoryFailure{RoleHistoryCode::artifact};
-    p::Descriptor directory(
-        ::open(role_root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    p::Descriptor directory(::pal::native_v1::posix::open_file(
+        role_root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     if (!directory.valid())
         return RoleHistoryFailure{RoleHistoryCode::artifact, errno};
     for (auto part : {std::string("artifacts"), std::string("sha256"), digest->substr(0, 2)}) {
-        p::Descriptor next(::openat(directory.get(), part.c_str(),
-                                    O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+        p::Descriptor next(::pal::native_v1::posix::open_at(
+            directory.get(), part.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
         if (!next.valid())
             return RoleHistoryFailure{RoleHistoryCode::artifact, errno};
         directory.reset(transfer::move(next));
     }
-    p::Descriptor file(
-        ::openat(directory.get(), digest->c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+    p::Descriptor file(::pal::native_v1::posix::open_at(
+        directory.get(), digest->c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
     struct stat info{};
     if (!file.valid() || ::fstat(file.get(), &info))
         return RoleHistoryFailure{RoleHistoryCode::artifact, errno};

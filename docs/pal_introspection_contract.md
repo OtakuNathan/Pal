@@ -14,7 +14,7 @@ For the consolidated inspection surface, see [Tool Surface](pal_tool_surface.md#
 | Core | `observe_core` | resident workload, scheduling, and cache deadline |
 | Channel | `inspect_channel_state`, `inspect_channel_endpoint(name)` | Hub inventory; lifecycle/auth/health/backlog of one endpoint |
 | Plugins | `inspect_plugin()`, `inspect_plugin(name)`, `list_plugins` | host state, single-plugin generation/dependencies/cleanup/errors, or the inventory |
-| LLM | `inspect_llm()` | all loaded enabled endpoints, active label, thinking, and process usage |
+| LLM | `inspect_llm()` | active endpoint by default, optional `endpoint_id` or `all_endpoints=true`, current thinking and process usage |
 | Memory | `inspect_memory_state` | L1/L2, active provider availability, and bounded counts; detailed maintenance goes through the CLI |
 | LSP | `inspect_lsp_status` | host; readiness diagnosis per the tool contract when a workspace/server is specified |
 | MCP | `inspect_mcp_state`, `read_mcp_server(name)` | manager state; config, errors, and discovery snapshot of a specified server |

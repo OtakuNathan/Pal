@@ -271,8 +271,8 @@ inline Result decode_value(ir::Json row, std::string repair_root) {
 // These are explicit retention facts, not file-read or continuation grants.
 struct ReferenceInventory {
     std::size_t count{};
-    std::vector<std::variant<ir::SnapshotRef, ir::Json>> rows;
-    std::set<std::string, std::less<>> replay_shapes;
+    std::vector<std::variant<ir::SnapshotRef, ir::Json>> rows{};
+    std::set<std::string, std::less<>> replay_shapes{};
     // Retain the originals until every row has been decoded. A single
     // noncanonical row requires a portable export of the entire inventory.
     ir::Result<ir::SnapshotRef> snapshot(std::size_t index) const {
@@ -349,11 +349,11 @@ inline std::variant<ir::Json, TableOutcome> recovery_reference_facts(ir::Json re
 struct RecoveryReferences {
     TableOutcome outcome;
     std::size_t count{};
-    std::vector<std::string> replay_shapes;
-    std::vector<ir::SnapshotRef> references;
+    std::vector<std::string> replay_shapes{};
+    std::vector<ir::SnapshotRef> references{};
     // Noncanonical historical metadata keeps its original explicit values.
     // The established legacy converter still decides their coercion/refusal.
-    std::optional<std::string> legacy;
+    std::optional<std::string> legacy{};
     [[nodiscard]] TableOutcome collect(ReferenceInventory inventory, bool exact_physical) {
         count = inventory.count;
         replay_shapes.reserve(inventory.replay_shapes.size());
@@ -388,8 +388,7 @@ struct RecoveryReferences {
         return {};
     }
 };
-inline RecoveryReferences recovery_reference_receipt(ir::Json records,
-                                                     bool exact_physical = false) {
+inline RecoveryReferences recovery_reference_receipt(ir::Json records, bool exact_physical) {
     auto scanned = inspect_reference_inventory(transfer::move(records));
     if (std::holds_alternative<TableOutcome>(scanned))
         return {std::get<TableOutcome>(transfer::move(scanned))};
@@ -398,6 +397,9 @@ inline RecoveryReferences recovery_reference_receipt(ir::Json records,
     if (auto failure = receipt.collect(transfer::move(inventory), exact_physical); !failure)
         return {failure};
     return receipt;
+}
+inline RecoveryReferences recovery_reference_receipt(ir::Json records) {
+    return recovery_reference_receipt(transfer::move(records), false);
 }
 
 inline Result decode(std::string_view payload, std::string repair_root) {

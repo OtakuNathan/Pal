@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/sqlite/config/options.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "dreaming_plan.hpp"
@@ -20,7 +21,7 @@ inline sqlite::Database open(std::string path, bool write) noexcept {
         (write ? SQLITE_OPEN_READWRITE : SQLITE_OPEN_READONLY) | SQLITE_OPEN_NOFOLLOW, nullptr);
     sqlite::Database db(raw);
     if (code != SQLITE_OK || sqlite3_busy_timeout(raw, 250) != SQLITE_OK ||
-        sqlite3_db_config(raw, SQLITE_DBCONFIG_TRUSTED_SCHEMA, 0, nullptr) != SQLITE_OK)
+        interop::distrust_schema(raw) != SQLITE_OK)
         return {};
     return db;
 }

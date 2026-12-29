@@ -285,7 +285,7 @@ class DigestWriter {
         }
     }
     void json(ir::Json const* value, std::vector<std::size_t>* key_order,
-              std::size_t depth = 0) noexcept {
+              std::size_t depth) noexcept {
         if (code_ != DigestCode::ok)
             return;
         if (depth >= 128) {
@@ -537,7 +537,7 @@ AuthoredVerdict Guard::observe_accepted(AcceptedObservation observation) noexcep
             return make_stamp(
                 digest_.get(), call->name, provider,
                 [this, call](DigestWriter* writer) {
-                    writer->json(&call->arguments, &*key_order_);
+                    writer->json(&call->arguments, &*key_order_, 0);
                 },
                 result, stamp);
         });

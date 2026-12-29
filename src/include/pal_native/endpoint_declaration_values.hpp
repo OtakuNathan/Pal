@@ -34,8 +34,8 @@ struct DeclarationInventory {
     int sqlite_code = 0;
     std::string diagnostic;
     DeclarationField field = DeclarationField::none;
-    std::string refused;
-    std::vector<Declaration> rows;
+    std::string refused{};
+    std::vector<Declaration> rows{};
     explicit operator bool() const noexcept {
         return code == settings::Code::ok;
     }

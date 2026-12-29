@@ -1,4 +1,6 @@
 #pragma once
+#include "pal_native/bind_once.hpp"
+#include "pal_native/interop/uv/thread/start.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "review_store.hpp"
 #include "../execution/owner_cell.hpp"
@@ -30,8 +32,8 @@ class Lane final {
     std::optional<Status> init_;
     bool started_ = false;
 
-    static void entry(void* raw) noexcept {
-        static_cast<Lane*>(raw)->run();
+    static void entry(Lane* self) noexcept {
+        self->run();
     }
     void run() noexcept {
         owner_.emplace();
@@ -69,7 +71,7 @@ class Lane final {
             init_.emplace(Status{Code::unavailable, UV_ENOMEM});
             return;
         }
-        if (auto error = uv_thread_create(&thread_, entry, this); error != 0) {
+        if (auto error = interop::start_thread<Lane, entry>(&thread_, this); error != 0) {
             init_.emplace(Status{Code::unavailable, error});
             return;
         }
@@ -95,9 +97,11 @@ class Lane final {
         auto ticket = replies_.try_reserve();
         if (!ticket)
             return {{Code::busy}};
-        Task task{[this, ticket = *ticket, value = transfer::move(value)]() mutable noexcept {
-            replies_.complete(ticket, owner_->apply(std::exchange(value, {})));
-        }};
+        Task task{ff_static::bind_once(
+            [this, ticket = *ticket](auto value) noexcept {
+                replies_.complete(ticket, owner_->apply(std::exchange(value, {})));
+            },
+            transfer::move(value))};
         if (executor_->try_dispatch_batch(&task, 1) != 1) {
             replies_.refuse(*ticket);
             return {{Code::busy}};

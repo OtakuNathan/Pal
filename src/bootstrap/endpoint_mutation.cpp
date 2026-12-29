@@ -1,3 +1,5 @@
+#include "../include/pal_native/stdio_line.hpp"
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "runtime_root_lease.hpp"
@@ -24,7 +26,7 @@ namespace e = model::endpoints;
 namespace s = model::settings;
 using Json = nlohmann::ordered_json;
 int error(std::string_view stage, int code, int system, s::Extent extent,
-          RuntimeLeaseCleanup cleanup = {}, int directory_cleanup = 0) {
+          RuntimeLeaseCleanup cleanup, int directory_cleanup) {
     auto output = Json{{"status", "error"},
                        {"stage", stage},
                        {"code", code},
@@ -34,9 +36,18 @@ int error(std::string_view stage, int code, int system, s::Extent extent,
                        {"root_cleanup", cleanup.root},
                        {"directory_cleanup", directory_cleanup}}
                       .dump();
-    std::fprintf(stderr, "pal-native llm: %s\n", output.c_str());
+    stdio::line(stderr, {"pal-native llm: ", output.c_str()});
     return 2;
 }
+int error(std::string_view stage, int code, int system, s::Extent extent) {
+    return error(stage, code, system, transfer::move(extent), {}, 0);
+}
+
+int error(std::string_view stage, int code, int system, s::Extent extent,
+          RuntimeLeaseCleanup cleanup) {
+    return error(stage, code, system, transfer::move(extent), transfer::move(cleanup), 0);
+}
+
 int erase_error(e::EraseFault fault, RuntimeLeaseCleanup cleanup) {
     static constexpr std::string_view stages[] = {
         "input",   "open",     "begin",  "schema",       "catalogue", "active",
@@ -50,7 +61,7 @@ int erase_error(e::EraseFault fault, RuntimeLeaseCleanup cleanup) {
                        {"package_cleanup", cleanup.package},
                        {"root_cleanup", cleanup.root}}
                       .dump();
-    std::fprintf(stderr, "pal-native llm: %s\n", output.c_str());
+    stdio::line(stderr, {"pal-native llm: ", output.c_str()});
     return 2;
 }
 #ifdef PAL_NATIVE_DIALOGUE
@@ -65,7 +76,7 @@ int bundle_error(std::string_view stage, BundleFailure fault, RuntimeLeaseCleanu
                        {"package_cleanup", cleanup.package},
                        {"root_cleanup", cleanup.root}}
                       .dump();
-    std::fprintf(stderr, "pal-native llm: %s\n", report.c_str());
+    stdio::line(stderr, {"pal-native llm: ", report.c_str()});
     return 2;
 }
 #endif
@@ -152,7 +163,7 @@ int update_endpoint_presentation(std::string root, std::string input, e::Present
                            {"package_cleanup", cleanup.package},
                            {"root_cleanup", cleanup.root}}
                           .dump();
-        std::fprintf(stderr, "pal-native llm: %s\n", output.c_str());
+        stdio::line(stderr, {"pal-native llm: ", output.c_str()});
         return 2;
     }
     auto receipt = std::get<e::PresentationReceipt>(transfer::move(outcome));
@@ -241,7 +252,7 @@ struct EndpointReplacementOwner {
                                    {"package_cleanup", cleanup.package},
                                    {"root_cleanup", cleanup.root}}
                                   .dump();
-                std::fprintf(stderr, "pal-native llm: %s\n", report.c_str());
+                stdio::line(stderr, {"pal-native llm: ", report.c_str()});
                 return 2;
             }
             sequence = retained.sequence;
@@ -326,7 +337,7 @@ struct EndpointReplacementOwner {
                                        {"package_cleanup", cleanup.package},
                                        {"root_cleanup", cleanup.root}}
                                       .dump();
-                    std::fprintf(stderr, "pal-native llm: %s\n", report.c_str());
+                    stdio::line(stderr, {"pal-native llm: ", report.c_str()});
                     return 2;
                 }
                 role.emplace(std::get<RoleLifecycleLease>(transfer::move(acquired)));
@@ -351,7 +362,7 @@ struct EndpointReplacementOwner {
                                    {"package_cleanup", cleanup.package},
                                    {"root_cleanup", cleanup.root}}
                                   .dump();
-                std::fprintf(stderr, "pal-native llm: %s\n", report.c_str());
+                stdio::line(stderr, {"pal-native llm: ", report.c_str()});
                 return 2;
             }
             auto receipt = std::get<e::ReplacementReceipt>(transfer::move(outcome));
@@ -412,12 +423,12 @@ struct EndpointInitialSelectionOwner {
     }
 };
 static int endpoint_declaration(std::string root, std::string declaration,
-                                EndpointDeclarationOp operation, bool initial_selection = false) {
+                                EndpointDeclarationOp operation, bool initial_selection) {
     constexpr std::size_t limit = 1024 * 1024;
     if (declaration.empty() || declaration.find('\0') != declaration.npos)
         return error("input", 1, 0, s::Extent::not_applied);
-    persistence::Descriptor file(
-        ::open(declaration.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+    persistence::Descriptor file(::pal::native_v1::posix::open_file(
+        declaration.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
     struct stat info{};
     if (!file.valid() || ::fstat(file.get(), &info) || !S_ISREG(info.st_mode) || info.st_size < 0 ||
         static_cast<std::uint64_t>(info.st_size) > limit)
@@ -483,7 +494,7 @@ static int endpoint_declaration(std::string root, std::string declaration,
                            {"package_cleanup", cleanup.package},
                            {"root_cleanup", cleanup.root}}
                           .dump();
-        std::fprintf(stderr, "pal-native llm: %s\n", report.c_str());
+        stdio::line(stderr, {"pal-native llm: ", report.c_str()});
         return 2;
     }
     auto bundle = read_native_bundle();
@@ -506,7 +517,7 @@ static int endpoint_declaration(std::string root, std::string declaration,
                            {"package_cleanup", cleanup.package},
                            {"root_cleanup", cleanup.root}}
                           .dump();
-        std::fprintf(stderr, "pal-native llm: %s\n", report.c_str());
+        stdio::line(stderr, {"pal-native llm: ", report.c_str()});
         return 2;
     };
     if (operation != EndpointDeclarationOp::insert) {
@@ -578,7 +589,7 @@ static int endpoint_declaration(std::string root, std::string declaration,
                                {"package_cleanup", cleanup.package},
                                {"root_cleanup", cleanup.root}}
                               .dump();
-            std::fprintf(stderr, "pal-native llm: %s\n", report.c_str());
+            stdio::line(stderr, {"pal-native llm: ", report.c_str()});
             return 2;
         }
         auto acquired = RoleLifecycleLease::acquire(*task_root, RoleLeaseUse::absence);
@@ -593,7 +604,7 @@ static int endpoint_declaration(std::string root, std::string declaration,
                                {"package_cleanup", cleanup.package},
                                {"root_cleanup", cleanup.root}}
                               .dump();
-            std::fprintf(stderr, "pal-native llm: %s\n", report.c_str());
+            stdio::line(stderr, {"pal-native llm: ", report.c_str()});
             return 2;
         }
         role.emplace(std::get<RoleLifecycleLease>(transfer::move(acquired)));
@@ -624,7 +635,7 @@ static int endpoint_declaration(std::string root, std::string declaration,
                            {"package_cleanup", cleanup.package},
                            {"root_cleanup", cleanup.root}}
                           .dump();
-        std::fprintf(stderr, "pal-native llm: %s\n", output.c_str());
+        stdio::line(stderr, {"pal-native llm: ", output.c_str()});
         return 2;
     }
     auto receipt = std::get<e::InsertReceipt>(transfer::move(outcome));
@@ -648,12 +659,13 @@ int add_endpoint(std::string root, std::string declaration, bool initial_selecti
 int check_endpoint_replacement(std::string root, std::string declaration, bool first_binding) {
     return endpoint_declaration(transfer::move(root), transfer::move(declaration),
                                 first_binding ? EndpointDeclarationOp::inspect_binding
-                                              : EndpointDeclarationOp::inspect_replacement);
+                                              : EndpointDeclarationOp::inspect_replacement,
+                                false);
 }
 int replace_endpoint(std::string root, std::string declaration, bool first_binding) {
-    return endpoint_declaration(transfer::move(root), transfer::move(declaration),
-                                first_binding ? EndpointDeclarationOp::bind
-                                              : EndpointDeclarationOp::replace);
+    return endpoint_declaration(
+        transfer::move(root), transfer::move(declaration),
+        first_binding ? EndpointDeclarationOp::bind : EndpointDeclarationOp::replace, false);
 }
 
 #endif

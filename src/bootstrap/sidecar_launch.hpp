@@ -43,8 +43,7 @@ enum class Failure {
 };
 using Configuration = std::variant<Policy, Failure>;
 // Input comes from the host's per-plugin settings, never from a tool declaration.
-inline Configuration configure(nlohmann::json settings, bool continuous,
-                               bool container = container_platform) noexcept {
+inline Configuration configure(nlohmann::json settings, bool continuous, bool container) noexcept {
     if (!settings.is_object())
         return Failure::invalid_policy;
     Policy result{continuous ? Residency::resident : Residency::on_demand};
@@ -78,6 +77,10 @@ inline Configuration configure(nlohmann::json settings, bool continuous,
         return Failure::continuous_service;
     return result;
 }
+inline Configuration configure(nlohmann::json settings, bool continuous) noexcept {
+    return configure(transfer::move(settings), continuous, container_platform);
+}
+
 struct Mount {
     std::string source, target;
     bool writable{};

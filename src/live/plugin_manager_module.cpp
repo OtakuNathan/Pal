@@ -1,3 +1,5 @@
+#include "../include/pal_native/loop_inbox.hpp"
+#include "../include/pal_native/stdio_line.hpp"
 #include "../bootstrap/plugin_child.hpp"
 #include <optional>
 #include <Python.h>
@@ -17,21 +19,15 @@ struct ManagerStatus {
 class PluginManager final {
     uv_loop_t loop_{};
     int init_;
-    struct Inbox {
-        mutable std::optional<child::Exit> value;
-        void deliver(child::Exit receipt) const noexcept {
-            value.emplace(receipt);
-        }
-    } inbox_;
+    ::pal::native_v1::LoopInbox<child::Exit, lease::access::shared> inbox_;
     child::Child owner_;
     std::optional<int> result_;
     int collect() noexcept {
         if (init_ || result_)
             return init_;
         uv_run(&loop_, UV_RUN_NOWAIT);
-        if (inbox_.value) {
-            auto receipt = *inbox_.value;
-            inbox_.value.reset();
+        if (auto delivered = inbox_.take()) {
+            auto receipt = *delivered;
             auto step = owner_.exited(receipt.generation, uv_now(&loop_));
             if (step.code != lifecycle::Code::ok)
                 return UV_EPROTO;
@@ -64,18 +60,21 @@ class PluginManager final {
         if (owner_.pid()) {
             std::fputs("plugin Manager released before exit acknowledgement\n", stderr);
             if (int rc = stop(SIGKILL); rc && rc != UV_ESRCH)
-                std::fprintf(stderr, "plugin Manager stop failed (%d)\n", rc);
+                ::pal::native_v1::stdio::line(
+                    stderr, {"plugin Manager stop failed (", std::to_string(rc), ")"});
             // Last-resort teardown only. The installed lifecycle normally collects
             // the exit first. No Python code can run from this private loop.
             Py_BEGIN_ALLOW_THREADS while (owner_.pid()) uv_run(&loop_, UV_RUN_ONCE);
             Py_END_ALLOW_THREADS
         }
         if (int rc = collect())
-            std::fprintf(stderr, "plugin Manager join failed (%d)\n", rc);
+            ::pal::native_v1::stdio::line(
+                stderr, {"plugin Manager join failed (", std::to_string(rc), ")"});
         if (result_)
             return;
         if (int rc = uv_loop_close(&loop_))
-            std::fprintf(stderr, "plugin Manager loop close failed (%d)\n", rc);
+            ::pal::native_v1::stdio::line(
+                stderr, {"plugin Manager loop close failed (", std::to_string(rc), ")"});
     }
     int start(ManagerLaunch launch) noexcept {
         if (init_)
@@ -86,9 +85,9 @@ class PluginManager final {
         auto step = owner_.launch();
         if (step.action != lifecycle::Action::spawn)
             return UV_EPROTO;
-        int code = owner_.spawn(&loop_, step, ::pal::native_v1::transfer::move(launch),
-                                [box = lease::access::make_ro<lease::access::shared>(std::as_const(
-                                     inbox_))](child::Exit receipt) { box->deliver(receipt); });
+        int code =
+            owner_.spawn(&loop_, step, ::pal::native_v1::transfer::move(launch),
+                         [box = inbox_.route()](child::Exit receipt) { box->send(receipt); });
         if (code) {
             uv_run(&loop_, UV_RUN_NOWAIT);
             return code;
@@ -166,16 +165,17 @@ template <> struct Codec<pal_live::ManagerLaunch> {
 template <> struct Codec<pal_live::ManagerStatus> {
     static Object to(pal_live::ManagerStatus value) noexcept {
         return receipt(value.error, value.descriptor,
-                       Object(value.status ? PyLong_FromLong(*value.status) : Py_BuildValue("")));
+                       Object(value.status ? PyLong_FromLong(*value.status)
+                                           : ::portal::image::none().release()));
     }
 };
 }
 namespace {
-portal::image::Module definition{"_pal_plugin_manager", nullptr, 0};
+const portal::image::Module definition{"_pal_plugin_manager", nullptr, 0};
 }
 PyMODINIT_FUNC PyInit__pal_plugin_manager() {
     return portal::image::create<portal::exports::PluginManager>(
-        definition.create(), [](PyObject* module) {
+        portal::image::instantiate<&definition>(), [](PyObject* module) {
             return PyModule_AddIntConstant(module, "PLUGIN_MANAGER_VERSION", 1) == 0;
         });
 }

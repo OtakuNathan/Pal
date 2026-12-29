@@ -43,9 +43,11 @@ struct Write {
     std::string id;
     unsigned revision;
     std::string previous, content;
-    [[nodiscard]] Stored failed(std::string diagnostic, int system,
-                                Publication visibility = Publication::absent) const {
+    [[nodiscard]] Stored failed(std::string diagnostic, int system, Publication visibility) const {
         return {id, revision, visibility, Failure{transfer::move(diagnostic), system}};
+    }
+    [[nodiscard]] Stored failed(std::string diagnostic, int system) const {
+        return failed(transfer::move(diagnostic), system, Publication::absent);
     }
 };
 [[nodiscard]] Stored persist(std::string root, Write request);

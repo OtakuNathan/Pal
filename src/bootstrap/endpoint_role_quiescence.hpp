@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "../persistence/io.hpp"
 #include <algorithm>
@@ -35,8 +36,8 @@ struct ProcStat {
 enum class ProcReadCode { missing, invalid };
 using ProcRead = std::variant<std::string, ProcReadCode>;
 inline ProcRead read_text(std::string path, std::size_t bound) {
-    persistence::Descriptor file(
-        ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+    persistence::Descriptor file(::pal::native_v1::posix::open_file(
+        path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
     if (!file.valid())
         return errno == ENOENT || errno == ESRCH ? ProcReadCode::missing : ProcReadCode::invalid;
     std::string data;

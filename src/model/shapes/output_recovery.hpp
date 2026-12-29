@@ -23,9 +23,9 @@ template <class Converter> ReplayRepairResult repair_revoked(ir::Replay replay) 
         return repair::sequence(transfer::move(replay), {}, "output", "function_call", "call_id",
                                 true);
     else if constexpr (shape == "anthropic_messages")
-        return repair::sequence(transfer::move(replay), {}, "content", "tool_use", "id");
+        return repair::sequence(transfer::move(replay), {}, "content", "tool_use", "id", false);
     else if constexpr (shape == "gemini_interactions")
-        return repair::sequence(transfer::move(replay), {}, "steps", "function_call", "id");
+        return repair::sequence(transfer::move(replay), {}, "steps", "function_call", "id", false);
     else
         return {};
 }

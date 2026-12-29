@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "runtime_key.hpp"
 #include "io.hpp"
@@ -16,8 +17,8 @@ Failure missing_key() noexcept {
     return {Code::authentication, ENOENT};
 }
 Outcome<Descriptor> create_runtime_root(std::string_view root) noexcept {
-    Descriptor parent(
-        ::open(root.front() == '/' ? "/" : ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    Descriptor parent(posix::open_file(root.front() == '/' ? "/" : ".",
+                                       O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     if (!parent.valid())
         return {io_failure()};
     while (!root.empty()) {
@@ -44,7 +45,8 @@ Outcome<Descriptor> create_runtime_root(std::string_view root) noexcept {
 Outcome<Descriptor> security_directory(std::string root, bool create) noexcept {
     if (root.empty() || root.find('\0') != root.npos)
         return {{Code::invalid}};
-    Descriptor parent(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    Descriptor parent(
+        posix::open_file(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     if (!parent.valid() && errno == ENOENT && create) {
         auto created = create_runtime_root(root);
         if (!created.failure.ok())
@@ -62,7 +64,8 @@ Outcome<Descriptor> security_directory(std::string root, bool create) noexcept {
 Result read_key(int directory) noexcept {
     if (directory < 0)
         return {};
-    Descriptor file(::openat(directory, key_name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+    Descriptor file(
+        posix::open_at(directory, key_name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
     if (!file.valid())
         return errno == ENOENT ? Result{} : Result{io_failure(), {}};
     auto info = fingerprint(file.get(), 0);
@@ -113,7 +116,7 @@ Outcome<bool> archive_evidence(int core) noexcept {
     if (::flock(outbox.value.get(), LOCK_SH | LOCK_NB) != 0)
         return {errno == EWOULDBLOCK || errno == EAGAIN ? Failure{Code::busy, errno}
                                                         : io_failure()};
-    int duplicate = ::openat(outbox.value.get(), ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    int duplicate = posix::open_at(outbox.value.get(), ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (duplicate < 0)
         return {io_failure()};
     auto* stream = ::fdopendir(duplicate);
@@ -182,8 +185,8 @@ Result create_key(int directory) noexcept {
     if (!nonce.failure.ok())
         return {nonce.failure, {}};
     auto temporary = "." + std::string(key_name) + "." + hex(nonce.value) + ".tmp";
-    Descriptor output(::openat(directory, temporary.c_str(),
-                               O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
+    Descriptor output(posix::open_at(directory, temporary.c_str(),
+                                     O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
     if (!output.valid())
         return {io_failure(), {}};
     std::optional<Failure> failure;

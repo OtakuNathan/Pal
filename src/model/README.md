@@ -264,7 +264,10 @@ The composed model ABI (introduced before the ABI 79 baseline) mounts an explici
 shape image and common-strategy image. Their C descriptors are validated
 before the detached candidate binds; exception and Lease-checking mode
 bits must match. The registry pins all three executable images in one
-generation. The model assembler receives a value-owned ShapeFactory and a
+generation. ABI 110 binds the assembly through four required typed functions
+for construction, cache lifetime, binding policy and explicit access selection.
+Registry queries call the descriptor directly without allocating an assembler.
+The binding consumes a move-only ShapeFactory and a
 read-only owner-lane StrategyAccess. The strategy image's stateless policy
 has image lifetime, not per-request ownership. The service and all retained
 projections release their read capabilities before any image unload.

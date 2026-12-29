@@ -27,7 +27,7 @@ using Row = std::vector<Field>;
 struct Receipt {
     Code code = Code::ok;
     int system = SQLITE_OK;
-    std::vector<Row> rows;
+    std::vector<Row> rows{};
 };
 inline constexpr char record_columns[] =
     "artifact_id,scope_key,turn_id,kind,source_channel,file_name,original_path,original_mime_type,original_size_bytes,"
@@ -135,7 +135,7 @@ class Owner final {
             return Receipt{Code::storage, code};
         return db;
     }
-    static Receipt read(sqlite3* db, Select value, bool inventory = false) {
+    static Receipt read(sqlite3* db, Select value, bool inventory) {
         sqlite3_stmt* raw = nullptr;
         if (inventory)
             value.sql += " LIMIT 0";
@@ -173,6 +173,9 @@ class Owner final {
         if ((code = sqlite3_finalize(statement.release())) != SQLITE_OK)
             return {Code::storage, code};
         return result;
+    }
+    static Receipt read(sqlite3* db, Select value) {
+        return read(db, transfer::move(value), false);
     }
 
     Receipt check(unsigned version) const {

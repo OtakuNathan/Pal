@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include "../include/pal_native/variant_access.hpp"
 #include <utility>
@@ -61,7 +62,7 @@ struct Attempt {
             return (*transfer::move(failure)).failure;
         return {};
     }
-    Failure failed(Failure failure, bool retain = false) {
+    Failure failed(Failure failure, bool retain) {
         auto* record = &candidate.record;
         if (candidate.environment && !retain) {
             std::error_code ec;
@@ -139,11 +140,11 @@ struct Attempt {
                   candidate.environment ? candidate.environment->python() : distribution.python}});
         for (auto name : {"check", "install", "prepare", "verify"})
             if (auto error = stage(name))
-                return failed(*transfer::move(error));
+                return failed(*transfer::move(error), false);
         if (stop.stop_requested())
-            return failed(cancelled());
+            return failed(cancelled(), false);
         if (auto error = save("publish"))
-            return failed(*transfer::move(error));
+            return failed(*transfer::move(error), false);
         return std::exchange(candidate, {});
     }
 };
@@ -165,7 +166,8 @@ CandidateResult prepare_candidate(Distribution host, std::string root, artifact:
     auto target = root + (plugin ? "/plugins/community/" : "/channel/providers/") + identity.id;
     if (auto error = target_admission(root, host, identity, target))
         return *transfer::move(error);
-    Descriptor base(::open(root.c_str(), O_DIRECTORY | O_CLOEXEC | O_RDONLY | O_NOFOLLOW));
+    Descriptor base(::pal::native_v1::posix::open_file(root.c_str(), O_DIRECTORY | O_CLOEXEC |
+                                                                         O_RDONLY | O_NOFOLLOW));
     if (!base.valid())
         return Failure{"Package root unavailable", errno};
     auto packages = persistence::open_child(base.get(), "packages", true);
@@ -228,8 +230,7 @@ namespace {
 std::string filename(Record identity) {
     return (identity.kind == Kind::plugin ? "plugin-" : "provider-") + identity.id + ".json";
 }
-Failure reject(Candidate value, persistence::Descriptor records, Failure failure,
-               bool retain = false) {
+Failure reject(Candidate value, persistence::Descriptor records, Failure failure, bool retain) {
     auto name = filename(value.identity);
     Attempt attempt{
         {}, transfer::move(value), transfer::move(records), transfer::move(name), {}, {}, {}};
@@ -243,7 +244,7 @@ Opened stage(Fence fence, std::string job, Candidate candidate, std::stop_token 
                              stop);
     if (std::holds_alternative<Failure>(files))
         return reject(transfer::move(candidate), fence.records.take(),
-                      std::get<Failure>(transfer::move(files)));
+                      std::get<Failure>(transfer::move(files)), false);
     return Transaction{transfer::move(fence), std::get<Files>(transfer::move(files)),
                        transfer::move(candidate)};
 }

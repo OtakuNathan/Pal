@@ -102,7 +102,7 @@ class ResidentJournal {
                             ::pal::native_v1::persistence::memory_metadata::StorageValue metadata,
                             bool rebase) noexcept {
         return lane_ ? lane_->submit_history_metadata(std::move(shell), std::move(history.packed),
-                                                      std::move(metadata.value), rebase)
+                                                      std::move(metadata.value), rebase, nullptr)
                      : Admission{initial_failure_};
     }
     Admission submit_reset(Packed value) noexcept {

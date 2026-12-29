@@ -21,47 +21,49 @@ using PreparedAccessSelection =
 
 // Factories consume configuration and IO capabilities by value. There is no
 // templated composition or provider-name dispatch in the resident.
-class ShapeFactory {
+class ShapeFactory final {
+    ModuleV1 const* descriptor_;
+
   public:
-    virtual ServiceBinding bind(EndpointConfig, IoPorts) noexcept = 0;
-    virtual ~ShapeFactory() = default;
-};
-class ModelAssembler {
-  public:
-    virtual ServiceBinding bind(EndpointConfig, IoPorts, std::unique_ptr<ShapeFactory>,
-                                StrategyAccess) noexcept = 0;
-    // Generic fallback is explicit; model images may override the typed
-    // descriptor with their route-specific cache lifetime and billing terms.
-    virtual CacheLifetime describe_cache(CacheLifetimeQuery query) const noexcept {
-        return reminder_lifetime(transfer::move(query));
+    explicit ShapeFactory(ModuleV1 const* descriptor) noexcept : descriptor_(descriptor) {}
+    ShapeFactory(ShapeFactory const&) = delete;
+    ShapeFactory(ShapeFactory&& other) noexcept
+        : descriptor_(std::exchange(other.descriptor_, nullptr)) {}
+    explicit operator bool() const noexcept {
+        return descriptor_ != nullptr;
     }
-    virtual BindingPolicy describe_binding(BindingPolicyQuery) const noexcept {
-        BindingPolicy refused;
-        refused.diagnostic.assign("model image did not declare endpoint binding policy");
-        return refused;
+    ServiceBinding bind(EndpointConfig config, IoPorts ports) && noexcept {
+        auto descriptor = std::exchange(descriptor_, nullptr);
+        if (!descriptor || descriptor->version != module_abi ||
+            descriptor->size != sizeof(ModuleV1) || !descriptor->shape_id || !descriptor->create ||
+            !descriptor->destroy || config.shape.value != descriptor->shape_id)
+            return {{RegistryCode::abi_mismatch}};
+        auto* service = descriptor->create(transfer::move(config), transfer::move(ports));
+        if (!service)
+            return {{RegistryCode::bind_refused}};
+        return {{}, OwnedService(service, ServiceDestroy{descriptor->destroy})};
     }
-    // The assembly owns access behavior; default key/local strategies do not
-    // read credentials for an explicit user selection. No shape is mounted.
-    virtual PreparedAccessSelection on_user_selected(ColdAccessSelection input, IoPorts) noexcept {
-        if (input.auth == "api_key_ref" || input.auth == "local_provider_auth")
-            return AccessSelectionResult(AccessSelectionDisposition::not_applicable);
-        return AccessSelectionResult(Failure{FailureKind::unsupported,
-                                             Extent::not_submitted,
-                                             "model image has no access selection policy",
-                                             {}});
-    }
-    virtual ~ModelAssembler() = default;
 };
 
-// A model image can be independently replaced without rebuilding the shape.
-// Its assembly object is construction-only; returned services retain the
-// actual runtime state, and the registry pins the executable images.
+inline PreparedAccessSelection key_or_local_selection(ColdAccessSelection input, IoPorts) noexcept {
+    if (input.auth == "api_key_ref" || input.auth == "local_provider_auth")
+        return AccessSelectionResult(AccessSelectionDisposition::not_applicable);
+    return AccessSelectionResult(Failure{FailureKind::unsupported,
+                                         Extent::not_submitted,
+                                         "model image has no access selection policy",
+                                         {}});
+}
+
+// The registry pins this immutable descriptor. Per-endpoint state belongs to
+// the service returned by bind. Describing a policy allocates no assembler.
 struct ModelAssemblyV1 {
     std::uint32_t version;
     std::size_t size;
     char const* identity;
-    ModelAssembler* (*create)() noexcept;
-    void (*destroy)(ModelAssembler*) noexcept;
+    ServiceBinding (*bind)(EndpointConfig, IoPorts, ShapeFactory, StrategyAccess) noexcept;
+    CacheLifetime (*describe_cache)(CacheLifetimeQuery) noexcept;
+    BindingPolicy (*describe_binding)(BindingPolicyQuery) noexcept;
+    PreparedAccessSelection (*on_user_selected)(ColdAccessSelection, IoPorts) noexcept;
 };
 using AssemblyEntry = ModelAssemblyV1 const* (*)() noexcept;
 }

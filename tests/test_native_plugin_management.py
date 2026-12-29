@@ -1030,7 +1030,14 @@ def test_installed_inspect_llm_tracks_committed_catalogue_and_selection(tmp_path
         index = len(requests)
         requests.append(req)
         if index % 2 == 0:
-            calls = [(f"snapshot-{index}", "call_tool", {"name": "inspect_llm"})]
+            args = {"all_endpoints": True} if index == 6 else {}
+            calls = [(f"snapshot-{index}", "call_tool", {"name": "inspect_llm", "args": args})]
+            if index == 8:
+                calls.extend([
+                    ("other", "call_tool", {"name": "inspect_llm", "args": {"endpoint_id": "fixture-offline"}}),
+                    ("missing", "call_tool", {"name": "inspect_llm", "args": {"endpoint_id": "missing"}}),
+                    ("conflict", "call_tool", {"name": "inspect_llm", "args": {"endpoint_id": "fixture-offline", "all_endpoints": True}}),
+                ])
             if not index:
                 calls.append(("bad", "call_tool", {"name": "inspect_llm", "args": {"endpoint": "other"}}))
             return _tool_calls_reply(f"op-{index}", calls)
@@ -1065,6 +1072,11 @@ def test_installed_inspect_llm_tracks_committed_catalogue_and_selection(tmp_path
                                for msg in requests[-1]["messages"] if msg["role"] == "tool"}
                     if not number:
                         assert "invalid_arguments" in results["bad"]
+                    if number == 9:
+                        assert "invalid_arguments" in results["missing"] and "invalid_arguments" in results["conflict"]
+                        other = json.loads(results["other"])
+                        assert [row["endpoint_id"] for row in other["endpoints"]] == ["fixture-offline"]
+                        assert other["effective_primary_endpoint_id"] == "mirror-offline"
                     raw = results[f"snapshot-{len(requests) - 2}"]
                     for private in (url, "private-fixture-key", "PAL_SYNTHETIC_HOST_KEY", "base_url", "capabilities_wire"):
                         assert private not in raw
@@ -1097,6 +1109,7 @@ def test_installed_inspect_llm_tracks_committed_catalogue_and_selection(tmp_path
                 assert send(7, "/confirm")["endpoint"] == "mirror-offline"
                 assert send(8, "/think high")["level"] == "high"
                 last = send(9, "Which endpoint and effort are current?")
+                assert last["endpoint_count"] == 2 and len(last["endpoints"]) == 1
                 assert last["configured_active_endpoint_id"] == last["effective_primary_endpoint_id"] == "mirror-offline"
                 assert last["thinking"] == {
                     "available": True, "current": "high", "requested": "high", "applied": "high",

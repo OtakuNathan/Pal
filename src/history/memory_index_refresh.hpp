@@ -1,6 +1,10 @@
 #pragma once
-#include "pal_native/transfer.hpp"
+#include "../include/pal_native/command_port.hpp"
+#include "../include/pal_native/completion_port.hpp"
+#include "../include/pal_native/submission_port.hpp"
+#include "../include/pal_native/transfer.hpp"
 #include <utility>
+#include <variant>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -25,35 +29,54 @@ struct Binding {
         return root == other.root && provider == other.provider && generation == other.generation;
     }
 };
-struct Publication {
-    virtual Receipt apply() noexcept = 0;
-    virtual ~Publication() = default;
-};
-struct Reply {
-    virtual void publish(std::unique_ptr<Publication> effect) noexcept {
-        auto value = effect->apply();
-        Receipt owned{value.code, std::exchange(value.provider, {}), std::exchange(value.state, {}),
-                      std::exchange(value.diagnostic, {})};
-        // Release the image effect before publishing its owned receipt.
-        effect.reset();
-        finish(transfer::move(owned));
-    }
-    virtual void finish(Receipt) noexcept = 0;
-    virtual ~Reply() = default;
-};
-struct Dispatch {
-    // Borrow the calling lane’s libuv handle for synchronous transport setup.
-    // The lane joins its physical requests before retiring the loop.
-    virtual void start(uv_loop_s*, std::unique_ptr<Reply>) noexcept = 0;
-    virtual ~Dispatch() = default;
-};
+// The continuation either owns a terminal receipt or has to publish a
+// prepared effect on its storage lane before it can settle the request.
+using Publication = port::Command<Receipt>;
+using Delivery = std::variant<Receipt, port::Owner<Publication>>;
+// Consume the image operation on the storage lane. No code or references
+// owned by that operation may escape through the returned receipt.
+inline Receipt settle(Delivery delivery) noexcept {
+    if (std::holds_alternative<Receipt>(delivery))
+        return std::get<Receipt>(transfer::move(delivery));
+    auto effect = std::get<port::Owner<Publication>>(transfer::move(delivery));
+    if (!effect)
+        return {Code::unconfirmed, {}, {}, "Index refresh publication unavailable"};
+    auto value = effect->invoke();
+    return {value.code, std::exchange(value.provider, {}), std::exchange(value.state, {}),
+            std::exchange(value.diagnostic, {})};
+}
+using Reply = port::Completion<Delivery>;
+// The owner joins physical requests before retiring its borrowed loop.
+using Dispatch = port::Submission<uv_loop_s*, port::Owner<Reply>>;
 class Operation {
-  public:
-    virtual Binding binding() const noexcept = 0;
-    virtual std::unique_ptr<Dispatch> detach(Request) noexcept {
-        return {};
+    struct Operations {
+        Binding (*binding)(Operation const*) noexcept;
+        Receipt (*invoke)(Operation*, Request) noexcept;
+        port::Owner<Dispatch> (*detach)(Operation*, Request) noexcept;
+        void (*destroy)(Operation*) noexcept;
+    };
+    Operations const* const ops_;
+    template <class, class> friend class port::Instance;
+    friend struct port::Release<Operation>;
+    explicit Operation(Operations const* ops) noexcept : ops_(ops) {}
+    ~Operation() = default;
+    template <class Box> static consteval Operations bind() {
+        using Impl = typename Box::Target;
+        return {Box::template method<&Impl::binding>(), Box::template method<&Impl::invoke>(),
+                Box::template method<&Impl::detach>(), Box::destroy};
     }
-    virtual Receipt invoke(Request) noexcept = 0;
-    virtual ~Operation() = default;
+
+  public:
+    Operation(Operation const&) = delete;
+    Operation& operator=(Operation const&) = delete;
+    Binding binding() const noexcept {
+        return ops_->binding(this);
+    }
+    Receipt invoke(Request request) noexcept {
+        return ops_->invoke(this, transfer::move(request));
+    }
+    port::Owner<Dispatch> detach(Request request) noexcept {
+        return ops_->detach(this, transfer::move(request));
+    }
 };
 }

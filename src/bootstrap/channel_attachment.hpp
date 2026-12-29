@@ -33,7 +33,7 @@ struct AttachmentReply {
         done(BuiltinToolReply{"builtin:channel", call, "send_channel_attachment"}.structured(
             receipt, payload.dump(), transfer::move(display), transfer::move(advice)));
     }
-    void reject(std::string code, std::string_view detail = {}) const {
+    void reject(std::string code, std::string_view detail) const {
         finish(
             {{"error_code", code},
              {"reason", detail.empty() ? std::string_view(code) : detail},
@@ -41,6 +41,10 @@ struct AttachmentReply {
              {"retry", "correct_input"}},
             {InvocationKind::rejected, ir::Effect::not_started, execution::Retry::correct_input});
     }
+    void reject(std::string code) const {
+        return reject(transfer::move(code), {});
+    }
+
     void fail(std::string code) const {
         finish({{"error_code", code}, {"kind", "failed"}, {"retry", "safe"}},
                {InvocationKind::failed, ir::Effect::not_started, execution::Retry::safe});

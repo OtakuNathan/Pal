@@ -11,13 +11,7 @@ struct ClosedInput {
     std::vector<http::UploadChunk> chunks;
     std::size_t items = 0;
 };
-struct ExchangeStorage : WireStorage {
+struct ExchangeStorage {
     std::optional<ClosedInput> latest;
 };
-// Optional instrumentation at the encoder boundary. No index is allocated
-// by ordinary transports. The observer owns offsets, never borrowed bytes.
-struct IndexedWireStorage : ExchangeStorage {
-    virtual void closed_run(http::UploadChunk, std::vector<std::size_t>) = 0;
-};
-
 }

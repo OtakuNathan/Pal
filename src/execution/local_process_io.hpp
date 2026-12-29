@@ -1,4 +1,6 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/flags.hpp"
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "file_text.hpp"
 #include <chrono>
@@ -52,7 +54,7 @@ class Descriptor {
     }
 #if defined(__linux__)
     int bind_directory(std::string_view path) noexcept {
-        fd_ = ::open(path.data(), O_PATH | O_CLOEXEC | O_DIRECTORY);
+        fd_ = ::pal::native_v1::posix::open_file(path.data(), O_PATH | O_CLOEXEC | O_DIRECTORY);
         return fd_ < 0 ? errno : 0;
     }
 #endif
@@ -69,7 +71,7 @@ class Descriptor {
             return errno;
         if (fd_ <= 2)
             return EBADF;
-        if (::fcntl(fd_, F_SETFD, FD_CLOEXEC) < 0)
+        if (!posix::close_on_exec(fd_))
             return errno;
         return 0;
     }

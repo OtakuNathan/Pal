@@ -182,9 +182,10 @@ budget validation, and configuration/restart boundaries. LLM owns compact's
 visible summary limit and total output allowance; see the
 [compact contract](../../../docs/pal_memory_contract.md#compact).
 
-Model-facing inspection uses one indirect `inspect_llm()` call without arguments.
-It returns all loaded enabled endpoint capabilities with `(active)` on the selected
-label, current thinking and process usage summaries. Configuration and human
+Model-facing inspection uses one indirect `inspect_llm()` call. By default it
+returns the active endpoint. Use `endpoint_id` for one endpoint or
+`all_endpoints=true` for all enabled endpoints. Every view includes current
+thinking and process usage summaries. Configuration and human
 status controls keep their existing ownership; see the LLM contract for accounting
 scope, unavailable-state handling and activation boundaries.
 

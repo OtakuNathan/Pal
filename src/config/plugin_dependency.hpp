@@ -39,8 +39,8 @@ struct Missing {
 struct Reply {
     Code code = Code::ok;
     std::string diagnostic; // declaration identity only
-    std::vector<std::string> values;
-    std::vector<Missing> missing;
+    std::vector<std::string> values{};
+    std::vector<Missing> missing{};
 };
 inline Reply plan(Query query) {
     std::map<std::string, Node> nodes;

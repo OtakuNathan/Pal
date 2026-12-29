@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "../persistence/io.hpp"
@@ -29,7 +30,8 @@ inline bool same_entry(int directory, char const* name, int fd) {
            a.st_dev == b.st_dev && a.st_ino == b.st_ino;
 }
 inline p::Descriptor regular(int directory, char const* name) {
-    p::Descriptor file(::openat(directory, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+    p::Descriptor file(::pal::native_v1::posix::open_at(
+        directory, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
     struct stat info{};
     if (!file.valid() || ::fstat(file.get(), &info) || !S_ISREG(info.st_mode))
         return {};
@@ -41,8 +43,7 @@ inline std::optional<std::string> text_column(sqlite3_stmt* stmt, int index) {
         return {};
     return transfer::move(column).value;
 }
-inline std::variant<sqlite::Database, Fault> open_read(std::string path, Stage stage,
-                                                       int busy_ms = 0) {
+inline std::variant<sqlite::Database, Fault> open_read(std::string path, Stage stage, int busy_ms) {
     sqlite3* raw = nullptr;
     auto code =
         sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nullptr);
@@ -55,6 +56,10 @@ inline std::variant<sqlite::Database, Fault> open_read(std::string path, Stage s
         return Fault{stage, code};
     return db;
 }
+inline std::variant<sqlite::Database, Fault> open_read(std::string path, Stage stage) {
+    return open_read(transfer::move(path), transfer::move(stage), 0);
+}
+
 inline std::variant<ProviderSnapshot, Fault> committed_binding(sqlite3* db) {
     sqlite3_stmt* raw = nullptr;
     auto code = sqlite3_prepare_v2(
@@ -90,7 +95,7 @@ inline std::variant<std::string, Fault> committed(sqlite3* db) {
 inline constexpr char active_condition[] =
     "(document_id IN (SELECT 'fact:' || fact_id FROM memory_facts WHERE lifecycle='active') OR "
     "document_id IN (SELECT 'case:' || case_id FROM memory_cases WHERE lifecycle='active'))";
-inline std::variant<Inventory, Fault> inventory(sqlite3* db, bool recent = true) {
+inline std::variant<Inventory, Fault> inventory(sqlite3* db, bool recent) {
     auto sql =
         std::string(
             "WITH active_embeddings AS (SELECT index_status FROM memory_embeddings WHERE ") +
@@ -150,6 +155,10 @@ inline std::variant<Inventory, Fault> inventory(sqlite3* db, bool recent = true)
         return Fault{Stage::inventory, sqlite3_extended_errcode(db)};
     return out;
 }
+inline std::variant<Inventory, Fault> inventory(sqlite3* db) {
+    return inventory(db, true);
+}
+
 inline std::optional<std::string> migration_public(std::string data) {
     auto parsed = ir::split_json_object_strict(data);
     auto* values = std::get_if<ir::JsonObjectMembers>(&parsed);
@@ -175,7 +184,8 @@ inline std::optional<std::string> migration_public(std::string data) {
 inline std::variant<std::string, Fault> migration(int memory_dir) {
     constexpr char name[] = "embedding-migration.json";
     constexpr std::size_t limit = 16 * 1024 * 1024;
-    p::Descriptor file(::openat(memory_dir, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+    p::Descriptor file(::pal::native_v1::posix::open_at(
+        memory_dir, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
     if (!file.valid())
         return errno == ENOENT
                    ? std::variant<std::string, Fault>(std::string("{}"))
@@ -223,8 +233,8 @@ inline std::optional<Fault> close_read(sqlite::Database db) {
 inline std::variant<std::string, Fault> migration_status(p::Descriptor directory) {
     if (!directory.valid())
         return Fault{Stage::migration, 0, EBADF};
-    p::Descriptor memory(
-        ::openat(directory.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    p::Descriptor memory(::pal::native_v1::posix::open_at(
+        directory.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     if (!memory.valid() && errno != ENOENT)
         return Fault{Stage::migration, 0, errno};
     auto result = memory.valid() ? detail::migration(memory.get())
@@ -241,9 +251,9 @@ inline std::variant<std::string, Fault> migration_status(p::Descriptor directory
 }
 // Provider roster observation does not read generation contents, embedding
 // vectors or migration reports. It needs only the committed binding.
-inline Outcome providers(std::string root, p::Descriptor directory, int busy_ms = 0) {
-    p::Descriptor memory(
-        ::openat(directory.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+inline Outcome providers(std::string root, p::Descriptor directory, int busy_ms) {
+    p::Descriptor memory(::pal::native_v1::posix::open_at(
+        directory.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     if (!memory.valid())
         return Fault{Stage::catalogue, 0, errno};
     auto catalog_file = detail::regular(memory.get(), "archive.sqlite3");
@@ -268,6 +278,10 @@ inline Outcome providers(std::string root, p::Descriptor directory, int busy_ms 
             return Fault{Stage::close, 0, error};
     return *transfer::move(detached);
 }
+inline Outcome providers(std::string root, p::Descriptor directory) {
+    return providers(transfer::move(root), transfer::move(directory), 0);
+}
+
 // Predict the provider's empty-space claim without actually claiming it.
 // Unattributed vectors, even retired ones, prevent a first claim.
 inline std::variant<bool, Fault> accepts_profile(sqlite3* db, sqlite3* data, std::string generation,
@@ -332,8 +346,8 @@ inline std::variant<GenerationInventory, Fault>
 inspect_generation(std::string root, p::Descriptor directory,
                    std::optional<EmbeddingIdentity> target) {
     bool maintenance = !target;
-    p::Descriptor memory(
-        ::openat(directory.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    p::Descriptor memory(::pal::native_v1::posix::open_at(
+        directory.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     if (!memory.valid())
         return Fault{Stage::catalogue, 0, errno};
     auto catalog_file = detail::regular(memory.get(), "archive.sqlite3");
@@ -347,12 +361,12 @@ inspect_generation(std::string root, p::Descriptor directory,
     if (auto* fault = std::get_if<Fault>(&binding))
         return *fault;
     auto generation = std::get<std::string>(transfer::move(binding));
-    p::Descriptor generations(
-        ::openat(memory.get(), "generations", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    p::Descriptor generations(::pal::native_v1::posix::open_at(
+        memory.get(), "generations", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     if (!generations.valid())
         return Fault{Stage::generation, 0, errno};
-    p::Descriptor selected(::openat(generations.get(), generation.c_str(),
-                                    O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    p::Descriptor selected(::pal::native_v1::posix::open_at(
+        generations.get(), generation.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     if (!selected.valid())
         return Fault{Stage::generation, 0, errno};
     auto readers = detail::regular(selected.get(), "readers.lock");

@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "values.hpp"
 #include <cerrno>
 #include <dirent.h>
@@ -13,8 +14,14 @@ static_assert(sizeof(off_t) >= 8, "resident journal requires 64-bit file offsets
 constexpr char head_name[] = "resident_state.v2.head";
 constexpr char legacy_base[] = "resident_checkpoint.json",
                legacy_journal[] = "resident_journal.jsonl";
-inline Failure io_failure(int error = errno, Extent extent = Extent::not_applied) noexcept {
+inline Failure io_failure(int error, Extent extent) noexcept {
     return {Code::io, error, extent};
+}
+inline Failure io_failure(int error) noexcept {
+    return io_failure(error, Extent::not_applied);
+}
+inline Failure io_failure() noexcept {
+    return io_failure(errno);
 }
 class Descriptor {
     int fd_ = -1;
@@ -49,7 +56,7 @@ class Descriptor {
     }
 };
 inline Outcome<Descriptor> open_child(int parent, char const* name, bool create) {
-    Descriptor child(::openat(parent, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    Descriptor child(posix::open_at(parent, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     if (child.valid())
         return {{}, transfer::move(child)};
     if (errno != ENOENT || !create)
@@ -58,14 +65,16 @@ inline Outcome<Descriptor> open_child(int parent, char const* name, bool create)
         return {io_failure()};
     if (::fsync(parent) != 0)
         return {io_failure()};
-    Descriptor created(::openat(parent, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    Descriptor created(
+        posix::open_at(parent, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     return created.valid() ? Outcome<Descriptor>{{}, transfer::move(created)}
                            : Outcome<Descriptor>{io_failure()};
 }
 inline Outcome<Descriptor> directory(std::string root, bool write) {
     if (root.empty() || root.find('\0') != std::string::npos)
         return {{Code::invalid}};
-    Descriptor parent(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    Descriptor parent(
+        posix::open_file(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     if (!parent.valid())
         return errno == ENOENT && !write ? Outcome<Descriptor>{}
                                          : Outcome<Descriptor>{io_failure()};
@@ -101,7 +110,7 @@ inline Outcome<bool> legacy_exists(int directory) {
 inline Outcome<bool> generation_exists(int dir) {
     if (dir < 0)
         return {{}, false};
-    int duplicate = ::openat(dir, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    int duplicate = posix::open_at(dir, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (duplicate < 0)
         return {io_failure()};
     auto* stream = ::fdopendir(duplicate);
@@ -180,7 +189,8 @@ inline bool read_all(int fd, std::span<unsigned char> bytes) noexcept {
 inline Outcome<std::optional<Head>> read_head(int dir, Key const* key) {
     if (dir < 0)
         return {};
-    Descriptor input(::openat(dir, head_name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+    Descriptor input(
+        posix::open_at(dir, head_name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
     if (!input.valid())
         return errno == ENOENT ? Outcome<std::optional<Head>>{}
                                : Outcome<std::optional<Head>>{io_failure()};
@@ -219,13 +229,13 @@ inline Outcome<Fingerprint> fingerprint(int file, std::uint64_t minimum) {
              static_cast<std::uint64_t>(info.st_size), m.tv_sec, m.tv_nsec, c.tv_sec, c.tv_nsec}};
 }
 class Mapping {
-    void* const failed_ = posix::failed_mapping();
-    void* data_;
+    unsigned char* data_;
     std::size_t size_ = 0;
 
   public:
     Mapping(int fd, std::size_t size)
-        : data_(::mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0)), size_(size) {}
+        : data_(static_cast<unsigned char*>(::mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0))),
+          size_(size) {}
     Mapping(Mapping const&) = delete;
     Mapping& operator=(Mapping const&) = delete;
     ~Mapping() {
@@ -233,11 +243,11 @@ class Mapping {
             (void)::munmap(data_, size_);
     }
     bool valid() const noexcept {
-        return data_ != failed_;
+        return data_ != posix::failed_mapping<unsigned char>();
     }
     // Only synchronous decoding borrows this encrypted mapping under the read fence.
     std::span<unsigned char const> bytes() const noexcept {
-        return {static_cast<unsigned char const*>(data_), size_};
+        return {data_, size_};
     }
 };
 struct Loaded {
@@ -246,7 +256,8 @@ struct Loaded {
 };
 inline Outcome<Loaded> replay(int dir, Key const* key, Head head) {
     auto name = log_name(head.generation);
-    Descriptor file(::openat(dir, name.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK));
+    Descriptor file(
+        posix::open_at(dir, name.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK));
     if (!file.valid())
         return {io_failure()};
     auto stamp = fingerprint(file.get(), head.extent);
@@ -311,8 +322,8 @@ template <class Sync = HeadSync> inline Failure publish_head(int dir, Key const*
     if (!nonce.failure.ok())
         return nonce.failure;
     auto name = std::string(".resident_state.v2.head.") + hex(nonce.value) + ".tmp";
-    Descriptor output(
-        ::openat(dir, name.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
+    Descriptor output(posix::open_at(dir, name.c_str(),
+                                     O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
     if (!output.valid())
         return io_failure();
     std::optional<Failure> failure;
@@ -354,7 +365,7 @@ inline Outcome<Published> publish(int dir, Key const* key, std::optional<Head> o
     if (offset > max_extent || packed.value.bytes.size() > max_extent - offset)
         return {{Code::overflow}};
     auto name = log_name(generation);
-    Descriptor output(::openat(
+    Descriptor output(posix::open_at(
         dir, name.c_str(),
         O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | (rebase ? O_CREAT | O_EXCL : 0), 0600));
     if (!output.valid())

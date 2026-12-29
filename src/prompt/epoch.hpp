@@ -48,8 +48,8 @@ struct EpochInput {
     history::TableNumber active;
     std::vector<EpochContribution> contributions;
     RuntimePlacement runtime = RuntimePlacement::history;
-    std::optional<history::prompt_context::Checklist> checklist;
-    std::vector<history::TableSelectionPin> settled;
+    std::optional<history::prompt_context::Checklist> checklist{};
+    std::vector<history::TableSelectionPin> settled{};
 };
 struct EpochPrepared {
     EpochObservation observed;

@@ -42,8 +42,7 @@ bool unpack(PyObject* args, bool constructor, Invoke invoke) noexcept {
                                      : "portal export member argument conversion failed");
         return false;
     }
-    std::apply([call = transfer::move(invoke)](
-                   auto... item) mutable { call(std::exchange(*item, {})...); },
+    std::apply([call = transfer::move(invoke)](auto... item) { call(std::exchange(*item, {})...); },
                transfer::move(values));
     return true;
 }

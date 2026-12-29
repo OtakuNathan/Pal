@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "../persistence/io.hpp"
 #include "endpoint_migration_fence.hpp"
@@ -63,8 +64,8 @@ class RuntimeRootLease {
             ::lstat(canonical_root.c_str(), &named) || !S_ISDIR(named.st_mode) ||
             !same(held, named))
             return false;
-        persistence::Descriptor folder(
-            ::openat(root_.get(), "packages", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+        persistence::Descriptor folder(::pal::native_v1::posix::open_at(
+            root_.get(), "packages", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
         auto exact = folder.valid() && !::fstat(package_.get(), &lock) &&
                      !::fstatat(folder.get(), ".runtime.lock", &current, AT_SYMLINK_NOFOLLOW) &&
                      S_ISREG(current.st_mode) && same(lock, current);
@@ -73,8 +74,8 @@ class RuntimeRootLease {
     // A fresh scoped descriptor for cold storage preparation under this
     // exact root lease; no borrowed fd escapes the lease owner.
     [[nodiscard]] persistence::Descriptor directory() const noexcept {
-        return persistence::Descriptor(
-            ::openat(root_.get(), ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+        return persistence::Descriptor(::pal::native_v1::posix::open_at(
+            root_.get(), ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     }
     // The offline endpoint migration owns this marker under the same package
     // lease. Observe it relative to the held directory, before any database,
@@ -97,28 +98,28 @@ class RuntimeRootLease {
         } held;
         if (root_path.empty() || root_path.find('\0') != root_path.npos)
             return held.fail(RuntimeLeaseCode::root_open, EINVAL);
-        held.root.reset(persistence::Descriptor(
-            ::open(root_path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
+        held.root.reset(persistence::Descriptor(::pal::native_v1::posix::open_file(
+            root_path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
         if (!held.root.valid())
             return held.fail(RuntimeLeaseCode::root_open, errno);
         if (auto error = exclusive(held.root.get()))
             return held.fail(busy(error) ? RuntimeLeaseCode::native_busy : RuntimeLeaseCode::io,
                              error);
-        held.packages.reset(persistence::Descriptor(::openat(
+        held.packages.reset(persistence::Descriptor(::pal::native_v1::posix::open_at(
             held.root.get(), "packages", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
         if (!held.packages.valid() && errno == ENOENT) {
             if (::mkdirat(held.root.get(), "packages", 0700) != 0 && errno != EEXIST)
                 return held.fail(RuntimeLeaseCode::package_directory, errno);
-            held.packages.reset(persistence::Descriptor(::openat(
+            held.packages.reset(persistence::Descriptor(::pal::native_v1::posix::open_at(
                 held.root.get(), "packages", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
         }
         if (!held.packages.valid())
             return held.fail(RuntimeLeaseCode::package_directory, errno);
         // Python runtime_lease opens this path in append mode. O_NONBLOCK and
         // no-follow avoid waiting on an unexpected FIFO or following a symlink.
-        held.file.reset(persistence::Descriptor(
-            ::openat(held.packages.get(), ".runtime.lock",
-                     O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600)));
+        held.file.reset(persistence::Descriptor(::pal::native_v1::posix::open_at(
+            held.packages.get(), ".runtime.lock",
+            O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600)));
         if (!held.file.valid())
             return held.fail(RuntimeLeaseCode::lock_open, errno);
         struct stat lock_info{}, dir_info{}, path_lock{}, path_dir{};

@@ -1,3 +1,4 @@
+#include "../include/pal_native/stdio_line.hpp"
 #include "../include/pal_native/drain.hpp"
 #include "pal_native/read_range.hpp"
 #include <utility>
@@ -162,7 +163,7 @@ std::optional<QueuedHumanInput> ingress(Json row) {
     }
     return item;
 }
-class Queue final : public HumanQueuePort {
+class Queue final {
     DevicePost post_;
     LanguageRuntimeOptions runtime_;
     std::string ticket_, generation_, name_, auth_;
@@ -251,21 +252,21 @@ class Queue final : public HumanQueuePort {
         activity_ = info["activity"].get<bool>();
         auth_.assign(info["auth"].get<std::string>());
         auto const* flags = &info["flags"];
-        if (!flags->is_array() || flags->size() > 10)
+        if (!flags->is_array() || flags->size() > queue_flag_order.size() + 1)
             return false;
-        bool* fields[] = {
-            &opened_.interactive,  &opened_.sleep_notice,     &opened_.model_confirmation,
-            &opened_.cache_notice, &opened_.cache_hot_result, &opened_.reset_confirmation,
-            &opened_.model_menu,   &opened_.control_panel,    &opened_.task_notice};
-        for (std::size_t i = 0; i < std::min(flags->size(), std::size(fields)); ++i) {
+        ChannelCapabilities advertised{};
+        for (std::size_t i = 0; i < std::min(flags->size(), queue_flag_order.size()); ++i) {
             if (!(*flags)[i].is_boolean())
                 return false;
-            *fields[i] = (*flags)[i].get<bool>();
+            if ((*flags)[i].get<bool>())
+                advertised = advertised | queue_flag_order[i];
         }
-        if (flags->size() == 10) {
+        if (!valid_queue_capabilities(advertised))
+            return false;
+        if (flags->size() == queue_flag_order.size() + 1) {
             auto const* d = &flags->back();
-            if (!opened_.task_notice || !d->is_array() || d->size() != 2 || !(*d)[0].is_string() ||
-                !(*d)[1].is_string())
+            if (!supports(advertised, ChannelCapabilities::task_notice) || !d->is_array() ||
+                d->size() != 2 || !(*d)[0].is_string() || !(*d)[1].is_string())
                 return false;
             auto scope = (*d)[0].get<std::string>(), target = (*d)[1].get<std::string>();
             if (scope.empty() || target.empty() || scope.size() > 65536 || target.size() > 65536 ||
@@ -274,10 +275,10 @@ class Queue final : public HumanQueuePort {
             opened_.task_default.emplace(
                 HumanRouteFacts{transfer::move(target), transfer::move(scope)});
         }
-        return (!opened_.cache_hot_result || opened_.cache_notice) &&
-               (opened_.interactive || (!opened_.model_menu && !opened_.reset_confirmation &&
-                                        !opened_.control_panel && !opened_.model_confirmation)) &&
-               (!activity_ || echo_);
+        if (activity_ && !echo_)
+            return false;
+        opened_.capabilities = advertised;
+        return true;
     }
 
   public:
@@ -290,7 +291,7 @@ class Queue final : public HumanQueuePort {
         if (attempted_ && !close())
             std::fputs("physical queue release failed\n", stderr);
     }
-    bool open(std::string root, channel::ExternalChannelDeclaration endpoint) noexcept override {
+    bool open(std::string root, channel::ExternalChannelDeclaration endpoint) noexcept {
         if (attempted_ || !ticket_.starts_with("physical-"))
             return false;
         auto end = ticket_.data() + ticket_.size();
@@ -302,7 +303,7 @@ class Queue final : public HumanQueuePort {
             return false;
         auto launch = channel_launch(root, runtime_, endpoint.provider, endpoint.version);
         if (auto* error = std::get_if<std::string>(&launch)) {
-            std::fprintf(stderr, "physical channel launch: %s\n", error->c_str());
+            stdio::line(stderr, {"physical channel launch: ", error->c_str()});
             return false;
         }
         auto stream = transport::open_pair(), echo = transport::open_pair(SOCK_DGRAM);
@@ -331,10 +332,10 @@ class Queue final : public HumanQueuePort {
         echo_.reset(signals.host.take());
         return configure(std::exchange(*result, {}));
     }
-    bool framed_ingress() const noexcept override {
+    bool framed_ingress() const noexcept {
         return true;
     }
-    bool receive_ready() noexcept override {
+    bool receive_ready() noexcept {
         if (!stream_)
             return false;
         for (unsigned i = 0; i < 64; ++i) {
@@ -361,46 +362,25 @@ class Queue final : public HumanQueuePort {
         }
         return true;
     }
-    std::string auth_fields() noexcept override {
+    std::string auth_fields() noexcept {
         return auth_;
     }
-    bool interaction_capable() const noexcept override {
-        return opened_.interactive;
+    ChannelCapabilities capabilities() const noexcept {
+        return opened_.capabilities;
     }
-    bool model_confirmation_capable() const noexcept override {
-        return opened_.model_confirmation;
-    }
-    bool reset_confirmation_capable() const noexcept override {
-        return opened_.reset_confirmation;
-    }
-    bool model_menu_capable() const noexcept override {
-        return opened_.model_menu;
-    }
-    bool control_panel_capable() const noexcept override {
-        return opened_.control_panel;
-    }
-    bool sleep_notice_capable() const noexcept override {
-        return opened_.sleep_notice;
-    }
-    bool cache_notice_capable() const noexcept override {
-        return opened_.cache_notice;
-    }
-    bool cache_hot_result_capable() const noexcept override {
-        return opened_.cache_hot_result;
-    }
-    bool tool_activity() const noexcept override {
+    bool tool_activity() const noexcept {
         return activity_;
     }
-    int echo_fd() const noexcept override {
+    int echo_fd() const noexcept {
         return echo_ ? *echo_ : -1;
     }
-    int wake_fd() noexcept override {
+    int wake_fd() noexcept {
         return stream_ ? *stream_ : -1;
     }
-    std::optional<HumanRouteFacts> task_default() const noexcept override {
+    std::optional<HumanRouteFacts> task_default() const noexcept {
         return opened_.task_default;
     }
-    IngressFence fence(bool pause) noexcept override {
+    IngressFence fence(bool pause) noexcept {
         if (!stream_)
             return IngressFence::failed;
         if (pause && (!targets_.empty() || !arrivals_.empty() || !receipts_.empty() || used_ ||
@@ -414,21 +394,21 @@ class Queue final : public HumanQueuePort {
                : *value == "1" ? IngressFence::busy
                                : IngressFence::failed;
     }
-    QueuedHumanIngress take_input() noexcept override {
+    QueuedHumanIngress take_input() noexcept {
         if (arrivals_.empty())
             return QueueRead::empty;
         auto value = std::exchange(arrivals_.front(), {});
         arrivals_.pop_front();
         return value;
     }
-    QueuedHumanDelivery take_receipt() noexcept override {
+    QueuedHumanDelivery take_receipt() noexcept {
         if (receipts_.empty())
             return QueueRead::empty;
         auto value = receipts_.front();
         receipts_.pop_front();
         return value;
     }
-    QueueRouteSnapshot route_snapshot(QueueRouteKey query) noexcept override {
+    QueueRouteSnapshot route_snapshot(QueueRouteKey query) noexcept {
         auto p = targets_.find(query.request);
         if (p == targets_.end() || p->second.first != query.token)
             return {};
@@ -437,7 +417,7 @@ class Queue final : public HumanQueuePort {
             return {};
         return {p->second.second};
     }
-    LocalDeliveryCode submit(QueuedHumanPresentation value) noexcept override {
+    LocalDeliveryCode submit(QueuedHumanPresentation value) noexcept {
         Json frames = Json::array();
         for (auto item : transfer::Drain{std::exchange(value.frames, {})})
             frames.push_back(frame(transfer::move(item)));
@@ -450,18 +430,18 @@ class Queue final : public HumanQueuePort {
             targets_.erase(value.request);
         return result;
     }
-    LocalDeliveryCode submit_task_notice(QueuedTaskNotice v) noexcept override {
+    LocalDeliveryCode submit_task_notice(QueuedTaskNotice v) noexcept {
         return send("task", Json::array({v.ticket, v.scope, v.reply_target, v.delivery_id,
                                          content(std::exchange(v.content, {}))}));
     }
-    LocalDeliveryCode submit_cache_notice(QueuedCacheNotice v) noexcept override {
+    LocalDeliveryCode submit_cache_notice(QueuedCacheNotice v) noexcept {
         return send("cache", Json::array({v.ticket, v.request, v.reply_target,
                                           projection(std::exchange(v.projection, {}))}));
     }
-    LocalDeliveryCode submit_sleep_notice(QueuedSleepNotice v) noexcept override {
+    LocalDeliveryCode submit_sleep_notice(QueuedSleepNotice v) noexcept {
         return send("sleep", Json::array({v.ticket, v.request, v.reply_target}));
     }
-    bool close() noexcept override {
+    bool close() noexcept {
         if (!std::exchange(attempted_, false))
             return true;
         auto value = lifecycle_request(&post_, {name_, sidecar::Configure::id,
@@ -472,12 +452,12 @@ class Queue final : public HumanQueuePort {
     }
 };
 }
-std::unique_ptr<HumanQueuePort> channel_port(DevicePost post, LanguageRuntimeOptions runtime,
-                                             std::string ticket, channel::CommandMenu menu,
-                                             ChannelGeneration generation) noexcept {
-    return std::make_unique<Queue>(transfer::move(post), transfer::move(runtime),
-                                   transfer::move(ticket), transfer::move(menu),
-                                   transfer::move(generation));
+port::Owner<HumanQueuePort> channel_port(DevicePost post, LanguageRuntimeOptions runtime,
+                                         std::string ticket, channel::CommandMenu menu,
+                                         ChannelGeneration generation) noexcept {
+    return port::create<HumanQueuePort, Queue>(transfer::move(post), transfer::move(runtime),
+                                               transfer::move(ticket), transfer::move(menu),
+                                               transfer::move(generation));
 }
 bool channel_menu(DevicePost post, ChannelGeneration generation,
                   channel::CommandMenu menu) noexcept {

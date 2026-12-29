@@ -71,9 +71,12 @@ class Attempts {
                (*a && *b && (*a)->owner == (*b)->owner && (*a)->generation == (*b)->generation &&
                 (*a)->endpoint == (*b)->endpoint && (*a)->digest == (*b)->digest);
     }
-    static Failure stale(Extent extent = Extent::not_submitted) {
+    static Failure stale(Extent extent) {
         return host_failure(FailureKind::invalid_request, extent,
                             "stale or out-of-order compact count");
+    }
+    static Failure stale() {
+        return stale(Extent::not_submitted);
     }
 
   public:
@@ -277,9 +280,11 @@ class Attempts {
         if (entry->route) {
             if (!entry->has_marker() ||
                 !replay::window_output(&proposal->output, entry->successor->marker.value->shape)) {
-                std::fprintf(
-                    stderr, "pal-diag {\"event\":\"compact_proposal_refused\",\"reason\":\"%s\"}\n",
-                    entry->has_marker() ? "window" : "marker");
+                std::fputs(
+                    entry->has_marker()
+                        ? "pal-diag {\"event\":\"compact_proposal_refused\",\"reason\":\"window\"}\n"
+                        : "pal-diag {\"event\":\"compact_proposal_refused\",\"reason\":\"marker\"}\n",
+                    stderr);
                 return {{Action::refused, 0, "invalid native compact proposal"}};
             }
             entry->output.emplace(replay::CompactOutputPin{

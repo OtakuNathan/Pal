@@ -12,6 +12,46 @@ struct CompactOpaqueCandidate {
 };
 using CompactOpaqueResult = std::variant<CompactOpaqueCandidate, CompactCandidateFailure>;
 
+// Only visible replay text can carry a previously issued handle. Never
+// search ciphertext, signatures, provider metadata or tool arguments.
+inline std::set<std::string> visible_snapshot_handles(ir::Replay const* replay,
+                                                      std::set<std::string> const* available) {
+    std::set<std::string> found;
+    auto scan = [available, found = &found](ir::Json const* value) {
+        if (!value->is_string())
+            return;
+        std::string_view text = value->get_ref<std::string const&>();
+        constexpr std::string_view digits = "0123456789abcdef";
+        for (auto start = text.find_first_of(digits); start != text.npos;) {
+            auto end = text.find_first_not_of(digits, start);
+            if ((end == text.npos ? text.size() : end) - start == 32) {
+                std::string id(text.substr(start, 32));
+                if (available->contains(id))
+                    found->insert(transfer::move(id));
+            }
+            if (end == text.npos)
+                break;
+            start = text.find_first_of(digits, end);
+        }
+    };
+    auto const* output = &replay->payload.at("output");
+    for (auto item = output->cbegin(); item != output->cend(); ++item) {
+        auto type = model::replay::text(&*item, "type");
+        if (type != "message" && type != "function_call_output" && type != "compaction")
+            continue;
+        auto body = item->find(type == "function_call_output" ? "output" : "content");
+        if (body == item->end())
+            continue;
+        if (body->is_string())
+            scan(&*body);
+        else if (body->is_array())
+            for (auto part = body->cbegin(); part != body->cend(); ++part)
+                if (part->is_object() && part->contains("text"))
+                    scan(&part->at("text"));
+    }
+    return found;
+}
+
 [[nodiscard]] inline std::variant<std::string, CompactCandidateFailure>
 opaque_identity(ir::Replay const* replay) {
     namespace checkpoint = history::checkpoint;

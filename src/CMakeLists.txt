@@ -139,18 +139,18 @@ if(PAL_NATIVE_LIMITED_CPP_DIR)
     endif()
     set(pal_checked_roots "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../tests")
     if(PAL_NATIVE_LIMITED_CPP_ALL)
-        # Check actual diagnostics, including LCPP019, before compiling any
+        # Check actual diagnostics, including LCPP020–031, before compiling any
         # strict target. Loading an older lcpp.so alone would silently pass.
         file(REAL_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/native/limited_cpp" probe_dir)
         set(policy_stamp "${CMAKE_CURRENT_BINARY_DIR}/pal-lcpp-policy.stamp")
         add_custom_command(OUTPUT "${policy_stamp}"
-            COMMAND "${CMAKE_CXX_COMPILER}" -std=c++20 -fsyntax-only -fno-exceptions
+            COMMAND "${CMAKE_CXX_COMPILER}" -std=c++20 -fsyntax-only -fno-exceptions -ferror-limit=0
                 "-fplugin=$<TARGET_FILE:lcpp_plugin>" -Xclang -add-plugin -Xclang lcpp
                 "-fplugin-arg-lcpp-sdk=${PAL_NATIVE_LIMITED_CPP_DIR}/include"
                 "-fplugin-arg-lcpp-roots=${probe_dir}"
                 -Xclang -verify -Xclang -verify-ignore-unexpected=note "${probe_dir}/contract.cpp"
             COMMAND "${CMAKE_COMMAND}" -E touch "${policy_stamp}"
-            COMMENT "Checking Limited C++ assignment and discarded exchange rules (LCPP005, LCPP019)"
+            COMMENT "Checking Limited C++ business rules (LCPP005, LCPP019–031)"
             DEPENDS lcpp_plugin "${probe_dir}/contract.cpp" VERBATIM)
         add_custom_target(pal_lcpp_policy DEPENDS "${policy_stamp}")
         # Defer until all targets exist, including the shapes-only configuration.
@@ -167,7 +167,71 @@ if(PAL_NATIVE_LIMITED_CPP_DIR)
                    OR target STREQUAL "native_identity_projection_driver")
                     continue()
                 endif()
+                # Fixed open/openat and close-on-exec operations. Callers still select all flags,
+                # paths, modes and ownership under the full business rules.
+                set(abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/interop/posix/open")
+                # dlopen credits and typed function lookup only. Lifetime,
+                # provenance, ABI and quarantine decisions remain checked.
+                list(APPEND abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/interop/posix/loader")
+                set(thread_users pal_native_resident_owner native_resident_noexcept_driver native_recovery_claim_driver
+                    native_http_bridge_driver native_ws_bridge_driver native_model_registry_noexcept_driver
+                    pal_native_model_host native_model_observation_noexcept_driver native_identity_read_lane_driver
+                    native_l3_inventory_lane_driver native_resident_journal_driver native_review_coordinator_driver
+                    native_review_store_driver pal_native_cold_restore pal_native_dialogue pal_native_human_session
+                    pal_native_resident_bootstrap)
+                # Only fixture::Worker's existing typed uv_thread_create adapter.
+                list(APPEND thread_users native_http_pool_noexcept_driver native_ws_port_driver
+                    native_model_service_driver native_model_socket_owner_driver native_cache_notice_lifetime_driver
+                    native_dialogue_driver native_text_portal_driver native_local_hub_driver
+                    native_tool_execution_driver native_dialogue_tool_loop_driver native_sidecar_driver
+                    native_kernel_developer_fixture native_kernel_verifier_fixture)
+                if(target IN_LIST thread_users)
+                    list(APPEND abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/interop/uv/thread")
+                endif()
+                if(target STREQUAL "native_resident_noexcept_driver" OR target STREQUAL "pal_native_resident_bootstrap")
+                    list(APPEND abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/interop/uv/walk")
+                endif()
+                # The only accesses to uv_stdio_container_t and siginfo_t union payloads.
+                set(process_users _pal_plugin_manager native_plugin_service_driver native_sidecar_driver pal_native_dialogue)
+                if(target IN_LIST process_users)
+                    list(APPEND abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/interop/posix/process")
+                endif()
+                set(sqlite_option_users dreaming sqlite_vec_l3 pal_native_dialogue native_dialogue_driver
+                    native_personal_semantics_driver native_text_portal_driver)
+                if(target IN_LIST sqlite_option_users)
+                    list(APPEND abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/interop/sqlite/config")
+                endif()
+                # CPython retains writable PyModuleDef and PyMethodDef instances.
+                # All manifest declarations, conversions and callbacks stay checked.
+                set(cpython_images _pal_artifact_metadata _pal_bunshin_guards _pal_checklist _pal_dreaming
+                    _pal_execution_approval _pal_execution_logical _pal_execution_process _pal_plugin_manager
+                    _pal_sidecar pal_native_python_human_queue)
+                if(target IN_LIST cpython_images)
+                    list(APPEND abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/live/abi/cpython")
+                endif()
+                # FF's cancellation delegate and allocator ABI only.
+                set(cancel_users _pal_execution_logical _pal_execution_process native_execution_gate_driver
+                    native_file_commit_driver native_file_io_driver native_file_mutation_driver native_file_read_driver
+                    native_file_registry_driver native_file_text_driver native_local_process_driver native_read_window_benchmark
+                    native_snapshot_capture_driver pal_native_dialogue)
+                if(target IN_LIST cancel_users)
+                    list(APPEND abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/interop/ff/cancel")
+                endif()
+                # Only the private libcurl ABI has access to erased native handles,
+                # variadic option pairs and the tagged CURLMSG_DONE union.
+                if(target STREQUAL "pal_native_http" OR target STREQUAL "native_http_noexcept_driver"
+                   OR target STREQUAL "native_http_pool_noexcept_driver")
+                    list(APPEND abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/transport/abi/curl")
+                endif()
+                if(target STREQUAL "native_tool_execution_driver")
+                    # Fixed SQLite auto-extension and hook ABI callbacks for fault injection.
+                    list(APPEND abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/abi/sqlite")
+                endif()
+                if(target STREQUAL "native_responses_pipeline_benchmark")
+                    list(APPEND abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/abi/pipeline")
+                endif()
                 limited_cpp_enable("${target}" ROOTS ${pal_checked_roots}
+                    TRUSTED ${abi_headers}
                     ALLOCATE "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/storage"
                     CONSTRUCT "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/storage"
                     UNSAFE_REINTERPRET
@@ -1199,6 +1263,8 @@ if(PAL_NATIVE_BUILD_HTTP)
 endif()
 
 if(PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS)
+    # The loop-bound test receivers borrow the observer through Lease.
+    pal_native_require(PAL_NATIVE_LEASE_INCLUDE_DIR "${PAL_NATIVE_LEASE_PIN}" "Lease")
     pal_native_require(PAL_NATIVE_FF_INCLUDE_DIR "${PAL_NATIVE_FLUX_FOUNDRY_PIN}" "Flux Foundry")
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         add_executable(native_http_noexcept_driver transport/http.cpp
@@ -1237,8 +1303,10 @@ if(PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS)
     target_include_directories(native_ws_phase_driver PRIVATE
         ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/transport)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-        target_compile_options(native_ws_phase_driver PRIVATE -fno-exceptions)
-        target_compile_definitions(native_ws_phase_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
+        foreach(target IN ITEMS native_http_port_driver native_ws_port_driver native_ws_phase_driver)
+            target_compile_options(${target} PRIVATE -fno-exceptions)
+            target_compile_definitions(${target} PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
+        endforeach()
     endif()
     add_test(NAME native_ws_phase_test COMMAND native_ws_phase_driver)
 endif()
@@ -1284,6 +1352,29 @@ if(PAL_NATIVE_BUILD_TESTS AND PAL_NATIVE_FF_INCLUDE_DIR AND PAL_NATIVE_JACQUARD_
     target_compile_options(native_resident_noexcept_driver PRIVATE -fno-exceptions)
     target_link_libraries(native_resident_noexcept_driver PRIVATE pal_native_resident_owner)
     add_test(NAME native_resident_noexcept_test COMMAND native_resident_noexcept_driver)
+
+    # The independent test scripts compile these three sources outside CMake.
+    # Give each its own checked command, with no inherited test-driver grants.
+    if(PAL_NATIVE_LIMITED_CPP_ALL)
+        set(standalone_sources "${CMAKE_CURRENT_SOURCE_DIR}/../tests")
+        foreach(role IN ITEMS developer verifier)
+            set(driver native_kernel_${role}_fixture)
+            add_executable(${driver}
+                "${standalone_sources}/resident_kernel/${role}/resident_${role}_test.cpp")
+            target_include_directories(${driver} PRIVATE ${PAL_NATIVE_FF_INCLUDE_DIR}
+                ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
+            target_link_libraries(${driver} PRIVATE pal_native_resident_owner)
+            target_compile_options(${driver} PRIVATE -fno-exceptions)
+            add_test(NAME ${driver} COMMAND ${driver})
+        endforeach()
+        add_executable(native_ollama_codec_fixture
+            "${standalone_sources}/isolated_demo/developer/ollama_codec_driver.cpp")
+        target_include_directories(native_ollama_codec_fixture PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/include)
+        target_compile_options(native_ollama_codec_fixture PRIVATE -fno-exceptions)
+        add_custom_target(pal-native-standalone-fixtures DEPENDS
+            native_kernel_developer_fixture native_kernel_verifier_fixture native_ollama_codec_fixture)
+    endif()
 endif()
 
 if(PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS AND PAL_NATIVE_JACQUARD_INCLUDE_DIR)
@@ -1293,6 +1384,7 @@ if(PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS AND PAL_NATIVE_JACQUARD_INCL
     target_include_directories(native_http_resident_driver PRIVATE
         ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/kernel)
+    target_compile_options(native_http_resident_driver PRIVATE -fno-exceptions)
     target_link_libraries(native_http_resident_driver PRIVATE pal_native_resident_owner pal_native_http pthread)
 endif()
 
@@ -1303,12 +1395,14 @@ if(PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS AND PAL_NATIVE_JACQUARD_INCL
     target_include_directories(native_http_bridge_driver PRIVATE
         ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${CMAKE_CURRENT_SOURCE_DIR}/transport)
+    target_compile_options(native_http_bridge_driver PRIVATE -fno-exceptions)
     target_link_libraries(native_http_bridge_driver PRIVATE pal_native_resident_owner pal_native_http pthread)
     add_executable(native_ws_bridge_driver
         ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/websocket_bridge_driver.cpp)
     target_include_directories(native_ws_bridge_driver PRIVATE
         ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${CMAKE_CURRENT_SOURCE_DIR}/transport)
+    target_compile_options(native_ws_bridge_driver PRIVATE -fno-exceptions)
     target_link_libraries(native_ws_bridge_driver PRIVATE pal_native_resident_owner pal_native_http pthread)
 endif()
 
@@ -1447,6 +1541,26 @@ if(PAL_NATIVE_BUILD_IR)
         endif()
     endif()
     if(PAL_NATIVE_BUILD_TESTS)
+        add_executable(native_pin_driver
+            ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/pin_driver.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/pin_factory.cpp)
+        target_include_directories(native_pin_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+        if(PAL_NATIVE_MODEL_NOEXCEPT)
+            target_link_libraries(native_pin_driver PRIVATE pal_native_model_compile_mode)
+        endif()
+        add_test(NAME native_pin_test COMMAND native_pin_driver)
+        add_executable(native_receipt_pin_driver ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/receipt_pin_driver.cpp)
+        target_include_directories(native_receipt_pin_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+        if(PAL_NATIVE_MODEL_NOEXCEPT)
+            target_link_libraries(native_receipt_pin_driver PRIVATE pal_native_model_compile_mode)
+        endif()
+        add_test(NAME native_receipt_pin_test COMMAND native_receipt_pin_driver)
+        add_executable(native_continuation_driver ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/continuation_driver.cpp)
+        target_include_directories(native_continuation_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR})
+        if(PAL_NATIVE_MODEL_NOEXCEPT)
+            target_link_libraries(native_continuation_driver PRIVATE pal_native_model_compile_mode)
+        endif()
+        add_test(NAME native_continuation_test COMMAND native_continuation_driver)
         add_executable(native_ir_driver ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/prompt_ir_driver.cpp)
         target_link_libraries(native_ir_driver PRIVATE pal_native_ir)
         if(PAL_NATIVE_MODEL_NOEXCEPT)
@@ -1532,6 +1646,16 @@ if(PAL_NATIVE_BUILD_IR)
                 target_compile_definitions(native_review_coordinator_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1 JSON_NOEXCEPTION)
                 add_test(NAME native_review_coordinator_test COMMAND native_review_coordinator_driver)
             endif()
+            add_executable(native_checkpoint_msgpack_driver
+                ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/checkpoint_msgpack_driver.cpp)
+            target_include_directories(native_checkpoint_msgpack_driver PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/history ${CMAKE_CURRENT_SOURCE_DIR}/persistence
+                ${CMAKE_CURRENT_SOURCE_DIR}/include ${PAL_NATIVE_LEASE_INCLUDE_DIR})
+            target_link_libraries(native_checkpoint_msgpack_driver PRIVATE nlohmann_json::nlohmann_json OpenSSL::Crypto)
+            target_compile_options(native_checkpoint_msgpack_driver PRIVATE -UNDEBUG -fno-exceptions)
+            target_compile_definitions(native_checkpoint_msgpack_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1 JSON_NOEXCEPTION)
+            add_test(NAME native_checkpoint_msgpack_test COMMAND native_checkpoint_msgpack_driver)
+
             add_executable(native_turn_table_noexcept_driver
                 ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/turn_table_driver.cpp)
             if(TARGET pal_native_cold_restore)
@@ -1575,6 +1699,10 @@ if(PAL_NATIVE_BUILD_IR)
             target_include_directories(native_round_benchmark PRIVATE
                 ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/history)
             target_link_libraries(native_round_benchmark PRIVATE pal_native_ir pal_native_archive_redaction pal_native_libuv pthread)
+            if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+                target_compile_options(native_round_benchmark PRIVATE -fno-exceptions)
+                target_compile_definitions(native_round_benchmark PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
+            endif()
         endif()
         # Separate all-no-exceptions IR evidence target. Do not mix nlohmann
         # inline exception modes across the existing shape image ABI.
@@ -1644,6 +1772,15 @@ if(PAL_NATIVE_BUILD_IR)
         if(PAL_NATIVE_LEASE_CHECKING)
             target_compile_definitions(native_model_observation_noexcept_driver PRIVATE PAL_NATIVE_REQUIRE_LEASE_CHECKS=1)
         endif()
+        # Indirect IR payloads now retire in the IR library. These isolated
+        # fixtures must use the same JSON mode on both sides of the image.
+        foreach(target IN ITEMS native_model_observation_noexcept_driver native_model_registry_noexcept_driver pal_model_registry_noexcept_test_image)
+            if(PAL_NATIVE_MODEL_NOEXCEPT)
+                target_link_libraries(${target} PRIVATE pal_native_ir)
+            else()
+                target_sources(${target} PRIVATE ${PAL_NATIVE_IR_SOURCES})
+            endif()
+        endforeach()
         add_test(NAME native_model_observation_noexcept_test COMMAND native_model_observation_noexcept_driver)
         add_executable(native_model_left_noexcept_driver ${PAL_NATIVE_IR_SOURCES}
             ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/model_left_noexcept_driver.cpp)
@@ -1889,7 +2026,7 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
     endif()
     target_include_directories(pal_native_model_host PRIVATE ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/model ${CMAKE_CURRENT_SOURCE_DIR}/security ${CMAKE_CURRENT_SOURCE_DIR}/control)
     target_link_libraries(pal_native_model_host PUBLIC pal_native_ir PRIVATE pal_native_model_registry pal_native_http SQLite::SQLite3 OpenSSL::Crypto pthread)
-    set_target_properties(pal_native_model_host PROPERTIES SOVERSION 177 CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
+    set_target_properties(pal_native_model_host PROPERTIES SOVERSION 178 CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         target_compile_options(pal_native_model_host PRIVATE -fno-gnu-unique)
     endif()
@@ -2131,8 +2268,10 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
                 if(PAL_NATIVE_BUILD_TESTS)
                     add_library(native_physical_language_bad_abi MODULE
                         ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/physical_language_bad_abi.cpp)
-                    target_link_libraries(native_physical_language_bad_abi PRIVATE Python3::Python)
+                    target_include_directories(native_physical_language_bad_abi PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/bootstrap)
+                    target_link_libraries(native_physical_language_bad_abi PRIVATE Python3::Python pal_native_local_channel pal_native_model_compile_mode)
                     add_executable(native_python_channel_driver ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/python_channel_driver.cpp)
+                    target_compile_options(native_python_channel_driver PRIVATE -fno-exceptions)
                     target_link_libraries(native_python_channel_driver PRIVATE pal_native_http pal_native_python_human_queue pal_native_resident_bootstrap Python3::Python)
                     target_compile_definitions(native_python_channel_driver PRIVATE JSON_NOEXCEPTION PAL_NATIVE_PYTHON_EXECUTABLE="${Python3_EXECUTABLE}")
                     target_include_directories(native_python_channel_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/bootstrap "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -2431,18 +2570,34 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS)
     add_executable(native_model_projection_driver ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/model_projection_driver.cpp)
     target_include_directories(native_model_projection_driver PRIVATE ${PAL_NATIVE_FF_INCLUDE_DIR})
     target_link_libraries(native_model_projection_driver PRIVATE pal_native_model_registry pal_native_http pthread)
+    # The driver loads the selected shape, assembly and strategy at runtime.
+    add_dependencies(native_model_projection_driver pal_native_shapes pal_model_default_assembly
+        pal_model_deepseek_assembly pal_model_common_strategies)
     if(TARGET pal_native_manifest)
-        add_executable(native_closed_wire_checkpoint_driver
+        add_library(native_closed_wire_test_common OBJECT
             persistence/memory_checkpoint_metadata.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/closed_wire_checkpoint_driver.cpp)
-        target_include_directories(native_closed_wire_checkpoint_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/persistence
+        target_include_directories(native_closed_wire_test_common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/persistence
+            ${CMAKE_CURRENT_SOURCE_DIR}/model ${PAL_NATIVE_PORTAL_INCLUDE_DIR}
             ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
-        target_link_libraries(native_closed_wire_checkpoint_driver PRIVATE pal_native_model_registry pal_native_http
+        target_link_libraries(native_closed_wire_test_common PUBLIC pal_native_archive_redaction pal_native_model_registry pal_native_http
             pal_native_manifest OpenSSL::Crypto pthread)
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-            target_compile_options(native_closed_wire_checkpoint_driver PRIVATE -fno-exceptions)
-            target_compile_definitions(native_closed_wire_checkpoint_driver PRIVATE JSON_NOEXCEPTION)
+            target_compile_options(native_closed_wire_test_common PUBLIC -fno-exceptions)
+            target_compile_definitions(native_closed_wire_test_common PUBLIC JSON_NOEXCEPTION)
         endif()
+        add_custom_target(native_closed_wire_probes)
+        foreach(shape IN ITEMS openai_response openai_completion gemini_interactions anthropic_messages)
+            if(shape STREQUAL "openai_response")
+                set(probe native_closed_wire_checkpoint_driver)
+            else()
+                set(probe native_closed_wire_${shape}_driver)
+            endif()
+            add_executable(${probe} ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/closed_wire_encoder.cpp)
+            target_link_libraries(${probe} PRIVATE native_closed_wire_test_common)
+            target_compile_definitions(${probe} PRIVATE PAL_PROBE_${shape}=1)
+            add_dependencies(native_closed_wire_probes ${probe})
+        endforeach()
     endif()
 endif()
 

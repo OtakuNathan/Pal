@@ -21,7 +21,7 @@ struct PreparedParentWire {
     std::uint64_t bytes;
 };
 struct SocketParentAttempt {
-    std::optional<CacheDigest> input;
+    std::optional<CacheDigest::Checkpoint> input;
     std::size_t items = 0;
     std::string scope, root;
     bool remember = true;
@@ -52,7 +52,7 @@ struct SocketGenerationBackend : portal::backend_base<SocketGenerationBackend<Co
     using Event = Machine::Event;
     using Clock = std::chrono::steady_clock;
     struct Carrier {
-        std::unique_ptr<SocketIo> socket;
+        SocketOwner socket;
         Clock::time_point created;
         std::uint64_t epoch;
         std::string last_provider_id;
@@ -65,7 +65,7 @@ struct SocketGenerationBackend : portal::backend_base<SocketGenerationBackend<Co
         std::optional<SocketParentAttempt> parent;
         std::string sent_parent_id;
         bool seen_frame = false, parent_verified = false, first_frame_seen = false;
-        std::unique_ptr<SocketIo> socket;
+        SocketOwner socket;
         std::optional<Clock::time_point> socket_created;
         std::uint64_t socket_epoch = 0;
         std::string access_binding;
@@ -143,7 +143,7 @@ struct SocketGenerationBackend : portal::backend_base<SocketGenerationBackend<Co
         std::string active_access_binding;
         std::uint64_t socket_epoch = 0;
         std::optional<SocketReusePolicy> reuse;
-        std::unique_ptr<ContinuationPolicy> parents;
+        ContinuationOwner parents;
         bool current_socket(Clock::time_point created, std::uint64_t epoch) const noexcept {
             return reuse && active_timeout && epoch == socket_epoch &&
                    Clock::now() - created < std::chrono::milliseconds(reuse->max_age_ms);
@@ -181,7 +181,7 @@ struct SocketGenerationBackend : portal::backend_base<SocketGenerationBackend<Co
             return true;
         }
         context(EndpointConfig c, IoPort<WebSocketIo> p, IoPort<WireStorage> s,
-                std::unique_ptr<ContinuationPolicy> continuation)
+                ContinuationOwner continuation)
             : config(transfer::move(c)), io(transfer::move(p)), storage(transfer::move(s)),
               reuse((*config.wire_policy)->socket_reuse()), parents(transfer::move(continuation)) {}
         bool quiescent() const noexcept {
@@ -650,6 +650,6 @@ Service* create_socket_service(EndpointConfig config, IoPorts io) noexcept {
         transfer::move(parents));
     if (!owner)
         return nullptr;
-    return storage::try_owner<ServiceAdapter<Backend>>(transfer::move(owner)).release();
+    return Service::create<ServiceAdapter<Backend>>(transfer::move(owner));
 }
 }

@@ -82,7 +82,7 @@ class WriteOwner final {
             return WriteReceipt{Code::storage, code};
         return db;
     }
-    static WriteReceipt rollback(sqlite3* db, WriteReceipt result, bool committing = false) {
+    static WriteReceipt rollback(sqlite3* db, WriteReceipt result, bool committing) {
         if (sqlite3_get_autocommit(db)) {
             result.extent = committing ? Extent::unknown : Extent::rolled_back;
             return result;
@@ -366,7 +366,7 @@ class WriteOwner final {
             return {Code::storage, code};
         auto result = apply(db->get(), op, transfer::move(value), transfer::move(timestamp));
         if (result.code != Code::ok)
-            return rollback(db->get(), transfer::move(result));
+            return rollback(db->get(), transfer::move(result), false);
         if ((code = sqlite3_exec(db->get(), "COMMIT", nullptr, nullptr, nullptr)) != SQLITE_OK)
             return rollback(db->get(), {Code::storage, code}, true);
         result.extent = Extent::committed;

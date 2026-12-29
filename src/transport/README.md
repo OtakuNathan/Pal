@@ -114,6 +114,7 @@ system packages.
 cmake -S src -B build/native-http \
   -DPAL_NATIVE_BUILD_APP=OFF -DPAL_NATIVE_BUILD_HTTP=ON \
   -DPAL_NATIVE_BUILD_TESTS=ON \
+  -DPAL_NATIVE_LEASE_INCLUDE_DIR=<lease> \
   -DPAL_NATIVE_FF_INCLUDE_DIR=<ff> \
   -DPAL_NATIVE_JACQUARD_INCLUDE_DIR=<jacquard-include>
 cmake --build build/native-http --target native_http_port_driver \
@@ -333,3 +334,23 @@ coordinates before constructing a result, and emits only subranges and
 existing pins. A stale, duplicate, out-of-bounds or unsealed coordinate is a
 typed refusal. It never parses or interprets bytes. A request-local overlay
 can therefore add wire controls without changing a frozen base allocation.
+
+### libcurl ABI boundary
+
+Only `abi/curl/handles.hpp` adapts erased CURL and CURLM handles, variadic
+option calls, callback userdata and the CURLMsg result union. This private
+header has a directory-scoped Limited C++ trust grant for the HTTP library
+and its two direct-source test drivers. Keep policy, event handling,
+timeouts, header/body validation and lifecycle decisions in the checked
+transport sources.
+
+Review additions against these invariants.
+
+- The easy and multi owners are noncopyable and have distinct types.
+  Each reset calls its matching destructor once and leaves an empty handle.
+  Detach before cleanup and keep all borrowed headers and buffers alive.
+- Every option fixes its C argument type. Callback functions and their
+  userdata are installed as a pair. Receivers stay pinned until removal.
+- Read the completion union only after CURLMSG_DONE. Retrieve private data
+  through the documented char pointer output and return the receiver type
+  bound by the easy handle. A failed lookup must surface a transport fault.

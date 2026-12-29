@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "package_storage.hpp"
@@ -20,7 +21,8 @@ Stored persist(std::string root, Write request) {
         (*object)["job_id"] != request.id || !object->contains("status") ||
         !(*object)["status"].is_string() || ir::validate_wire_json(&*object))
         return request.failed("invalid job record", EINVAL);
-    Descriptor base(::open(root.c_str(), O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
+    Descriptor base(::pal::native_v1::posix::open_file(root.c_str(), O_DIRECTORY | O_RDONLY |
+                                                                         O_CLOEXEC | O_NOFOLLOW));
     if (!base.valid())
         return request.failed("package root unavailable", errno);
     auto packages = persistence::open_child(base.get(), "packages", true);
@@ -36,8 +38,8 @@ Stored persist(std::string root, Write request) {
         return request.failed("package job directory busy", errno);
     auto name = request.id + ".json";
     if (!request.previous.empty()) {
-        Descriptor prior(
-            ::openat(dir, name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+        Descriptor prior(::pal::native_v1::posix::open_at(
+            dir, name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
         if (!prior.valid())
             return request.failed("job predecessor unavailable", errno);
         struct stat info{};
@@ -67,25 +69,25 @@ namespace pal::native_v1::config::packages::storage {
 std::optional<PublicationError> publish(int dir, std::string name, std::string_view content,
                                         bool initial) {
     using persistence::Descriptor;
-    auto fail = [](std::string diagnostic, int code, bool visible = false) {
+    auto fail = [](std::string diagnostic, int code, bool visible) {
         return PublicationError{Failure{transfer::move(diagnostic), code}, visible};
     };
     if (name.find('/') != name.npos || name.find('\0') != name.npos || !name.ends_with(".json") ||
         content.empty() || content.size() > 1024 * 1024)
-        return fail("invalid package record", EINVAL);
+        return fail("invalid package record", EINVAL, false);
     unsigned char random[16];
     if (int rc = uv_random(nullptr, nullptr, random, sizeof random, 0, nullptr))
-        return fail("package temporary name unavailable", rc);
+        return fail("package temporary name unavailable", rc, false);
     std::string temp = ".pending-";
     constexpr std::string_view digits = "0123456789abcdef";
     for (auto byte : random) {
         temp += digits[byte >> 4];
         temp += digits[byte & 15];
     }
-    Descriptor output(
-        ::openat(dir, temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
+    Descriptor output(::pal::native_v1::posix::open_at(
+        dir, temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
     if (!output.valid())
-        return fail("package stage open failed", errno);
+        return fail("package stage open failed", errno, false);
     int error = 0;
     if (!persistence::write_text(output.get(), content, 0) || ::fsync(output.get()))
         error = errno;
@@ -98,7 +100,7 @@ std::optional<PublicationError> publish(int dir, std::string name, std::string_v
     if ((error || initial) && ::unlinkat(dir, temp.c_str(), 0))
         return fail("package stage cleanup failed", errno, !error);
     if (error)
-        return fail("package publication failed", error);
+        return fail("package publication failed", error, false);
     if (::fsync(dir))
         return fail("package directory sync failed", errno, true);
 

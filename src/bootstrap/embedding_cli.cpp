@@ -26,7 +26,7 @@ using Json = ir::Json;
 class EmbeddingPhysicalOwner {
     std::string root_;
     std::optional<LanguageRuntimeOptions> options_;
-    std::unique_ptr<LanguagePortFactory> ports_;
+    port::Owner<LanguagePortFactory> ports_;
     std::optional<offline_embedding::Provider> provider_;
 
   public:
@@ -59,16 +59,6 @@ class EmbeddingPhysicalOwner {
         return retired;
     }
 };
-class LazyEmbeddingFacet final : public m::Facet {
-    lease::access::exclusive_access<EmbeddingPhysicalOwner> owner_;
-
-  public:
-    explicit LazyEmbeddingFacet(lease::access::exclusive_access<EmbeddingPhysicalOwner> owner)
-        : owner_(transfer::move(owner)) {}
-    m::Reply invoke(m::Request request) noexcept override {
-        return owner_->invoke(transfer::move(request));
-    }
-};
 int emit(std::string output, bool json, int code) {
     output += '\n';
     auto* sink = json || !code ? stdout : stderr;
@@ -77,8 +67,8 @@ int emit(std::string output, bool json, int code) {
         return 2;
     return code;
 }
-int fail(bool json, std::string stage, int code = 0, int system = 0,
-         RuntimeLeaseCleanup cleanup = {}, int directory_cleanup = 0) {
+int fail(bool json, std::string stage, int code, int system, RuntimeLeaseCleanup cleanup,
+         int directory_cleanup) {
     return emit(Json{{"status", "error"},
                      {"stage", transfer::move(stage)},
                      {"code", code},
@@ -90,6 +80,10 @@ int fail(bool json, std::string stage, int code = 0, int system = 0,
                     .dump(),
                 json, 2);
 }
+int fail(bool json, std::string stage) {
+    return fail(json, transfer::move(stage), 0, 0, {}, 0);
+}
+
 struct Rendered {
     std::string text;
     int code;
@@ -144,7 +138,7 @@ int run_embedding_migration(std::string root, std::optional<std::string> patch, 
     std::error_code error;
     auto directory = std::filesystem::canonical(transfer::move(root), error);
     if (error || !std::filesystem::is_regular_file(directory / "pal.sqlite3", error) || error)
-        return fail(json, "root", 0, error.value());
+        return fail(json, "root", 0, error.value(), {}, 0);
     auto acquired = RuntimeRootLease::acquire(directory.string());
     if (auto* refused = std::get_if<RuntimeLeaseFailure>(&acquired))
         return fail(json, "root_lock", static_cast<int>(refused->code), refused->system,
@@ -153,10 +147,7 @@ int run_embedding_migration(std::string root, std::optional<std::string> patch, 
     auto runtime = directory.string();
     EmbeddingPhysicalOwner physical(runtime,
                                     {transfer::move(interpreter), {transfer::move(import_root)}});
-    std::unique_ptr<m::Facet> facet =
-        storage::try_owner<LazyEmbeddingFacet>(lease::access::make_rw(physical));
-    if (!facet)
-        return fail(json, "facet_allocation", 0, ENOMEM, guard.close());
+    auto facet = lease::access::make_rw(physical);
     auto result = patch ? m::migrate(transfer::move(runtime), *transfer::move(patch), batch,
                                      transfer::move(facet))
                         : m::run(transfer::move(runtime), batch, transfer::move(facet));

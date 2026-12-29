@@ -13,13 +13,13 @@ Work::Result Work::apply() {
                                       std::exchange(work->failure, {}), stop);
 }
 void Flow::Access::joined(Joined result) const {
-    owner->joined(transfer::move(result));
+    (*writer_)->joined(transfer::move(result));
 }
 void Flow::Access::advance(rem::Receipt receipt) const {
-    if (!owner->active_)
-        return owner->ports_.report({"Late uninstall receipt", ESTALE});
-    auto step = owner->active_->owner.receive(transfer::move(receipt));
-    owner->dispatch(transfer::move(step));
+    if (!(*writer_)->active_)
+        return (*writer_)->ports_.report({"Late uninstall receipt", ESTALE});
+    auto step = (*writer_)->active_->owner.receive(transfer::move(receipt));
+    (*writer_)->dispatch(transfer::move(step));
 }
 Enqueue Flow::start(Open input, std::stop_token stop, lane::PrepareDone done) {
     if (active_)

@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include <utility>
 #include "pal_native/model_host_values.hpp"
@@ -108,7 +109,7 @@ class PollWake {
         reader_ = ends[0];
         writer_ = ends[1];
         for (auto fd : ends) {
-            if (::fcntl(fd, F_SETFL, O_NONBLOCK) < 0 || ::fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) {
+            if (!posix::set_nonblocking(fd) || !posix::close_on_exec(fd)) {
                 status_.code = PollCode::io;
                 status_.system = errno;
                 return;

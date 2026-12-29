@@ -48,8 +48,7 @@ inline std::optional<std::string_view> field(ir::JsonObjectMembers const* fields
             return value->value;
     return {};
 }
-inline std::optional<std::string> identifier(std::optional<std::string_view> raw,
-                                             bool optional = false) {
+inline std::optional<std::string> identifier(std::optional<std::string_view> raw, bool optional) {
     if (!raw || *raw == "null")
         return optional ? std::optional<std::string>{std::string{}} : std::nullopt;
     auto parsed = ir::parse_json(*raw);
@@ -69,8 +68,8 @@ inline SourceOutcome parse_source(std::string input) {
     auto* fields = std::get_if<ir::JsonObjectMembers>(&parsed);
     if (!fields)
         return Receipt{Code::invalid_source};
-    auto workflow = identifier(field(fields, "workflow_id")),
-         task = identifier(field(fields, "task_id"));
+    auto workflow = identifier(field(fields, "workflow_id"), false),
+         task = identifier(field(fields, "task_id"), false);
     auto deps = field(fields, "source_dependencies");
     if (!workflow || !task || !deps)
         return Receipt{Code::invalid_source};
@@ -166,7 +165,7 @@ inline Receipt inspect(sqlite3* database, Source source) {
     auto* fields = std::get_if<ir::JsonObjectMembers>(&parsed);
     if (!fields)
         return {Code::malformed_row, Stage::workflow};
-    auto task = identifier(field(fields, "task_id"));
+    auto task = identifier(field(fields, "task_id"), false);
     auto epoch = identifier(field(fields, "execution_epoch_id"), true);
     if (!task || !epoch)
         return {Code::malformed_row, Stage::workflow};

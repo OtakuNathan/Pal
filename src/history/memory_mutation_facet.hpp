@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/command_port.hpp"
 #include <memory>
 #include <functional>
 #include <vector>
@@ -14,18 +15,14 @@ struct Reply {
     Evidence evidence = Evidence::unconfirmed;
     std::string provider, status, document, hit, metadata;
 };
-class Operation {
-  public:
-    virtual Reply invoke(Request request) noexcept = 0;
-    virtual ~Operation() = default;
-};
+using Operation = port::Command<Reply, Request>;
 struct Tombstones {
     Evidence evidence;
     std::vector<std::string> rows;
 };
 struct Binding {
     std::string root, provider, generation;
-    std::unique_ptr<Operation> operation;
+    port::Owner<Operation> operation;
     std::function<Tombstones(std::string)> forget;
 };
 }

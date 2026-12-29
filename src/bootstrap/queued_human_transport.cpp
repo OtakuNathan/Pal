@@ -1,3 +1,5 @@
+#include "../include/pal_native/stdio_line.hpp"
+#include "../include/pal_native/interop/posix/open/flags.hpp"
 #include "../include/pal_native/storage/owner.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include "../include/pal_native/transfer.hpp"
@@ -62,7 +64,7 @@ std::optional<std::size_t> extent(std::span<channel::HumanFrame const> frames) n
     }
     return count;
 }
-class QueuedTransport final : public HumanPhysicalTransport {
+class QueuedTransport final {
     struct Active {
         HumanReplyRoute route;
         std::string request, actor;
@@ -83,7 +85,7 @@ class QueuedTransport final : public HumanPhysicalTransport {
     channel::ExternalChannelDeclaration declaration_;
     std::uint64_t prefix_, next_scope_ = 1, next_request_ = 1, next_ticket_ = 1,
                            last_route_token_ = 0;
-    std::unique_ptr<HumanQueuePort> port_;
+    port::Owner<HumanQueuePort> port_;
     std::deque<QueuedHumanInput> input_;
     std::map<std::string, std::uint64_t, std::less<>> actors_;
     std::map<std::uint64_t, Active> active_;
@@ -128,13 +130,13 @@ class QueuedTransport final : public HumanPhysicalTransport {
         listener_error_reported_ = true;
         return LocalSocketError::listener_failed;
     }
-    void fault(char const* reason, bool ingress_only = false, int code = 0) noexcept {
+    void fault(char const* reason, bool ingress_only, int code) noexcept {
         if (!failure_)
-            std::fprintf(
-                stderr,
-                "native queue fault provider=%s kind=%s reason=%s code=%d pending=%zu receipts=%zu active=%zu\n",
-                declaration_.provider.c_str(), declaration_.kind.c_str(), reason, code,
-                pending_.size(), receipts_.size(), active_.size());
+            stdio::line(stderr, {"native queue fault provider=", declaration_.provider.c_str(),
+                                 " kind=", declaration_.kind.c_str(), " reason=", reason, " code=",
+                                 std::to_string(code), " pending=", std::to_string(pending_.size()),
+                                 " receipts=", std::to_string(receipts_.size()),
+                                 " active=", std::to_string(active_.size())});
         failure_ = true;
         if (!ingress_only)
             clean_ = false;
@@ -145,17 +147,21 @@ class QueuedTransport final : public HumanPhysicalTransport {
         fail_notices(LocalDeliveryCode::io);
         notify();
     }
+    void fault(char const* reason) noexcept {
+        return fault(reason, false, 0);
+    }
+
     // Return one outcome per admitted credit. A lost ACK cannot establish
     // refusal, so pending effects remain uncertain. Keep already known results.
     void receipt_failure(char const* reason) noexcept {
         if (failure_)
             return;
         receipt_failure_ = true;
-        std::fprintf(
-            stderr,
-            "native channel receipt failure provider=%s kind=%s reason=%s pending=%zu buffered=%zu active=%zu\n",
-            declaration_.provider.c_str(), declaration_.kind.c_str(), reason, pending_.size(),
-            input_.size(), active_.size());
+        stdio::line(stderr,
+                    {"native channel receipt failure provider=", declaration_.provider.c_str(),
+                     " kind=", declaration_.kind.c_str(), " reason=", reason, " pending=",
+                     std::to_string(pending_.size()), " buffered=", std::to_string(input_.size()),
+                     " active=", std::to_string(active_.size())});
         failure_ = true;
         if (poll_initialized_ && uv_poll_stop(&poll_))
             clean_ = false;
@@ -196,11 +202,11 @@ class QueuedTransport final : public HumanPhysicalTransport {
                     if (!self->pending_.empty()) {
                         uv_update_time(self->loop_);
                         if (self->pending_.front().deadline <= uv_now(self->loop_)) {
-                            std::fprintf(
+                            stdio::line(
                                 stderr,
-                                "Native physical queue: delivery receipt deadline expired; extent unresolved (kind=%u pending=%zu)\n",
-                                static_cast<unsigned>(self->pending_.front().kind),
-                                self->pending_.size());
+                                {"Native physical queue: delivery receipt deadline expired; extent unresolved (kind=",
+                                 std::to_string(static_cast<unsigned>(self->pending_.front().kind)),
+                                 " pending=", std::to_string(self->pending_.size()), ")"});
                             self->receipt_failure("receipt_deadline");
                         } else
                             self->arm_deadline();
@@ -224,28 +230,35 @@ class QueuedTransport final : public HumanPhysicalTransport {
             auto taken = port_->take_input();
             if (auto* error = std::get_if<QueueRead>(&taken)) {
                 if (*error == QueueRead::failed)
-                    fault("ingress_read", true);
+                    fault("ingress_read", true, 0);
                 break;
             }
             auto message = std::get<QueuedHumanInput>(transfer::move(taken));
             if (!field(message.actor) || !field(message.request) ||
                 message.route_token <= last_route_token_) {
-                fault("ingress_identity", true);
+                fault("ingress_identity", true, 0);
                 break;
             }
             last_route_token_ = message.route_token;
+            const auto offered =
+                message.interaction ? port_->capabilities() : ChannelCapabilities::none;
             if (message.interaction &&
-                (!port_->interaction_capable() ||
+                (!supports(offered, ChannelCapabilities::interaction) ||
                  (message.interaction->kind == HumanInteractionKind::model_menu &&
-                  (!port_->model_menu_capable() || message.interaction->input)) ||
+                  (!supports(offered, ChannelCapabilities::model_menu) ||
+                   message.interaction->input)) ||
                  (message.interaction->kind == HumanInteractionKind::control_panel &&
-                  (!port_->control_panel_capable() || message.interaction->input)) ||
+                  (!supports(offered, ChannelCapabilities::control_panel) ||
+                   message.interaction->input)) ||
                  (message.interaction->kind == HumanInteractionKind::reset_confirmation &&
-                  (!port_->reset_confirmation_capable() || message.interaction->input)) ||
+                  (!supports(offered, ChannelCapabilities::reset_confirmation) ||
+                   message.interaction->input)) ||
                  (message.interaction->kind == HumanInteractionKind::model_confirmation &&
-                  (!port_->model_confirmation_capable() || message.interaction->input)) ||
+                  (!supports(offered, ChannelCapabilities::model_confirmation) ||
+                   message.interaction->input)) ||
                  (message.interaction->kind == HumanInteractionKind::cache_notice &&
-                  (!port_->cache_notice_capable() || message.interaction->input)) ||
+                  (!supports(offered, ChannelCapabilities::cache_notice) ||
+                   message.interaction->input)) ||
                  !std::holds_alternative<std::string>(message.body) ||
                  !std::get<std::string>(message.body).empty() || !field(message.interaction->id) ||
                  !field(message.interaction->token) || message.interaction->id.size() > 256 ||
@@ -253,12 +266,12 @@ class QueuedTransport final : public HumanPhysicalTransport {
                  (message.interaction->input &&
                   (message.interaction->input->size() > history::human_text_limit ||
                    message.interaction->input->find('\0') != std::string::npos)))) {
-                fault("interaction", true);
+                fault("interaction", true, 0);
                 break;
             }
             if (auto* plain = std::get_if<std::string>(&message.body);
                 plain && plain->size() > history::human_text_limit) {
-                fault("text_limit", true);
+                fault("text_limit", true, 0);
                 break;
             }
             input_.push_back(transfer::move(message));
@@ -278,12 +291,13 @@ class QueuedTransport final : public HumanPhysicalTransport {
             auto found = std::ranges::find(pending_, receipt.ticket, &Credit::ticket);
             if (found == pending_.end() || found->completed || receipt.written > found->extent ||
                 (receipt.code == LocalDeliveryCode::ok && receipt.written != found->extent)) {
-                std::fprintf(
+                stdio::line(
                     stderr,
-                    "native queue receipt ticket=%llu expected_extent=%zu written=%zu result=%u\n",
-                    static_cast<unsigned long long>(receipt.ticket),
-                    found == pending_.end() ? std::size_t{} : found->extent, receipt.written,
-                    static_cast<unsigned>(receipt.code));
+                    {"native queue receipt ticket=", std::to_string(receipt.ticket),
+                     " expected_extent=",
+                     std::to_string(found == pending_.end() ? std::size_t{} : found->extent),
+                     " written=", std::to_string(receipt.written),
+                     " result=", std::to_string(static_cast<unsigned>(receipt.code))});
                 return receipt_failure(found == pending_.end() ? "unknown_or_retired_ticket"
                                        : found->completed      ? "duplicate_ticket"
                                                                : "receipt_extent");
@@ -364,7 +378,7 @@ class QueuedTransport final : public HumanPhysicalTransport {
         if (value->terminal || (kind == LocalDeliveryKind::preview && value->preview) ||
             pending_.size() >= limit)
             return {LocalDeliveryCode::busy, route, 0, kind};
-        if (!port_->interaction_capable())
+        if (!supports(port_->capabilities(), ChannelCapabilities::interaction))
             for (auto frame = frames.cbegin(); frame != frames.cend(); ++frame)
                 if (std::holds_alternative<channel::InteractiveCard>(*frame))
                     return {LocalDeliveryCode::invalid_frame, route, 0, kind};
@@ -392,26 +406,29 @@ class QueuedTransport final : public HumanPhysicalTransport {
     }
 
   public:
+    LocalDeliveryAdmission present_attachment(HumanReplyRoute route, TaskAttachment) noexcept {
+        return {LocalDeliveryCode::wrong_route, route, 0, LocalDeliveryKind::preview};
+    }
     QueuedTransport(uv_loop_s* loop, channel::ExternalChannelDeclaration declaration,
-                    std::uint64_t prefix, std::unique_ptr<HumanQueuePort> port)
+                    std::uint64_t prefix, port::Owner<HumanQueuePort> port)
         : loop_(loop), declaration_(transfer::move(declaration)), prefix_(prefix),
           port_(transfer::move(port)) {}
-    ~QueuedTransport() override {
+    ~QueuedTransport() {
         if ((poll_initialized_ || deadline_initialized_) && !joined_)
             std::terminate();
     }
-    bool start(std::string root, std::optional<std::string> binding) noexcept override {
+    bool start(std::string root, std::optional<std::string> binding) noexcept {
         if (binding || opened_ || closing_ || !port_)
             return false;
         if (!port_->open(transfer::move(root), declaration_))
             return false;
         opened_ = true;
         fd_ = port_->wake_fd();
-        const auto flags = fd_ < 0 ? -1 : ::fcntl(fd_, F_GETFL);
+        const auto flags = fd_ < 0 ? -1 : posix::file_flags(fd_);
         if (flags < 0 || !(flags & O_NONBLOCK) || uv_poll_init(loop_, &poll_, fd_))
             return false;
         poll_initialized_ = true;
-        poll_.data = this;
+        uv_handle_set_data(interop::uv_handle(&poll_), this);
         if (uv_poll_start(&poll_, UV_READABLE, [](uv_poll_t* handle, int status, int) {
                 auto* self = static_cast<QueuedTransport*>(handle->data);
                 if (status < 0) {
@@ -439,41 +456,23 @@ class QueuedTransport final : public HumanPhysicalTransport {
         if (uv_timer_init(loop_, &deadline_))
             return false;
         deadline_initialized_ = true;
-        deadline_.data = this;
+        uv_handle_set_data(interop::uv_handle(&deadline_), this);
         pump(); // preloaded values are valid even before the first wake
         return true;
     }
-    bool interaction_capable() const noexcept override {
-        return opened_ && !closing_ && port_->interaction_capable();
+    ChannelCapabilities capabilities() const noexcept {
+        return opened_ && !closing_ ? port_->capabilities() : ChannelCapabilities::none;
     }
-    bool model_confirmation_capable() const noexcept override {
-        return opened_ && !closing_ && port_->model_confirmation_capable();
-    }
-    bool reset_confirmation_capable() const noexcept override {
-        return opened_ && !closing_ && port_->reset_confirmation_capable();
-    }
-    bool model_menu_capable() const noexcept override {
-        return opened_ && !closing_ && port_->model_menu_capable();
-    }
-    bool control_panel_capable() const noexcept override {
-        return opened_ && !closing_ && port_->control_panel_capable();
-    }
-    bool cache_notice_capable() const noexcept override {
-        return opened_ && !closing_ && port_->cache_notice_capable();
-    }
-    bool cache_hot_result_capable() const noexcept override {
-        return opened_ && !closing_ && port_->cache_hot_result_capable();
-    }
-    bool ready() const noexcept override {
+    bool ready() const noexcept {
         return opened_ && !closing_ && (failure_ ? !listener_error_reported_ : !input_.empty());
     }
-    std::string auth_fields() noexcept override {
+    std::string auth_fields() noexcept {
         if (!opened_ || closing_ || failure_ || reserved() || !input_.empty() || output_pending() ||
             !cache_routes_.empty())
             return {};
         return port_->auth_fields();
     }
-    IngressFence fence(bool pause) noexcept override {
+    IngressFence fence(bool pause) noexcept {
         // The broken stream has already stopped polling. The Hub acknowledges
         // isolation only if a recovery socket survives. Reload replaces the port.
         if (opened_ && !closing_ && receipt_failure_) {
@@ -488,14 +487,14 @@ class QueuedTransport final : public HumanPhysicalTransport {
             return IngressFence::busy;
         return port_->fence(pause);
     }
-    bool reserved() const noexcept override {
+    bool reserved() const noexcept {
         return !active_.empty();
     }
-    std::size_t buffered_messages() const noexcept override {
+    std::size_t buffered_messages() const noexcept {
         return input_.size();
     }
     std::vector<LocalDeliveryAdmission> interject(HumanReplyRoute route, InterjectionAccess port,
-                                                  std::size_t credits) noexcept override {
+                                                  std::size_t credits) noexcept {
         auto active = active_.find(route.request);
         if (!opened_ || closing_ || failure_ || active == active_.end() ||
             active->second.route != route || active->second.terminal)
@@ -541,7 +540,7 @@ class QueuedTransport final : public HumanPhysicalTransport {
         }
         return results;
     }
-    LocalSocketInput take() noexcept override {
+    LocalSocketInput take() noexcept {
         if (failure_)
             return report_failure();
         if (!opened_ || closing_)
@@ -558,8 +557,8 @@ class QueuedTransport final : public HumanPhysicalTransport {
             return LocalSocketError::listener_failed;
         return transfer::move(accepted).value();
     }
-    std::optional<LocalImmediateRequest>
-    take_immediate(bool interrupt, bool side, HumanImmediateResolver resolver) noexcept override {
+    std::optional<LocalImmediateRequest> take_immediate(bool interrupt, bool side,
+                                                        HumanImmediateResolver resolver) noexcept {
         if (failure_ || !opened_ || closing_ || active_.size() >= limit || pending_.size() >= limit)
             return {};
         for (auto it = input_.begin(); it != input_.end(); ++it) {
@@ -584,21 +583,21 @@ class QueuedTransport final : public HumanPhysicalTransport {
         return {};
     }
     LocalDeliveryAdmission deliver(HumanReplyRoute route, std::string request,
-                                   channel::HumanFrames frames) noexcept override {
+                                   channel::HumanFrames frames) noexcept {
         return send(route, transfer::move(request), transfer::move(frames),
                     LocalDeliveryKind::terminal);
     }
     LocalDeliveryAdmission deliver_immediate(HumanReplyRoute route, std::string request,
-                                             channel::HumanFrames frames) noexcept override {
+                                             channel::HumanFrames frames) noexcept {
         return deliver(route, transfer::move(request), transfer::move(frames));
     }
-    bool tool_activity() const noexcept override {
+    bool tool_activity() const noexcept {
         return accepts_echo() && port_->tool_activity();
     }
-    bool accepts_echo() const noexcept override {
+    bool accepts_echo() const noexcept {
         return port_ && port_->echo_fd() >= 0;
     }
-    LocalDeliveryAdmission post_echo(HumanReplyRoute route, ir::Json frame) noexcept override {
+    LocalDeliveryAdmission post_echo(HumanReplyRoute route, ir::Json frame) noexcept {
         constexpr auto kind = LocalDeliveryKind::preview;
         auto it = active_.find(route.request);
         if (closing_ || failure_ || it == active_.end() || it->second.route != route ||
@@ -619,10 +618,10 @@ class QueuedTransport final : public HumanPhysicalTransport {
         return {code, route, 0, kind};
     }
     LocalDeliveryAdmission present_preview(HumanReplyRoute route,
-                                           channel::HumanFrames frames) noexcept override {
+                                           channel::HumanFrames frames) noexcept {
         return send(route, {}, transfer::move(frames), LocalDeliveryKind::preview);
     }
-    std::optional<LocalDeliveryReceipt> take_delivery() noexcept override {
+    std::optional<LocalDeliveryReceipt> take_delivery() noexcept {
         if (receipts_.empty())
             return {};
         auto receipt = receipts_.front();
@@ -630,23 +629,25 @@ class QueuedTransport final : public HumanPhysicalTransport {
         pump();
         return receipt;
     }
-    bool output_pending() const noexcept override {
+    bool output_pending() const noexcept {
         return (!failure_ && !pending_.empty()) || !receipts_.empty();
     }
     std::optional<HumanRouteFacts> route_facts(HumanReplyRoute route, std::string endpoint,
                                                std::string request, std::string,
-                                               bool remember) noexcept override {
+                                               bool remember) noexcept {
         auto found = active_.find(route.request);
         if (found == active_.end() || found->second.route != route ||
             found->second.request != request || found->second.terminal)
             return {};
         auto snapshot = port_->route_snapshot(
             {request, found->second.token,
-             remember && (port_->sleep_notice_capable() || port_->cache_notice_capable())});
+             remember && supports(port_->capabilities(), ChannelCapabilities::sleep_notice |
+                                                             ChannelCapabilities::cache_notice)});
         if (!snapshot.reply_target || !field(*snapshot.reply_target))
             return {};
         auto scope = endpoint + ":" + found->second.actor;
-        if (remember && (port_->sleep_notice_capable() || port_->cache_notice_capable())) {
+        if (remember && supports(port_->capabilities(), ChannelCapabilities::sleep_notice |
+                                                            ChannelCapabilities::cache_notice)) {
             auto next = channel::UserRoute{endpoint, declaration_.kind, *snapshot.reply_target,
                                            scope, transfer::move(request)};
             if (!observed_ || *observed_ != next)
@@ -656,13 +657,13 @@ class QueuedTransport final : public HumanPhysicalTransport {
         return HumanRouteFacts{transfer::move(snapshot).reply_target.value(),
                                transfer::move(scope)};
     }
-    std::optional<HumanRouteFacts> task_default() const noexcept override {
+    std::optional<HumanRouteFacts> task_default() const noexcept {
         if (!opened_ || closing_ || failure_)
             return {};
         return port_->task_default();
     }
     LocalDeliveryAdmission task_notice(channel::UserRoute route, std::string id,
-                                       TaskContent content) noexcept override {
+                                       TaskContent content) noexcept {
         if (!opened_ || closing_ || failure_ || route.endpoint != declaration_.endpoint ||
             route.channel != declaration_.kind || !field(route.scope) ||
             !field(route.reply_target) || !field(id))
@@ -694,9 +695,10 @@ class QueuedTransport final : public HumanPhysicalTransport {
         return {code, address, 1, LocalDeliveryKind::terminal};
     }
     LocalDeliveryCode maintenance_notice(channel::UserRoute route,
-                                         MaintenanceNoticeDone done) noexcept override {
-        if (!opened_ || closing_ || failure_ || !done || !port_->sleep_notice_capable() ||
-            !observed_ || *observed_ != route || !route.correlation)
+                                         MaintenanceNoticeDone done) noexcept {
+        if (!opened_ || closing_ || failure_ || !done ||
+            !supports(port_->capabilities(), ChannelCapabilities::sleep_notice) || !observed_ ||
+            *observed_ != route || !route.correlation)
             return LocalDeliveryCode::wrong_route;
         if (pending_.size() >= limit || !next_ticket_)
             return LocalDeliveryCode::busy;
@@ -719,15 +721,16 @@ class QueuedTransport final : public HumanPhysicalTransport {
         return code;
     }
     LocalDeliveryCode cache_notice(channel::UserRoute route, CacheNoticeProjection value,
-                                   CacheNoticeDone done) noexcept override {
-        if (!opened_ || closing_ || failure_ || !done || !port_->cache_notice_capable() ||
+                                   CacheNoticeDone done) noexcept {
+        if (!opened_ || closing_ || failure_ || !done ||
+            !supports(port_->capabilities(), ChannelCapabilities::cache_notice) ||
             !route.correlation)
             return LocalDeliveryCode::wrong_route;
         if (pending_.size() >= limit || !next_ticket_)
             return LocalDeliveryCode::busy;
         if (auto* result = std::get_if<CacheHotResult>(&value)) {
-            if (!cache_hot_result_capable() || !observed_ || *observed_ != route ||
-                hot_result_admitted_)
+            if (!supports(capabilities(), ChannelCapabilities::cache_hot_result) || !observed_ ||
+                *observed_ != route || hot_result_admitted_)
                 return LocalDeliveryCode::wrong_route;
             if (!result->identity.starts_with("cache_warm_") || result->identity.size() > 256 ||
                 !field(result->identity) || cache_hot_outcome(result->outcome).empty() ||
@@ -803,7 +806,7 @@ class QueuedTransport final : public HumanPhysicalTransport {
                             LocalDeliveryKind::terminal,
                             uv_now(loop_) + receipt_timeout_ms,
                             [this, showing, identity = transfer::move(identity),
-                             done = transfer::move(done)](LocalDeliveryCode result) mutable {
+                             done = transfer::move(done)](LocalDeliveryCode result) {
                                 if (!showing) {
                                     auto found = cache_routes_.find(identity);
                                     if (found != cache_routes_.end()) {
@@ -819,16 +822,16 @@ class QueuedTransport final : public HumanPhysicalTransport {
         notify();
         return code;
     }
-    void close_wakeup(std::function<void()> wake) noexcept override {
+    void close_wakeup(std::function<void()> wake) noexcept {
         if (wake)
             wake_.emplace(transfer::move(wake));
         else
             wake_.reset();
     }
-    bool close_started() const noexcept override {
+    bool close_started() const noexcept {
         return closing_;
     }
-    void begin_close() noexcept override {
+    void begin_close() noexcept {
         if (closing_)
             return;
         closing_ = true;
@@ -861,13 +864,13 @@ class QueuedTransport final : public HumanPhysicalTransport {
             uv_close(interop::uv_handle(&deadline_), closed);
         }
     }
-    std::optional<bool> finish_close() noexcept override {
+    std::optional<bool> finish_close() noexcept {
         if (!joined_)
             return {};
         wake_.reset();
         return clean_;
     }
-    bool close() noexcept override {
+    bool close() noexcept {
         begin_close();
         while (!joined_)
             if (!uv_run(loop_, UV_RUN_ONCE) && !joined_)
@@ -876,12 +879,12 @@ class QueuedTransport final : public HumanPhysicalTransport {
     }
 };
 }
-std::unique_ptr<HumanPhysicalTransport>
+port::Owner<HumanPhysicalTransport>
 make_queued_human_transport(uv_loop_s* loop, channel::ExternalChannelDeclaration declaration,
-                            std::uint64_t prefix, std::unique_ptr<HumanQueuePort> port) noexcept {
+                            std::uint64_t prefix, port::Owner<HumanQueuePort> port) noexcept {
     if (!loop || !port)
         return {};
-    return storage::try_owner<QueuedTransport>(loop, transfer::move(declaration), prefix,
-                                               transfer::move(port));
+    return port::create<HumanPhysicalTransport, QueuedTransport>(loop, transfer::move(declaration),
+                                                                 prefix, transfer::move(port));
 }
 }

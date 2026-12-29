@@ -1,5 +1,6 @@
 #pragma once
 #include "local_socket.hpp"
+#include "../include/pal_native/port.hpp"
 
 namespace pal::native_v1::bootstrap {
 // The language edge exchanges detached, normalized values only. These calls
@@ -18,13 +19,22 @@ struct QueueRouteKey {
 struct QueueRouteSnapshot {
     std::optional<std::string> reply_target;
 };
+// Legacy tuples and Portal frames use the same ordered flag prefix,
+// followed by the optional task destination. The wire stays unchanged.
+inline constexpr std::array queue_flag_order{
+    ChannelCapabilities::interaction,        ChannelCapabilities::sleep_notice,
+    ChannelCapabilities::model_confirmation, ChannelCapabilities::cache_notice,
+    ChannelCapabilities::cache_hot_result,   ChannelCapabilities::reset_confirmation,
+    ChannelCapabilities::model_menu,         ChannelCapabilities::control_panel,
+    ChannelCapabilities::task_notice};
+[[nodiscard]] constexpr bool valid_queue_capabilities(ChannelCapabilities flags) noexcept {
+    return (!supports(flags, ChannelCapabilities::cache_hot_result) ||
+            supports(flags, ChannelCapabilities::cache_notice)) &&
+           (!supports(flags, control_cards) || supports(flags, ChannelCapabilities::interaction));
+}
 struct QueueOpenReceipt {
     int fd = -1;
-    bool interactive = false;
-    bool sleep_notice = false;
-    bool model_confirmation = false;
-    bool cache_notice = false, cache_hot_result = false, reset_confirmation = false,
-         model_menu = false, control_panel = false, task_notice = false;
+    ChannelCapabilities capabilities{};
     std::optional<HumanRouteFacts> task_default{};
 };
 enum class QueueRead { empty, failed };
@@ -63,79 +73,121 @@ struct QueuedHumanReceipt {
     std::size_t written;
 };
 using QueuedHumanDelivery = std::variant<QueueRead, QueuedHumanReceipt>;
+// A queue generation owns its nonblocking wake descriptor until close.
+// Framed ingress reads one bounded Portal stream. Pipe queues only signal.
+// Route snapshots export private facts for the exact live reply or refuse.
 class HumanQueuePort {
+    using Self = HumanQueuePort;
+    struct Operations {
+        std::string (*auth_fields)(Self*) noexcept;
+        IngressFence (*fence)(Self*, bool) noexcept;
+        bool (*open)(Self*, std::string, channel::ExternalChannelDeclaration) noexcept;
+        ChannelCapabilities (*capabilities)(Self const*) noexcept;
+        LocalDeliveryCode (*submit_cache_notice)(Self*, QueuedCacheNotice) noexcept;
+        std::optional<HumanRouteFacts> (*task_default)(Self const*) noexcept;
+        LocalDeliveryCode (*submit_task_notice)(Self*, QueuedTaskNotice) noexcept;
+        LocalDeliveryCode (*submit_sleep_notice)(Self*, QueuedSleepNotice) noexcept;
+        bool (*tool_activity)(Self const*) noexcept;
+        int (*echo_fd)(Self const*) noexcept;
+        bool (*framed_ingress)(Self const*) noexcept;
+        bool (*receive_ready)(Self*) noexcept;
+        int (*wake_fd)(Self*) noexcept;
+        QueuedHumanIngress (*take_input)(Self*) noexcept;
+        QueueRouteSnapshot (*route_snapshot)(Self*, QueueRouteKey) noexcept;
+        LocalDeliveryCode (*submit)(Self*, QueuedHumanPresentation) noexcept;
+        QueuedHumanDelivery (*take_receipt)(Self*) noexcept;
+        bool (*close)(Self*) noexcept;
+        void (*destroy)(Self*) noexcept;
+    };
+    Operations const* const ops_;
+    template <class, class> friend class port::Instance;
+    friend struct port::Release<Self>;
+    explicit HumanQueuePort(Operations const* ops) noexcept : ops_(ops) {}
+    ~HumanQueuePort() = default;
+    template <class Box> static consteval Operations bind() {
+        using Impl = typename Box::Target;
+        return {.auth_fields = Box::template method<&Impl::auth_fields>(),
+                .fence = Box::template method<&Impl::fence>(),
+                .open = Box::template method<&Impl::open>(),
+                .capabilities = Box::template method<&Impl::capabilities>(),
+                .submit_cache_notice = Box::template method<&Impl::submit_cache_notice>(),
+                .task_default = Box::template method<&Impl::task_default>(),
+                .submit_task_notice = Box::template method<&Impl::submit_task_notice>(),
+                .submit_sleep_notice = Box::template method<&Impl::submit_sleep_notice>(),
+                .tool_activity = Box::template method<&Impl::tool_activity>(),
+                .echo_fd = Box::template method<&Impl::echo_fd>(),
+                .framed_ingress = Box::template method<&Impl::framed_ingress>(),
+                .receive_ready = Box::template method<&Impl::receive_ready>(),
+                .wake_fd = Box::template method<&Impl::wake_fd>(),
+                .take_input = Box::template method<&Impl::take_input>(),
+                .route_snapshot = Box::template method<&Impl::route_snapshot>(),
+                .submit = Box::template method<&Impl::submit>(),
+                .take_receipt = Box::template method<&Impl::take_receipt>(),
+                .close = Box::template method<&Impl::close>(),
+                .destroy = Box::destroy};
+    }
+
   public:
-    virtual std::string auth_fields() noexcept {
-        return {};
+    HumanQueuePort(HumanQueuePort const&) = delete;
+    HumanQueuePort& operator=(HumanQueuePort const&) = delete;
+    std::string auth_fields() noexcept {
+        return ops_->auth_fields(this);
     }
-    virtual IngressFence fence(bool) noexcept {
-        return IngressFence::unsupported;
+    IngressFence fence(bool pause) noexcept {
+        return ops_->fence(this, transfer::move(pause));
     }
-    virtual bool open(std::string root, channel::ExternalChannelDeclaration) noexcept = 0;
-    virtual bool interaction_capable() const noexcept {
-        return false;
+    bool open(std::string root, channel::ExternalChannelDeclaration endpoint) noexcept {
+        return ops_->open(this, transfer::move(root), transfer::move(endpoint));
     }
-    virtual bool model_confirmation_capable() const noexcept {
-        return false;
+    ChannelCapabilities capabilities() const noexcept {
+        return ops_->capabilities(this);
     }
-    virtual bool reset_confirmation_capable() const noexcept {
-        return false;
+    LocalDeliveryCode submit_cache_notice(QueuedCacheNotice notice) noexcept {
+        return ops_->submit_cache_notice(this, transfer::move(notice));
     }
-    virtual bool model_menu_capable() const noexcept {
-        return false;
+    std::optional<HumanRouteFacts> task_default() const noexcept {
+        return ops_->task_default(this);
     }
-    virtual bool control_panel_capable() const noexcept {
-        return false;
+    LocalDeliveryCode submit_task_notice(QueuedTaskNotice notice) noexcept {
+        return ops_->submit_task_notice(this, transfer::move(notice));
     }
-    virtual bool sleep_notice_capable() const noexcept {
-        return false;
+    LocalDeliveryCode submit_sleep_notice(QueuedSleepNotice notice) noexcept {
+        return ops_->submit_sleep_notice(this, transfer::move(notice));
     }
-    virtual bool cache_notice_capable() const noexcept {
-        return false;
+    bool tool_activity() const noexcept {
+        return ops_->tool_activity(this);
     }
-    virtual bool cache_hot_result_capable() const noexcept {
-        return false;
+    int echo_fd() const noexcept {
+        return ops_->echo_fd(this);
     }
-    virtual LocalDeliveryCode submit_cache_notice(QueuedCacheNotice) noexcept {
-        return LocalDeliveryCode::wrong_route;
+    bool framed_ingress() const noexcept {
+        return ops_->framed_ingress(this);
     }
-    virtual std::optional<HumanRouteFacts> task_default() const noexcept {
-        return {};
+    bool receive_ready() noexcept {
+        return ops_->receive_ready(this);
     }
-    virtual LocalDeliveryCode submit_task_notice(QueuedTaskNotice) noexcept {
-        return LocalDeliveryCode::wrong_route;
+    int wake_fd() noexcept {
+        return ops_->wake_fd(this);
     }
-    virtual LocalDeliveryCode submit_sleep_notice(QueuedSleepNotice) noexcept {
-        return LocalDeliveryCode::wrong_route;
+    QueuedHumanIngress take_input() noexcept {
+        return ops_->take_input(this);
     }
-    // Optional mount-owned nonblocking datagram sender. Valid until close.
-    virtual bool tool_activity() const noexcept {
-        return false;
+    QueueRouteSnapshot route_snapshot(QueueRouteKey request) noexcept {
+        return ops_->route_snapshot(this, transfer::move(request));
     }
-    virtual int echo_fd() const noexcept {
-        return -1;
+    LocalDeliveryCode submit(QueuedHumanPresentation value) noexcept {
+        return ops_->submit(this, transfer::move(value));
     }
-    // A physical sidecar sends a bounded Portal stream on the wake socket.
-    // In-process queues continue to use the one-byte notification pipe.
-    virtual bool framed_ingress() const noexcept {
-        return false;
+    QueuedHumanDelivery take_receipt() noexcept {
+        return ops_->take_receipt(this);
     }
-    virtual bool receive_ready() noexcept {
-        return false;
+    bool close() noexcept {
+        return ops_->close(this);
     }
-    virtual int wake_fd() noexcept = 0; // nonblocking pipe, live until close
-    virtual QueuedHumanIngress take_input() noexcept = 0;
-    // Only the owner of an exact live reply exports private persistence facts.
-    // Missing authority is a typed refusal, never a fabricated empty target.
-    virtual QueueRouteSnapshot route_snapshot(QueueRouteKey) noexcept = 0;
-    virtual LocalDeliveryCode submit(QueuedHumanPresentation) noexcept = 0;
-    virtual QueuedHumanDelivery take_receipt() noexcept = 0;
-    virtual bool close() noexcept = 0;
-    virtual ~HumanQueuePort() = default;
 };
 // Construction is on the resident lane; the queue port and its native
 // transport are both uniquely owned by that slot.
-std::unique_ptr<HumanPhysicalTransport>
+port::Owner<HumanPhysicalTransport>
 make_queued_human_transport(uv_loop_s*, channel::ExternalChannelDeclaration, std::uint64_t prefix,
-                            std::unique_ptr<HumanQueuePort>) noexcept;
+                            port::Owner<HumanQueuePort>) noexcept;
 }

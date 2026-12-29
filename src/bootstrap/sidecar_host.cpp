@@ -1,3 +1,6 @@
+#include "../include/pal_native/stdio_line.hpp"
+#include "../include/pal_native/interop/posix/open/flags.hpp"
+#include "pal_native/interop/uv/thread/start.hpp"
 #include "pal_native/interop/uv/handle.hpp"
 #include "pal_native/read_range.hpp"
 #include "../include/pal_native/json_write.hpp"
@@ -21,33 +24,33 @@ namespace sidecar_host {
 using BindReply = FacetReplyOwner<ToolBindingOutcome>;
 using Settlement = FacetReplyOwner<int>;
 namespace snapshot_io = execution::snapshots::files;
-class Directory;
-using Bus = lease::access::shared_access<Directory const, lease::access::shared>;
+class Tools;
+class Ports;
 class Directory final {
     std::unique_ptr<OwnerLoop> clock_ = std::make_unique<OwnerLoop>();
-    Loop loop_ = lease::access::make_ro(std::as_const(*clock_));
-    mutable Installation installation_;
-    mutable std::vector<std::string> mounted_;
-    mutable std::set<std::string> ordered_;
-    void dependencies(std::string const* name, std::vector<std::string> const* deps) const {
+    Loop loop_ = clock_->port();
+    Installation installation_;
+    std::vector<std::string> mounted_;
+    std::set<std::string> ordered_;
+    void dependencies(std::string const* name, std::vector<std::string> const* deps) {
         if (!deps->empty()) {
             ordered_.insert(*name);
             ordered_.insert(deps->begin(), deps->end());
         }
     }
     Connections links_{loop_};
-    mutable std::map<std::string, std::unique_ptr<Session>> sessions_;
-    mutable std::map<Id, Snapshot> generations_;
-    mutable std::vector<std::unique_ptr<Session>> retired_;
-    mutable std::set<std::string> observing_;
-    mutable std::map<std::string, std::string> overflow_;
-    mutable std::string snapshot_;
-    mutable Projections views_;
-    mutable Origins origins_;
-    mutable std::map<std::string, std::pair<std::string, Id>> loans_;
-    mutable std::unique_ptr<TaskEventSource> initial_events_, initial_observations_;
-    mutable std::map<Id, unsigned> acquisitions_;
-    void acquired(std::string const* key, Id attachment, Id ticket, int rc) const noexcept {
+    std::map<std::string, std::unique_ptr<Session>> sessions_;
+    std::map<Id, Snapshot> generations_;
+    std::vector<std::unique_ptr<Session>> retired_;
+    std::set<std::string> observing_;
+    std::map<std::string, std::string> overflow_;
+    std::string snapshot_;
+    Projections views_;
+    Origins origins_;
+    std::map<std::string, std::pair<std::string, Id>> loans_;
+    port::Owner<TaskEventSource> initial_events_, initial_observations_;
+    std::map<Id, unsigned> acquisitions_;
+    void acquired(std::string const* key, Id attachment, Id ticket, int rc) noexcept {
         auto tally = acquisitions_.find(attachment);
         if (tally != acquisitions_.end() && !--tally->second)
             acquisitions_.erase(tally);
@@ -63,7 +66,7 @@ class Directory final {
                     std::fputs("peer acquisition receipt unavailable\n", stderr);
             }});
     }
-    bool admitted(Grant const* key) const noexcept {
+    bool admitted(Grant const* key) noexcept {
         if (generations_.empty() || !uv_is_active(interop::uv_handle(&timer_)))
             return false;
         auto const* members = &generations_.rbegin()->second.installed;
@@ -81,15 +84,15 @@ class Directory final {
         };
         return visible(&key->provider) && visible(&key->consumer);
     }
-    void listen(std::string id) const {
+    void listen(std::string id) {
         sessions_.at(id)->listener([self = access_, id](sidecar::Request req) {
-            auto source = self->sessions_.find(id);
-            if (source == self->sessions_.end() || !source->second->active() ||
+            auto source = self->owner_->sessions_.find(id);
+            if (source == self->owner_->sessions_.end() || !source->second->active() ||
                 source->second->attachment() != req.attachment)
                 return;
-            auto count = ++self->acquisitions_[req.attachment];
+            auto count = ++self->owner_->acquisitions_[req.attachment];
             auto done = [self, id, attachment = req.attachment, ticket = req.serial](int rc) {
-                self->acquired(&id, attachment, ticket, rc);
+                self->owner_->acquired(&id, attachment, ticket, rc);
             };
             if (count > 8)
                 return done(UV_EBUSY);
@@ -97,10 +100,11 @@ class Directory final {
             if (key.provider.starts_with("channel.")) {
                 auto identity = key.provider.substr(8);
                 key.provider.clear();
-                for (auto it = self->presenters_.begin(); it != self->presenters_.end(); ++it) {
+                for (auto it = self->owner_->presenters_.begin();
+                     it != self->owner_->presenters_.end(); ++it) {
                     auto const* pin = &it->second;
-                    auto pos = self->sessions_.find(pin->session);
-                    if (pos == self->sessions_.end() || !pos->second->active() ||
+                    auto pos = self->owner_->sessions_.find(pin->session);
+                    if (pos == self->owner_->sessions_.end() || !pos->second->active() ||
                         pos->second->identity() != identity ||
                         pos->second->attachment() != pin->attachment ||
                         !pos->second->offers(key.service))
@@ -110,27 +114,28 @@ class Directory final {
                     key.provider.assign(pin->session);
                 }
             }
-            auto sink = self->sessions_.find(key.provider);
-            if (!self->admitted(&key) || sink == self->sessions_.end() ||
+            auto sink = self->owner_->sessions_.find(key.provider);
+            if (!self->owner_->admitted(&key) || sink == self->owner_->sessions_.end() ||
                 !sink->second->offers(key.service))
                 return done(UV_EACCES);
             auto server = sink->second->port();
             auto provider = key.provider;
-            self->start_bound(&provider, server,
-                              Notify{[self, pending_key = ff_static::pending(transfer::move(key)),
-                                      attachment = req.attachment, server, done](int rc) mutable {
-                                  auto key = pending_key.steal();
-                                  auto current = self->sessions_.find(key.consumer);
-                                  if (rc || current == self->sessions_.end() ||
-                                      current->second->attachment() != attachment ||
-                                      !current->second->active() || !self->admitted(&key))
-                                      return done(rc ? rc : UV_ECANCELED);
-                                  self->links_.pair(transfer::move(key), current->second->port(),
-                                                    server, Notify{done}, true);
-                              }});
+            self->owner_->start_bound(
+                &provider, server,
+                Notify{ff_static::bind_once(
+                    [self, attachment = req.attachment, server, done](auto key, int rc) {
+                        auto current = self->owner_->sessions_.find(key.consumer);
+                        if (rc || current == self->owner_->sessions_.end() ||
+                            current->second->attachment() != attachment ||
+                            !current->second->active() || !self->owner_->admitted(&key))
+                            return done(rc ? rc : UV_ECANCELED);
+                        self->owner_->links_.pair(transfer::move(key), current->second->port(),
+                                                  server, Notify{done}, true);
+                    },
+                    transfer::move(key))});
         });
     }
-    void revoke(std::string const* id) const {
+    void revoke(std::string const* id) {
         links_.revoke(*id);
         if (!id->empty() && installation_.observations == *id)
             origins_.values.clear();
@@ -140,42 +145,40 @@ class Directory final {
         return read_event(transfer::move(item), selection,
                           id == installation_.observations ? &origins_ : nullptr, background);
     }
-    std::unique_ptr<TaskEventSource> source(std::string id) const noexcept {
+    port::Owner<TaskEventSource> source(std::string id) noexcept {
         auto it = sessions_.find(id);
         if (it == sessions_.end() || it->second->notification() < 0)
             return {};
-        int fd = ::fcntl(it->second->notification(), F_DUPFD_CLOEXEC, 3);
+        int fd = posix::duplicate_cloexec(it->second->notification(), 3);
         if (fd < 0)
             return {};
         auto request = [self = access_, id](TaskQuery job, TaskResponsePort done) {
-            return self->post([self, id, pending_job = ff_static::pending(transfer::move(job)),
-                               pending_done =
-                                   ff_static::pending(transfer::move(done))]() mutable noexcept {
-                auto job = pending_job.steal();
-                auto done = pending_done.steal();
-                auto entry = self->sessions_.find(id);
-                if (entry == self->sessions_.end() || !entry->second->active()) {
-                    if (job.claim.empty() && !job.selection)
-                        return done({TaskPoll::empty, {}});
-                    return done({});
-                }
-                auto port = entry->second->port();
-                auto attachment = port->attachment();
-                port->hold();
-                auto reply = [self, port, id, attachment, selection = bool(job.selection),
-                              background = job.background, done = transfer::move(done)](Json item) {
-                    port->release();
-                    if (!port->active() || port->attachment() != attachment)
-                        return done({});
-                    done(self->event_response(transfer::move(item), selection, id, background));
-                };
-                EventTransfer{port, attachment, {}, Once<Json>{transfer::move(reply)}}.pull(
-                    event_query(transfer::move(job)));
-            });
+            return self->post<&Directory::query>(id, transfer::move(job), transfer::move(done));
         };
-        return std::make_unique<EventSource>(transport::Socket(fd), transfer::move(request));
+        return port::make<TaskEventSource, EventSource>(transport::Socket(fd),
+                                                        transfer::move(request));
     }
-    mutable std::map<std::string, std::unique_ptr<BuiltinService>> builtin_;
+    void query(std::string id, TaskQuery job, TaskResponsePort done) noexcept {
+        auto entry = sessions_.find(id);
+        if (entry == sessions_.end() || !entry->second->active()) {
+            if (job.claim.empty() && !job.selection)
+                return done({TaskPoll::empty, {}});
+            return done({});
+        }
+        auto port = entry->second->port();
+        auto attachment = port->attachment();
+        port->hold();
+        auto reply = [self = access_, port, id, attachment, selection = bool(job.selection),
+                      background = job.background, done = transfer::move(done)](Json item) {
+            port->release();
+            if (!port->active() || port->attachment() != attachment)
+                return done({});
+            done(self->owner_->event_response(transfer::move(item), selection, id, background));
+        };
+        EventTransfer{port, attachment, {}, Once<Json>{transfer::move(reply)}}.pull(
+            event_query(transfer::move(job)));
+    }
+    std::map<std::string, port::Owner<BuiltinService>> builtin_;
     struct Invocation {
         Endpoint endpoint;
         Id attachment, serial;
@@ -183,14 +186,14 @@ class Directory final {
         bool interrupted{};
     };
     using Call = std::pair<std::string, std::string>;
-    mutable std::map<Call, Invocation> calls_;
+    std::map<Call, Invocation> calls_;
     struct Routes {
         channel::UserRoute origin;
         channel::TaskDestinations defaults;
         std::optional<Presenter> display;
     };
-    mutable std::map<std::string, Routes> turns_;
-    mutable std::map<std::string, Presenter> presenters_;
+    std::map<std::string, Routes> turns_;
+    std::map<std::string, Presenter> presenters_;
     std::optional<Presenter> pin(channel::UserRoute const* route) const noexcept {
         auto found = presenters_.find(route->endpoint);
         if (found == presenters_.end() || found->second.kind != route->channel)
@@ -212,21 +215,43 @@ class Directory final {
             rows.push_back(route(&*r));
         return rows;
     }
-    mutable uv_timer_t timer_{};
-    mutable uv_async_t shutdown_{};
-    mutable size_t remaining_{};
-    mutable int cleanup_{};
-    mutable std::string activation_error_;
-    mutable std::set<std::string> unavailable_;
-    mutable std::optional<flux_foundry::uv_executor> executor_;
+    uv_timer_t timer_{};
+    uv_async_t shutdown_{};
+    size_t remaining_{};
+    int cleanup_{};
+    std::string activation_error_;
+    std::set<std::string> unavailable_;
+    std::optional<flux_foundry::uv_executor> executor_;
     uv_thread_t thread_{};
     bool started_{};
     // Bootstrap-only rendezvous. No invocation, receipt or reload waits here.
     std::binary_semaphore ready_{0};
     std::variant<ToolFacetManifest, std::string> initial_{std::string("plugin startup incomplete")};
-    Bus access_ = lease::access::make_ro<lease::access::shared>(std::as_const(*this));
-    static void thread(void* context) noexcept {
-        static_cast<Directory*>(context)->run();
+    // Only this loop touches the directory. The cross-thread surface
+    // accepts typed jobs, never a reference to a session or the catalogue.
+    class Ingress final {
+        friend Directory;
+        friend Tools;
+        friend Ports;
+        Directory* const owner_;
+        template <auto Method, class... Args> bool post(Args... args) const noexcept {
+            static_assert(
+                std::is_nothrow_invocable_r_v<void, decltype(Method), Directory*, Args...>);
+            return owner_->post(ff_static::bind_once(
+                [port = owner_->access_](Args... inputs) noexcept {
+                    (port->owner_->*Method)(transfer::move(inputs)...);
+                },
+                transfer::move(args)...));
+        }
+
+      public:
+        explicit Ingress(Directory* owner) noexcept : owner_(owner) {}
+        Ingress(Ingress const&) = delete;
+    } ingress_{this};
+    using Bus = lease::access::shared_access<Ingress const, lease::access::shared>;
+    Bus access_ = lease::access::make_ro<lease::access::shared>(std::as_const(ingress_));
+    static void thread(Directory* self) noexcept {
+        self->run();
     }
     static void tick(uv_timer_t* timer) noexcept {
         auto* self = &*static_cast<Directory*>(timer->data);
@@ -240,7 +265,7 @@ class Directory final {
         self->retire();
         uv_close(interop::uv_handle(signal), nullptr);
     }
-    void retire() const noexcept {
+    void retire() noexcept {
         uv_timer_stop(&timer_);
         links_.clear();
         observing_.clear();
@@ -253,29 +278,29 @@ class Directory final {
                 chain.insert(*name);
         for (auto it = sessions_.begin(); it != sessions_.end(); ++it)
             if (!chain.contains(it->first))
-                it->second->retire(Notify{[self = access_](int rc) { self->reaped(rc); }});
+                it->second->retire(Notify{[self = access_](int rc) { self->owner_->reaped(rc); }});
         retire_dependency();
     }
-    void reaped(int rc) const noexcept {
+    void reaped(int rc) noexcept {
         if (rc)
             cleanup_ = rc;
         if (!--remaining_)
             uv_close(interop::uv_handle(&timer_), nullptr);
     }
-    void retire_dependency() const noexcept {
+    void retire_dependency() noexcept {
         while (!mounted_.empty()) {
             auto name = std::exchange(mounted_.back(), {});
             mounted_.pop_back();
             if (ordered_.contains(name) && sessions_.contains(name)) {
                 sessions_.at(name)->retire(Notify{[self = access_](int rc) {
-                    self->reaped(rc);
-                    self->retire_dependency();
+                    self->owner_->reaped(rc);
+                    self->owner_->retire_dependency();
                 }});
                 return;
             }
         }
     }
-    void discard_view(std::string id, Id revision) const noexcept {
+    void discard_view(std::string id, Id revision) noexcept {
         views_.erase({id, revision});
         auto process = sessions_.find(id);
         if (process == sessions_.end() || !process->second->active())
@@ -288,43 +313,44 @@ class Directory final {
                     std::fputs("plugin projection release unconfirmed\n", stderr);
             }});
     }
-    void start_bound(std::string const* id, Endpoint endpoint, Notify done) const noexcept {
+    void start_bound(std::string const* id, Endpoint endpoint, Notify done) noexcept {
         if (*id != installation_.tasks || !installation_.model_access)
             return endpoint->activate(transfer::move(done));
-        sessions_.at(".access")->activate(Notify{
-            [endpoint, pending_done = ff_static::pending(transfer::move(done))](int rc) mutable {
-                auto done = pending_done.steal();
+        sessions_.at(".access")->activate(Notify{ff_static::bind_once(
+            [endpoint](auto done, int rc) {
                 if (rc)
                     return done(rc);
                 endpoint->activate(transfer::move(done));
-            }});
+            },
+            transfer::move(done))});
     }
-    void project(std::string id, Id revision, Notify done) const noexcept {
+    void project(std::string id, Id revision, Notify done) noexcept {
         auto endpoint = sessions_.find(id)->second->port();
-        start_bound(
-            &id, endpoint,
-            Notify{[self = access_, endpoint, id, revision,
-                    pending_done = ff_static::pending(transfer::move(done))](int rc) mutable {
-                auto done = pending_done.steal();
-                if (rc || !self->installation_.grants.find(id)->second.spec.contract.contains(
-                              "projection"))
-                    return done(rc);
-                endpoint->request<sidecar::Projection>(
-                    Json{{"revision", revision}}.dump(), 15000,
-                    transport::ResponsePort{[self, id, revision, done = transfer::move(done)](
-                                                transport::Response result) mutable {
-                        auto* receipt = std::get_if<sidecar::Receipt>(&result);
-                        if (!receipt || !receipt->accepted)
-                            return done(UV_EPROTO);
-                        auto proposal = Json::parse(receipt->body, nullptr, false);
-                        if (!valid_view(&proposal, id)) {
-                            self->discard_view(id, revision);
-                            return done(UV_EINVAL);
-                        }
-                        self->views_.emplace(std::pair{id, revision}, transfer::move(proposal));
-                        done(0);
-                    }});
-            }});
+        start_bound(&id, endpoint,
+                    Notify{ff_static::bind_once(
+                        [self = access_, endpoint, id, revision](auto done, int rc) {
+                            if (rc || !self->owner_->installation_.grants.find(id)
+                                           ->second.spec.contract.contains("projection"))
+                                return done(rc);
+                            endpoint->request<sidecar::Projection>(
+                                Json{{"revision", revision}}.dump(), 15000,
+                                transport::ResponsePort{ff_static::bind_once(
+                                    [self, id, revision](auto done, transport::Response result) {
+                                        auto* receipt = std::get_if<sidecar::Receipt>(&result);
+                                        if (!receipt || !receipt->accepted)
+                                            return done(UV_EPROTO);
+                                        auto proposal = Json::parse(receipt->body, nullptr, false);
+                                        if (!valid_view(&proposal, id)) {
+                                            self->owner_->discard_view(id, revision);
+                                            return done(UV_EINVAL);
+                                        }
+                                        self->owner_->views_.emplace(std::pair{id, revision},
+                                                                     transfer::move(proposal));
+                                        done(0);
+                                    },
+                                    transfer::move(done))});
+                        },
+                        transfer::move(done))});
     }
     void run() noexcept {
         auto* loop = &clock_->loop;
@@ -341,8 +367,8 @@ class Directory final {
             sessions_.clear();
             uv_run(loop, UV_RUN_DEFAULT);
             if (auto status = uv_loop_close(loop)) {
-                std::fprintf(stderr, "plugin owner: uv_loop_close failed (%s)\n",
-                             uv_err_name(status));
+                stdio::line(stderr,
+                            {"plugin owner: uv_loop_close failed (", uv_err_name(status), ")"});
                 cleanup_ = status;
             }
         };
@@ -350,7 +376,7 @@ class Directory final {
             close();
             return failed("plugin owner timer unavailable");
         }
-        timer_.data = this;
+        uv_handle_set_data(interop::uv_handle(&timer_), this);
         auto reject = [this, close, failed](std::string error) {
             if (executor_)
                 executor_->close();
@@ -368,15 +394,17 @@ class Directory final {
                 if (p->enabled)
                     builtin_.emplace(id, p->create(loop_));
             } else
-                sessions_.emplace(
-                    id, std::make_unique<Session>(loop_, p->spec,
-                                                  [self = access_, id]() { self->revoke(&id); }));
+                sessions_.emplace(id,
+                                  std::make_unique<Session>(loop_, p->spec, [self = access_, id]() {
+                                      self->owner_->revoke(&id);
+                                  }));
             if (!p->create)
                 listen(id);
             if (p->spec.contract.contains("projection"))
                 sessions_.at(id)->published([self = access_, id] {
                     std::vector<std::pair<Id, Json>> bindings;
-                    for (auto it = self->views_.begin(); it != self->views_.end(); ++it)
+                    for (auto it = self->owner_->views_.begin(); it != self->owner_->views_.end();
+                         ++it)
                         if (it->first.first == id)
                             bindings.emplace_back(it->first.second, it->second);
                     return bindings;
@@ -396,35 +424,35 @@ class Directory final {
         }
         auto open_session = [this](std::string id) {
             ++remaining_;
-            project(
-                id, 1, Notify{[self = access_, id = std::string(id)](int code) {
-                    if (!code) {
-                        --self->remaining_;
-                        return;
-                    }
-                    auto const* definition = &self->installation_.grants.at(id);
-                    auto const* service = &definition->spec;
-                    if (!definition->entry.empty() && !service->scoped_manifest &&
-                        !service->contract.contains("execution_surface") &&
-                        !service->contract.contains("tasks") &&
-                        !service->contract.contains("tool_observations")) {
-                        self->unavailable_.insert(id);
-                        std::fprintf(
-                            stderr,
-                            "plugin %s startup handshake failed (%s), left detached for repair\n",
-                            id.c_str(), uv_strerror(code));
-                        self->sessions_.at(id)->retire(Notify{[self, id](int retired) {
-                            --self->remaining_;
-                            if (retired)
-                                std::fprintf(stderr, "plugin %s startup cleanup failed (%s)\n",
-                                             id.c_str(), uv_strerror(retired));
-                        }});
-                        return;
-                    }
-                    --self->remaining_;
-                    if (self->activation_error_.empty())
-                        self->activation_error_.assign("startup handshake failed for " + id);
-                }});
+            project(id, 1, Notify{[self = access_, id = std::string(id)](int code) {
+                        if (!code) {
+                            --self->owner_->remaining_;
+                            return;
+                        }
+                        auto const* definition = &self->owner_->installation_.grants.at(id);
+                        auto const* service = &definition->spec;
+                        if (!definition->entry.empty() && !service->scoped_manifest &&
+                            !service->contract.contains("execution_surface") &&
+                            !service->contract.contains("tasks") &&
+                            !service->contract.contains("tool_observations")) {
+                            self->owner_->unavailable_.insert(id);
+                            stdio::line(stderr,
+                                        {"plugin ", id.c_str(), " startup handshake failed (",
+                                         uv_strerror(code), "), left detached for repair"});
+                            self->owner_->sessions_.at(id)->retire(Notify{[self, id](int retired) {
+                                --self->owner_->remaining_;
+                                if (retired)
+                                    stdio::line(stderr,
+                                                {"plugin ", id.c_str(), " startup cleanup failed (",
+                                                 uv_strerror(retired), ")"});
+                            }});
+                            return;
+                        }
+                        --self->owner_->remaining_;
+                        if (self->owner_->activation_error_.empty())
+                            self->owner_->activation_error_.assign("startup handshake failed for " +
+                                                                   id);
+                    }});
         };
         for (auto it = sessions_.cbegin(); it != sessions_.cend(); ++it)
             if (it->second->resident() && members.contains(it->first) &&
@@ -438,8 +466,8 @@ class Directory final {
             if (read_range::any(c->dependencies.begin(), c->dependencies.end(),
                                 [this](auto const* dep) { return unavailable_.contains(*dep); })) {
                 unavailable_.insert(c->id);
-                std::fprintf(stderr, "plugin %s suspended because a dependency failed at startup\n",
-                             c->id.c_str());
+                stdio::line(stderr, {"plugin ", c->id.c_str(),
+                                     " suspended because a dependency failed at startup"});
                 continue;
             }
             mounted_.push_back(c->id);
@@ -489,7 +517,7 @@ class Directory final {
             return reject("plugin owner executor unavailable");
         if (uv_async_init(loop, &shutdown_, drain))
             return reject("plugin owner shutdown unavailable");
-        shutdown_.data = this;
+        uv_handle_set_data(interop::uv_handle(&shutdown_), this);
         initial.manifest.unavailable_on_start.assign(unavailable_.begin(), unavailable_.end());
         unavailable_.clear();
         initial_.emplace<ToolFacetManifest>(transfer::move(initial).manifest);
@@ -497,7 +525,7 @@ class Directory final {
         close();
     }
     void present(Call key, std::string intent, std::string prompt, std::optional<double> deadline,
-                 Decide done) const noexcept {
+                 Decide done) noexcept {
         auto turn = turns_.find(key.first);
         if (!live(&key))
             return done(Consent::cancelled);
@@ -530,36 +558,33 @@ class Directory final {
                            : std::nullopt;
         auto serial = owner->second->request<sidecar::Decision>(
             transfer::move(card), timeout,
-            transport::ResponsePort{
-                [self = access_, display, key, permit = transfer::move(permit),
-                 pending_operation = ff_static::pending(transfer::move(operation)),
-                 pending_prompt = ff_static::pending(transfer::move(prompt)),
-                 done = transfer::move(done)](transport::Response response) mutable {
-                    auto operation = pending_operation.steal();
-                    auto prompt = pending_prompt.steal();
-                    auto call = self->calls_.find(key);
-                    if (call != self->calls_.end())
+            transport::ResponsePort{ff_static::bind_once(
+                [self = access_, display, key, permit = transfer::move(permit)](
+                    auto operation, auto prompt, auto done, transport::Response response) {
+                    auto call = self->owner_->calls_.find(key);
+                    if (call != self->owner_->calls_.end())
                         call->second.card.reset();
-                    auto turn = self->turns_.find(key.first);
-                    auto result = self->live(&key) && turn != self->turns_.end() &&
-                                          display.matches(self->pin(&turn->second.origin))
+                    auto turn = self->owner_->turns_.find(key.first);
+                    auto result = self->owner_->live(&key) && turn != self->owner_->turns_.end() &&
+                                          display.matches(self->owner_->pin(&turn->second.origin))
                                       ? decision_body(permit->identity(), transfer::move(response))
                                       : Consent::cancelled;
                     done(permit->settle(permit->identity(), transfer::move(operation),
                                         transfer::move(prompt), result));
-                }});
+                },
+                transfer::move(operation), transfer::move(prompt), transfer::move(done))});
         if (serial)
             calls_.at(key).card.emplace(transfer::move(display), serial);
     }
     using DiskResult = flux_foundry::result_t<snapshot_io::Completion, snapshot_io::FlowFailure>;
-    mutable std::map<Id, Once<snapshot_io::Completion>> disk_;
-    mutable std::map<std::string, snapshot_io::RetractBatch> adopted_;
+    std::map<Id, Once<snapshot_io::Completion>> disk_;
+    std::map<std::string, snapshot_io::RetractBatch> adopted_;
     struct DiskReceiver {
         using value_type = DiskResult;
         Bus owner;
         Id ticket;
         void emplace(DiskResult result) noexcept {
-            auto joined = owner->disk_.extract(ticket);
+            auto joined = owner->owner_->disk_.extract(ticket);
             if (!joined.empty())
                 joined.mapped()(result.has_value()
                                     ? transfer::move(result).value()
@@ -568,12 +593,12 @@ class Directory final {
         }
     };
     void snapshot_work(snapshot_io::Operation operation,
-                       Once<snapshot_io::Completion> done) const noexcept {
+                       Once<snapshot_io::Completion> done) noexcept {
         using namespace snapshot_io;
         static const auto blueprint = flux_foundry::make_blueprint<Job, FlowFailure>() |
                                       ff_static::await_inline<FileAwaitable>() |
                                       flux_foundry::end();
-        auto ticket = clock_->issue();
+        auto ticket = loop_->issue();
         if (!ticket)
             return done({WorkExtent::not_submitted, UV_EOVERFLOW});
         disk_.emplace(ticket, transfer::move(done));
@@ -588,7 +613,7 @@ class Directory final {
                result->failure.ok();
     }
     void finish_invocation(Call key, std::string id, Endpoint port, ToolReplyOwner done,
-                           transport::Response result) const noexcept {
+                           transport::Response result) noexcept {
         if (id == installation_.observations) {
             if (auto* receipt = std::get_if<sidecar::Receipt>(&result);
                 receipt && receipt->accepted) {
@@ -604,20 +629,22 @@ class Directory final {
             auto token = std::exchange(invalid->token, {});
             return (void)port->request<sidecar::Abort>(
                 token, 5000,
-                transport::ResponsePort{[port, token, id = transfer::move(id),
-                                         done = transfer::move(done)](auto result) mutable {
-                    auto* ack = std::get_if<sidecar::Receipt>(&result);
-                    if (ack && ack->accepted) {
-                        port->settle(token);
-                        return done->finish(failure(
-                            id, "invalid_plugin_reply",
-                            "Invalid plugin receipt. Verify the effect before retrying.", true));
-                    }
-                    done->finish(failure(
-                        id, "plugin_abort_unconfirmed",
-                        "Invalid plugin receipt. Cleanup was not confirmed. Inspect plugin state before retrying.",
-                        true));
-                }});
+                transport::ResponsePort{ff_static::bind_once(
+                    [port, token, id = transfer::move(id)](auto done, auto result) {
+                        auto* ack = std::get_if<sidecar::Receipt>(&result);
+                        if (ack && ack->accepted) {
+                            port->settle(token);
+                            return done->finish(failure(
+                                id, "invalid_plugin_reply",
+                                "Invalid plugin receipt. Verify the effect before retrying.",
+                                true));
+                        }
+                        done->finish(failure(
+                            id, "plugin_abort_unconfirmed",
+                            "Invalid plugin receipt. Cleanup was not confirmed. Inspect plugin state before retrying.",
+                            true));
+                    },
+                    transfer::move(done))});
         }
         auto reply = std::get<ToolFacetInvokeReply>(transfer::move(decoded));
         if (!reply.transport_ok || !reply.delivery_token || reply.captures.empty())
@@ -627,14 +654,12 @@ class Directory final {
             job.expected.push_back({c->id, {}, c->digest, c->bytes, key.second, c->coverage});
         snapshot_work(
             transfer::move(job),
-            Once<snapshot_io::Completion>{
-                [self = access_, pending_reply = ff_static::pending(transfer::move(reply)),
-                 done = transfer::move(done)](snapshot_io::Completion result) mutable {
-                    auto reply = pending_reply.steal();
+            Once<snapshot_io::Completion>{ff_static::bind_once(
+                [self = access_](auto reply, auto done, snapshot_io::Completion result) {
                     auto success = written(&result) && bool(result.adopted);
                     if (result.adopted)
-                        self->adopted_.emplace(*reply.delivery_token,
-                                               std::exchange(result.adopted, {}).value());
+                        self->owner_->adopted_.emplace(*reply.delivery_token,
+                                                       std::exchange(result.adopted, {}).value());
                     if (!success) {
                         reply.transport_ok = false;
                         reply.diagnostic.assign(
@@ -646,9 +671,10 @@ class Directory final {
                             ", cleanup " + std::to_string(result.failure.cleanup_error) + ")");
                     }
                     done->finish(transfer::move(reply));
-                }});
+                },
+                transfer::move(reply), transfer::move(done))});
     }
-    void deny(Call key, std::string id, ToolReplyOwner done, Consent result) const noexcept {
+    void deny(Call key, std::string id, ToolReplyOwner done, Consent result) noexcept {
         auto call = calls_.extract(key);
         if (!call.empty())
             call.mapped().endpoint->release();
@@ -656,26 +682,24 @@ class Directory final {
                                          transfer::move(id), {}));
     }
     void resume(Call key, std::string id, Endpoint endpoint, ToolReplyOwner done, Id serial,
-                Consent answer) const noexcept {
+                Consent answer) noexcept {
         if (!live(&key))
             return deny(key, transfer::move(id), transfer::move(done), Consent::cancelled);
         auto payload =
             Json{{"op", "resume"}, {"serial", serial}, {"decision", decision_text(answer)}}.dump();
         endpoint->request<sidecar::Decision>(
             transfer::move(payload), std::nullopt,
-            transport::ResponsePort{[self = access_, pending_key = ff_static::pending(key),
-                                     pending_id = ff_static::pending(transfer::move(id)), endpoint,
-                                     pending_done = ff_static::pending(transfer::move(done))](
-                                        transport::Response result) mutable {
-                auto key = pending_key.steal();
-                auto id = pending_id.steal();
-                auto done = pending_done.steal();
-                self->finish_invocation(transfer::move(key), transfer::move(id), endpoint,
-                                        transfer::move(done), transfer::move(result));
-            }});
+            transport::ResponsePort{ff_static::bind_once(
+                [self = access_, endpoint](auto key, auto id, auto done,
+                                           transport::Response result) {
+                    self->owner_->finish_invocation(transfer::move(key), transfer::move(id),
+                                                    endpoint, transfer::move(done),
+                                                    transfer::move(result));
+                },
+                key, transfer::move(id), transfer::move(done))});
     }
     void dispatch(Call key, std::string id, Endpoint endpoint, std::string body, bool delegated,
-                  ToolReplyOwner done) const noexcept {
+                  ToolReplyOwner done) noexcept {
         if (!live(&key))
             return deny(key, transfer::move(id), transfer::move(done), Consent::cancelled);
         auto binding =
@@ -684,46 +708,39 @@ class Directory final {
         // knows its execution budget. Cancellation travels on its own serial.
         auto serial = endpoint->request<sidecar::Invoke>(
             transfer::move(body), std::nullopt,
-            transport::ResponsePort{[self = access_, pending_key = ff_static::pending(key),
-                                     pending_id = ff_static::pending(transfer::move(id)), endpoint,
-                                     pending_done = ff_static::pending(transfer::move(done)),
-                                     pending_binding = ff_static::pending(transfer::move(binding))](
-                                        transport::Response result) mutable {
-                auto key = pending_key.steal();
-                auto id = pending_id.steal();
-                auto done = pending_done.steal();
-                auto binding = pending_binding.steal();
-                auto* receipt = std::get_if<sidecar::Receipt>(&result);
-                if (!binding.empty() && receipt && !receipt->accepted &&
-                    receipt->body.starts_with("approval:")) {
-                    auto request = Json::parse(receipt->body.substr(9), nullptr, false);
-                    auto resume = [self, key, pending_id = ff_static::pending(transfer::move(id)),
-                                   endpoint,
-                                   pending_done = ff_static::pending(transfer::move(done)),
-                                   serial = receipt->serial](Consent answer) mutable {
-                        auto id = pending_id.steal();
-                        auto done = pending_done.steal();
-                        self->resume(key, transfer::move(id), endpoint, transfer::move(done),
-                                     serial, answer);
-                    };
-                    if (!request.is_array() || request.size() != 2 || !request[0].is_string() ||
-                        (!request[1].is_number() && !request[1].is_null()))
-                        return resume(Consent::unavailable);
-                    return self->present(
-                        key, transfer::move(binding), request[0].get<std::string>(),
-                        request[1].is_null() ? std::nullopt
-                                             : std::optional{request[1].get<double>()},
-                        Decide{transfer::move(resume)});
-                }
-                self->finish_invocation(transfer::move(key), transfer::move(id), endpoint,
-                                        transfer::move(done), transfer::move(result));
-            }});
+            transport::ResponsePort{ff_static::bind_once(
+                [self = access_, endpoint](auto key, auto id, auto done, auto binding,
+                                           transport::Response result) {
+                    auto* receipt = std::get_if<sidecar::Receipt>(&result);
+                    if (!binding.empty() && receipt && !receipt->accepted &&
+                        receipt->body.starts_with("approval:")) {
+                        auto request = Json::parse(receipt->body.substr(9), nullptr, false);
+                        auto resume = ff_static::bind_once(
+                            [self, key, endpoint, serial = receipt->serial](auto id, auto done,
+                                                                            Consent answer) {
+                                self->owner_->resume(key, transfer::move(id), endpoint,
+                                                     transfer::move(done), serial, answer);
+                            },
+                            transfer::move(id), transfer::move(done));
+                        if (!request.is_array() || request.size() != 2 || !request[0].is_string() ||
+                            (!request[1].is_number() && !request[1].is_null()))
+                            return resume(Consent::unavailable);
+                        return self->owner_->present(
+                            key, transfer::move(binding), request[0].get<std::string>(),
+                            request[1].is_null() ? std::nullopt
+                                                 : std::optional{request[1].get<double>()},
+                            Decide{transfer::move(resume)});
+                    }
+                    self->owner_->finish_invocation(transfer::move(key), transfer::move(id),
+                                                    endpoint, transfer::move(done),
+                                                    transfer::move(result));
+                },
+                key, transfer::move(id), transfer::move(done), transfer::move(binding))});
         if (serial)
             calls_.at(key).serial = serial;
     }
     void authorize(Call key, std::string id, Endpoint endpoint, Json body,
-                   execution::admission::Rule rule, ToolReplyOwner done,
-                   bool allowed) const noexcept {
+                   execution::admission::Rule rule, ToolReplyOwner done, bool allowed) noexcept {
         using Action = execution::admission::Decision;
         using Mode = execution::admission::Consent;
         auto choice = rule.decide(rule.plugin_policy,
@@ -740,20 +757,19 @@ class Directory final {
                       body["arguments"].dump(-1, ' ', true);
         auto binding = std::to_string(endpoint->attachment()) + ":" + body.dump();
         present(key, transfer::move(binding), transfer::move(prompt), std::nullopt,
-                Decide{[self = access_, key, pending_id = ff_static::pending(transfer::move(id)),
-                        endpoint, body = transfer::move(body),
-                        pending_done =
-                            ff_static::pending(transfer::move(done))](Consent answer) mutable {
-                    auto id = pending_id.steal();
-                    auto done = pending_done.steal();
-                    if (answer != Consent::approved)
-                        return self->deny(key, transfer::move(id), transfer::move(done), answer);
-                    self->dispatch(key, transfer::move(id), endpoint, body.dump(), false,
-                                   transfer::move(done));
-                }});
+                Decide{ff_static::bind_once(
+                    [self = access_, key, endpoint, body = transfer::move(body)](auto id, auto done,
+                                                                                 Consent answer) {
+                        if (answer != Consent::approved)
+                            return self->owner_->deny(key, transfer::move(id), transfer::move(done),
+                                                      answer);
+                        self->owner_->dispatch(key, transfer::move(id), endpoint, body.dump(),
+                                               false, transfer::move(done));
+                    },
+                    transfer::move(id), transfer::move(done))});
     }
     void submit(std::string id, Endpoint endpoint, ToolFacetInvokeRequest input,
-                ToolReplyOwner reply) const noexcept {
+                ToolReplyOwner reply) noexcept {
         auto args = Json::parse(input.arguments_json, nullptr, false);
         if (!args.is_object())
             return reply->finish(
@@ -825,25 +841,29 @@ class Directory final {
             return authorize(key, transfer::move(id), endpoint, transfer::move(body),
                              transfer::move(rule), transfer::move(reply), true);
         auto request = Json{{"op", "policy"}, {"call", body}}.dump();
+        struct PolicyReply {
+            Bus self;
+            Call key;
+            Endpoint endpoint;
+            std::string id;
+            Json body;
+            execution::admission::Rule rule;
+            ToolReplyOwner done;
+            void operator()(transport::Response result) noexcept {
+                auto* answer = std::get_if<sidecar::Receipt>(&result);
+                self->owner_->authorize(std::exchange(key, {}), std::exchange(id, {}), endpoint,
+                                        std::exchange(body, Json{}), std::exchange(rule, {}),
+                                        std::exchange(done, {}),
+                                        answer && answer->accepted && answer->body == "true");
+            }
+        };
         endpoint->request<sidecar::Decision>(
             transfer::move(request), 5000,
-            transport::ResponsePort{[self = access_, key,
-                                     pending_id = ff_static::pending(transfer::move(id)), endpoint,
-                                     pending_body = transfer::move(body),
-                                     pending_rule = ff_static::pending(transfer::move(rule)),
-                                     pending_done = ff_static::pending(transfer::move(reply))](
-                                        transport::Response result) mutable {
-                auto id = pending_id.steal();
-                auto body = std::exchange(pending_body, Json{});
-                auto rule = pending_rule.steal();
-                auto done = pending_done.steal();
-                auto* answer = std::get_if<sidecar::Receipt>(&result);
-                self->authorize(key, transfer::move(id), endpoint, transfer::move(body),
-                                transfer::move(rule), transfer::move(done),
-                                answer && answer->accepted && answer->body == "true");
-            }});
+            transport::ResponsePort{PolicyReply{access_, key, endpoint, transfer::move(id),
+                                                transfer::move(body), transfer::move(rule),
+                                                transfer::move(reply)}});
     }
-    void publish(Compiled compiled, BindReply reply, std::string changed) const noexcept {
+    void publish(Compiled compiled, BindReply reply, std::string changed) noexcept {
         if (std::holds_alternative<std::string>(compiled))
             return reply->finish(std::get<std::string>(transfer::move(compiled)));
         auto publication = std::get<Publication>(transfer::move(compiled));
@@ -879,7 +899,7 @@ class Directory final {
     Compiled projected(Members members, Id revision) const noexcept {
         return compile(&installation_, transfer::move(members), revision, &views_);
     }
-    void change(ToolBindingChange request, BindReply reply) const noexcept {
+    void change(ToolBindingChange request, BindReply reply) noexcept {
         auto id = provider(request.provider);
         auto current = generations_.find(request.base);
         constexpr std::string_view prefix = "pal.plugins_builtin.", suffix = ".native_tools";
@@ -919,8 +939,9 @@ class Directory final {
                 installation_.discovered.insert(id);
                 dependencies(&id, &facts.dependencies);
                 sessions_.emplace(
-                    id, std::make_unique<Session>(loop_, definition.spec,
-                                                  [self = access_, id] { self->revoke(&id); }));
+                    id, std::make_unique<Session>(loop_, definition.spec, [self = access_, id] {
+                        self->owner_->revoke(&id);
+                    }));
                 listen(id);
             } else if (!sessions_.at(id)->replace(definition.spec))
                 return reply->finish(std::string("plugin still retiring"));
@@ -936,19 +957,18 @@ class Directory final {
         if (request.attach && definition->spec.contract.contains("projection")) {
             project(
                 id, request.generation,
-                Notify{[self = access_, id, revision = request.generation,
-                        pending_members = ff_static::pending(transfer::move(members)),
-                        pending_reply = ff_static::pending(transfer::move(reply))](int rc) mutable {
-                    auto members = pending_members.steal();
-                    auto reply = pending_reply.steal();
-                    if (rc)
-                        return reply->finish(std::string("plugin projection refused: ") +
-                                             uv_strerror(rc));
-                    auto prepared = self->projected(transfer::move(members), revision);
-                    if (std::holds_alternative<std::string>(prepared))
-                        self->discard_view(id, revision);
-                    self->publish(transfer::move(prepared), transfer::move(reply), id);
-                }});
+                Notify{ff_static::bind_once(
+                    [self = access_, id, revision = request.generation](auto members, auto reply,
+                                                                        int rc) {
+                        if (rc)
+                            return reply->finish(std::string("plugin projection refused: ") +
+                                                 uv_strerror(rc));
+                        auto prepared = self->owner_->projected(transfer::move(members), revision);
+                        if (std::holds_alternative<std::string>(prepared))
+                            self->owner_->discard_view(id, revision);
+                        self->owner_->publish(transfer::move(prepared), transfer::move(reply), id);
+                    },
+                    transfer::move(members), transfer::move(reply))});
             return;
         }
         auto candidate =
@@ -963,20 +983,18 @@ class Directory final {
         if (!request.attach || !(*process)->resident() ||
             std::holds_alternative<std::string>(candidate))
             return publish(transfer::move(candidate), transfer::move(reply), id);
-        start_bound(
-            &id, (*process)->port(),
-            Notify{[self = access_, id,
-                    pending_proposal = ff_static::pending(transfer::move(candidate)),
-                    pending_answer = ff_static::pending(transfer::move(reply))](int rc) mutable {
-                auto proposal = pending_proposal.steal();
-                auto answer = pending_answer.steal();
-                if (rc)
-                    return answer->finish(std::string("plugin activation failed: ") +
-                                          uv_strerror(rc));
-                self->publish(transfer::move(proposal), transfer::move(answer), id);
-            }});
+        start_bound(&id, (*process)->port(),
+                    Notify{ff_static::bind_once(
+                        [self = access_, id](auto proposal, auto answer, int rc) {
+                            if (rc)
+                                return answer->finish(std::string("plugin activation failed: ") +
+                                                      uv_strerror(rc));
+                            self->owner_->publish(transfer::move(proposal), transfer::move(answer),
+                                                  id);
+                        },
+                        transfer::move(candidate), transfer::move(reply))});
     }
-    void change(ToolBindingProbe request, BindReply reply) const noexcept {
+    void change(ToolBindingProbe request, BindReply reply) noexcept {
         auto id = provider(request.provider);
         auto current = generations_.find(request.generation);
         if (id.empty() || current == generations_.end() || !current->second.installed.contains(id))
@@ -984,13 +1002,13 @@ class Directory final {
         if (auto local = builtin_.find(id); local != builtin_.end())
             return reply->finish(ToolBindingIdle{request.generation, local->second->idle()});
         sessions_.find(id)->second->probe(
-            Notify{[gen = request.generation, answer = transfer::move(reply)](int rc) mutable {
+            Notify{[gen = request.generation, answer = transfer::move(reply)](int rc) {
                 if (rc && rc != UV_EBUSY)
                     return answer->finish(std::string("plugin idle probe failed"));
                 answer->finish(ToolBindingIdle{gen, !rc});
             }});
     }
-    void change(ToolBindingRelease request, BindReply reply) const noexcept {
+    void change(ToolBindingRelease request, BindReply reply) noexcept {
         auto past = generations_.find(request.generation);
         if (past == generations_.end() || generations_.size() < 2)
             return reply->finish(std::string("tool generation not held"));
@@ -1024,22 +1042,23 @@ class Directory final {
             if (builtin_.erase(id))
                 continue;
             links_.revoke(id);
-            sessions_.find(id)->second->retire(Notify{
-                [self = access_, id = std::string(id), gen = request.generation,
-                 pending_answer = ff_static::pending(transfer::move(reply))](int rc) mutable {
-                    auto answer = pending_answer.steal();
-                    auto finish = [id, rc, gen,
-                                   answer = transfer::move(answer)](int cleanup) mutable {
+            sessions_.find(id)->second->retire(Notify{ff_static::bind_once(
+                [self = access_, id = std::string(id), gen = request.generation](auto answer,
+                                                                                 int rc) {
+                    auto finish = [id, rc, gen, answer = transfer::move(answer)](int cleanup) {
                         if (rc || cleanup)
                             return answer->finish(std::string("plugin cleanup failed for ") + id +
                                                   ": " + uv_strerror(rc ? rc : cleanup));
                         answer->finish(ToolBindingReleased{gen});
                     };
-                    if (id == self->installation_.tasks && self->installation_.model_access)
-                        self->sessions_.at(".access")->retire(Notify{transfer::move(finish)});
+                    if (id == self->owner_->installation_.tasks &&
+                        self->owner_->installation_.model_access)
+                        self->owner_->sessions_.at(".access")->retire(
+                            Notify{transfer::move(finish)});
                     else
                         finish(0);
-                }});
+                },
+                transfer::move(reply))});
             return;
         }
         reply->finish(ToolBindingReleased{request.generation});
@@ -1052,7 +1071,7 @@ class Directory final {
             std::fputs("plugin host cleanup failed\n", stderr);
     }
     std::variant<ToolFacetManifest, std::string> open() noexcept {
-        if (uv_thread_create(&thread_, thread, this))
+        if (interop::start_thread<Directory, thread>(&thread_, this))
             return std::string("failed to start plugin owner");
         started_ = true;
         ready_.acquire();
@@ -1080,12 +1099,11 @@ class Directory final {
     auto take_observations() noexcept {
         return std::exchange(initial_observations_, {});
     }
-    template <class F> bool post(F job) const noexcept {
+    template <class F> bool post(F job) noexcept {
         flux_foundry::task_wrapper_sbo task{transfer::move(job)};
         return executor_ && executor_->try_dispatch_batch(&task, 1) == 1;
     }
-    void remove_presenters(std::string_view key,
-                           std::optional<std::string_view> ticket = {}) const {
+    void remove_presenters(std::string_view key, std::optional<std::string_view> ticket) {
         for (auto it = presenters_.begin(); it != presenters_.end();) {
             if (it->second.session != key || (ticket && it->second.ticket != *ticket))
                 ++it;
@@ -1093,7 +1111,7 @@ class Directory final {
                 presenters_.erase(it++);
         }
     }
-    void device(DeviceCall call, DeviceDone done) const noexcept {
+    void device(DeviceCall call, DeviceDone done) noexcept {
         if (call.method == sidecar::Review::id) {
             if (!call.key.empty() || installation_.tasks.empty() ||
                 std::ranges::find(mounted_, installation_.tasks) == mounted_.end())
@@ -1117,27 +1135,27 @@ class Directory final {
                      call.method != sidecar::Tokenize::id))
                     return done({});
                 auto observes = call.launch->contract.contains("observations");
-                sessions_.emplace(
-                    call.key, std::make_unique<Session>(
-                                  loop_, std::exchange(call.launch, {}).value(),
-                                  [self = access_, id = call.key] { self->links_.revoke(id); }));
+                sessions_.emplace(call.key, std::make_unique<Session>(
+                                                loop_, std::exchange(call.launch, {}).value(),
+                                                [self = access_, id = call.key] {
+                                                    self->owner_->links_.revoke(id);
+                                                }));
                 listen(call.key);
                 if (observes)
                     observing_.insert(call.key);
             }
             call.launch.reset();
             auto port = sessions_.at(call.key)->port();
-            port->activate(Notify{
-                [self = access_, pending_call = ff_static::pending(transfer::move(call)), port,
-                 pending_done = ff_static::pending(transfer::move(done))](int rc) mutable {
-                    auto call = pending_call.steal();
-                    auto done = pending_done.steal();
+            port->activate(Notify{ff_static::bind_once(
+                [self = access_, port](auto call, auto done, int rc) {
                     if (rc)
                         return done({});
-                    if (!self->snapshot_.empty() && self->observing_.contains(call.key))
-                        self->event(&call.key, port, self->snapshot_);
-                    self->device(transfer::move(call), transfer::move(done));
-                }});
+                    if (!self->owner_->snapshot_.empty() &&
+                        self->owner_->observing_.contains(call.key))
+                        self->owner_->event(&call.key, port, self->owner_->snapshot_);
+                    self->owner_->device(transfer::move(call), transfer::move(done));
+                },
+                transfer::move(call), transfer::move(done))});
             return;
         }
         if (entry == sessions_.end())
@@ -1146,17 +1164,19 @@ class Directory final {
         if (!call.method) {
             auto key = std::exchange(call.key, {});
             observing_.erase(key);
-            remove_presenters(key);
+            remove_presenters(key, {});
             overflow_.erase(key);
             links_.revoke(key);
-            port->retire(Notify{[self = access_, key, done = transfer::move(done)](int rc) mutable {
-                auto it = self->sessions_.find(key);
-                if (it == self->sessions_.end())
-                    return done({});
-                self->retired_.push_back(std::exchange(it->second, {}));
-                self->sessions_.erase(it);
-                done(rc ? Reply{} : Reply{"0"});
-            }});
+            port->retire(Notify{ff_static::bind_once(
+                [self = access_, key](auto done, int rc) {
+                    auto it = self->owner_->sessions_.find(key);
+                    if (it == self->owner_->sessions_.end())
+                        return done({});
+                    self->owner_->retired_.push_back(std::exchange(it->second, {}));
+                    self->owner_->sessions_.erase(it);
+                    done(rc ? Reply{} : Reply{"0"});
+                },
+                transfer::move(done))});
             return;
         }
         if (!port->active() || (call.stream && !port->transfer(*call.stream, call.link)) ||
@@ -1180,15 +1200,17 @@ class Directory final {
                 }
             }
         }
-        auto finish = [self = access_, display = transfer::move(display),
-                       done = transfer::move(done)](transport::Response response) mutable {
-            auto* value = std::get_if<sidecar::Receipt>(&response);
-            if (!value || !value->accepted)
-                return done({});
-            if (display)
-                self->presenters_.insert_or_assign(display->endpoint, *display);
-            done(std::exchange(value->body, {}));
-        };
+        auto finish = ff_static::bind_once(
+            [self = access_, display = transfer::move(display)](auto done,
+                                                                transport::Response response) {
+                auto* value = std::get_if<sidecar::Receipt>(&response);
+                if (!value || !value->accepted)
+                    return done({});
+                if (display)
+                    self->owner_->presenters_.insert_or_assign(display->endpoint, *display);
+                done(std::exchange(value->body, {}));
+            },
+            transfer::move(done));
         switch (call.method) {
 #define DEVICE_METHOD(M)                                                                           \
     case sidecar::M::id:                                                                           \
@@ -1212,7 +1234,7 @@ class Directory final {
             finish(transport::Trouble{UV_EINVAL, transport::wire::errc::invalid_value, false});
         }
     }
-    void event(std::string const* id, Endpoint port, std::string wire) const noexcept {
+    void event(std::string const* id, Endpoint port, std::string wire) noexcept {
         if (!port->active())
             return;
         if (port->pending_requests() >= 16) {
@@ -1221,17 +1243,18 @@ class Directory final {
         }
         port->request<sidecar::Observation>(
             transfer::move(wire), 5000,
-            transport::ResponsePort{[self = access_, id = std::string(*id),
-                                     port](transport::Response response) {
-                auto* receipt = std::get_if<sidecar::Receipt>(&response);
-                if (!receipt || !receipt->accepted)
-                    std::fputs("plugin observation not accepted\n", stderr);
-                if (auto pending = self->overflow_.extract(id);
-                    !pending.empty() && !pending.mapped().empty() && self->observing_.contains(id))
-                    self->event(&id, port, std::exchange(pending.mapped(), {}));
-            }});
+            transport::ResponsePort{
+                [self = access_, id = std::string(*id), port](transport::Response response) {
+                    auto* receipt = std::get_if<sidecar::Receipt>(&response);
+                    if (!receipt || !receipt->accepted)
+                        std::fputs("plugin observation not accepted\n", stderr);
+                    if (auto pending = self->owner_->overflow_.extract(id);
+                        !pending.empty() && !pending.mapped().empty() &&
+                        self->owner_->observing_.contains(id))
+                        self->owner_->event(&id, port, std::exchange(pending.mapped(), {}));
+                }});
     }
-    void observe(std::string wire) const noexcept {
+    void observe(std::string wire) noexcept {
         auto item = Json::parse(wire, nullptr, false);
         if (!item.is_object())
             return;
@@ -1247,16 +1270,19 @@ class Directory final {
                 event(&*id, entry->second->port(), wire);
         }
     }
-    void bindings(ToolBindingWork job, BindReply reply) const noexcept {
-        std::visit([this, pending = ff_static::pending(transfer::move(reply))](
-                       auto work) mutable { change(transfer::move(work), pending.steal()); },
+    void bindings(ToolBindingWork job, BindReply reply) noexcept {
+        std::visit(ff_static::bind_once(
+                       [this](BindReply done, auto work) {
+                           change(transfer::move(work), transfer::move(done));
+                       },
+                       transfer::move(reply)),
                    transfer::move(job));
     }
-    void prepare_links(std::string name, Members const* members, Notify done) const noexcept {
+    void prepare_links(std::string name, Members const* members, Notify done) noexcept {
         links_.prepare(transfer::move(name), &installation_.links, members, &sessions_,
                        transfer::move(done));
     }
-    void invoke(ToolFacetInvokeRequest input, ToolReplyOwner reply) const noexcept {
+    void invoke(ToolFacetInvokeRequest input, ToolReplyOwner reply) noexcept {
         auto current = generations_.find(input.generation);
         if (current == generations_.end())
             return reply->finish(
@@ -1285,41 +1311,35 @@ class Directory final {
             return reply->finish(failure(
                 id, "provider_unavailable",
                 "Plugin attachment unavailable. Check recovery status before retrying.", false));
-        port->activate(Notify{[self = access_, id, port,
-                               pending_input = ff_static::pending(transfer::move(input)),
-                               pending_reply =
-                                   ff_static::pending(transfer::move(reply))](int rc) mutable {
-            auto input = pending_input.steal();
-            auto reply = pending_reply.steal();
-            if (rc)
-                return reply->finish(
-                    failure(id, "plugin_unavailable",
-                            "Plugin unavailable. Inspect the installed attachment before retrying.",
-                            false));
-            auto current = self->generations_.find(input.generation);
-            if (current == self->generations_.end())
-                return reply->finish(failure(id, "stale_generation",
-                                             "Check the installed plugin generation.", false));
-            self->prepare_links(
-                id, &current->second.installed,
-                Notify{[self, pending_id = ff_static::pending(id), port,
-                        pending_input = ff_static::pending(transfer::move(input)),
-                        pending_reply = ff_static::pending(transfer::move(reply))](int rc) mutable {
-                    auto id = pending_id.steal();
-                    auto input = pending_input.steal();
-                    auto reply = pending_reply.steal();
-                    if (rc)
-                        return reply->finish(failure(
-                            id, "peer_unavailable",
-                            "A granted service is unavailable. Inspect its attachment before retrying.",
-                            false));
-                    self->submit(transfer::move(id), port, transfer::move(input),
-                                 transfer::move(reply));
-                }});
-        }});
+        port->activate(Notify{ff_static::bind_once(
+            [self = access_, port](auto id, auto input, auto reply, int rc) {
+                if (rc)
+                    return reply->finish(failure(
+                        id, "plugin_unavailable",
+                        "Plugin unavailable. Inspect the installed attachment before retrying.",
+                        false));
+                auto current = self->owner_->generations_.find(input.generation);
+                if (current == self->owner_->generations_.end())
+                    return reply->finish(failure(id, "stale_generation",
+                                                 "Check the installed plugin generation.", false));
+                self->owner_->prepare_links(
+                    id, &current->second.installed,
+                    Notify{ff_static::bind_once(
+                        [self, port](auto id, auto input, auto reply, int rc) {
+                            if (rc)
+                                return reply->finish(failure(
+                                    id, "peer_unavailable",
+                                    "A granted service is unavailable. Inspect its attachment before retrying.",
+                                    false));
+                            self->owner_->submit(transfer::move(id), port, transfer::move(input),
+                                                 transfer::move(reply));
+                        },
+                        id, transfer::move(input), transfer::move(reply))});
+            },
+            id, transfer::move(input), transfer::move(reply))});
     }
-    void deadline(Id generation, std::string wire, DeadlineReplyOwner reply, size_t next = 0,
-                  int earliest = 0) const noexcept {
+    void deadline(Id generation, std::string wire, DeadlineReplyOwner reply, size_t next,
+                  int earliest) noexcept {
         auto current = generations_.find(generation);
         if (current == generations_.end())
             return reply->finish(-1);
@@ -1335,46 +1355,42 @@ class Directory final {
         endpoint->begin_sweep();
         prepare_links(
             *name, &current->second.installed,
-            Notify{[self = access_, endpoint, generation, next, earliest, destinations,
-                    pending_wire = ff_static::pending(transfer::move(wire)),
-                    pending_done = ff_static::pending(transfer::move(reply))](int rc) mutable {
-                auto wire = pending_wire.steal();
-                auto done = pending_done.steal();
-                if (rc || !endpoint->active()) {
-                    endpoint->end_sweep();
-                    return done->finish(-1);
-                }
-                auto body = destinations ? wire : std::string("[]");
-                endpoint->request<sidecar::Deadline>(
-                    transfer::move(body), 30000,
-                    transport::ResponsePort{
-                        [self, endpoint, generation, next, earliest,
-                         pending_wire = ff_static::pending(transfer::move(wire)),
-                         pending_done = ff_static::pending(transfer::move(done))](
-                            transport::Response result) mutable {
-                            auto wire = pending_wire.steal();
-                            auto done = pending_done.steal();
-                            endpoint->end_sweep();
-                            auto* value = std::get_if<sidecar::Receipt>(&result);
-                            if (!value || !value->accepted)
-                                return done->finish(-1);
-                            int delay = -1;
-                            auto end = value->body.data() + value->body.size();
-                            auto parsed = std::from_chars(value->body.data(), end, delay);
-                            if (parsed.ec != std::errc{} || parsed.ptr != end || delay < 0)
-                                return done->finish(-1);
-                            if (delay && (!earliest || delay < earliest))
-                                earliest = delay;
-                            self->deadline(generation, transfer::move(wire), transfer::move(done),
-                                           next + 1, earliest);
-                        }});
-            }});
+            Notify{ff_static::bind_once(
+                [self = access_, endpoint, generation, next, earliest,
+                 destinations](auto wire, auto done, int rc) {
+                    if (rc || !endpoint->active()) {
+                        endpoint->end_sweep();
+                        return done->finish(-1);
+                    }
+                    auto body = destinations ? wire : std::string("[]");
+                    endpoint->request<sidecar::Deadline>(
+                        transfer::move(body), 30000,
+                        transport::ResponsePort{ff_static::bind_once(
+                            [self, endpoint, generation, next,
+                             earliest](auto wire, auto done, transport::Response result) {
+                                endpoint->end_sweep();
+                                auto* value = std::get_if<sidecar::Receipt>(&result);
+                                if (!value || !value->accepted)
+                                    return done->finish(-1);
+                                int delay = -1;
+                                auto end = value->body.data() + value->body.size();
+                                auto parsed = std::from_chars(value->body.data(), end, delay);
+                                if (parsed.ec != std::errc{} || parsed.ptr != end || delay < 0)
+                                    return done->finish(-1);
+                                const auto wake =
+                                    delay && (!earliest || delay < earliest) ? delay : earliest;
+                                self->owner_->deadline(generation, transfer::move(wire),
+                                                       transfer::move(done), next + 1, wake);
+                            },
+                            transfer::move(wire), transfer::move(done))});
+                },
+                transfer::move(wire), transfer::move(reply))});
     }
     void start_deadline(Id generation, channel::TaskDestinations defaults,
-                        DeadlineReplyOwner reply) const noexcept {
-        deadline(generation, routes(&defaults).dump(), transfer::move(reply));
+                        DeadlineReplyOwner reply) noexcept {
+        deadline(generation, routes(&defaults).dump(), transfer::move(reply), 0, 0);
     }
-    void control(Id generation, std::string wire, ControlReplyOwner reply) const noexcept {
+    void control(Id generation, std::string wire, ControlReplyOwner reply) noexcept {
         auto it = generations_.find(generation);
         auto data = Json::parse(wire, nullptr, false);
         if (it == generations_.end() || !data.is_object() || !data.contains("owner") ||
@@ -1387,50 +1403,59 @@ class Directory final {
             !installation_.grants.at(pos->first).spec.contract.contains("controls"))
             return reply->finish({});
         auto port = sessions_.find(pos->first)->second->port();
-        port->activate(Notify{[self = access_, port, id = pos->first, data = transfer::move(data),
-                               pending_reply =
-                                   ff_static::pending(transfer::move(reply))](int rc) mutable {
-            auto reply = pending_reply.steal();
-            if (rc)
-                return reply->finish({});
-            std::string loan;
-            if (data.contains("text_loan")) {
-                auto* request = &data["text_loan"];
-                if (!request->is_array() || request->size() != 3 || !(*request)[0].is_string() ||
-                    !(*request)[1].is_number_unsigned() || !(*request)[2].is_number_unsigned() ||
-                    (*request)[1] > INT_MAX || (*request)[2] > INT_MAX)
+        struct ControlStart {
+            Bus self;
+            Endpoint port;
+            std::string id;
+            Json data;
+            ControlReplyOwner reply;
+            void operator()(int rc) noexcept {
+                if (rc)
                     return reply->finish({});
-                loan.assign("text:" + (*request)[0].get<std::string>());
-                auto link = self->loop_->issue();
-                if (!link || !self->loans_.emplace(loan, std::pair{id, port->attachment()}).second)
-                    return reply->finish({});
-                if (!port->transfer((*request)[1].get<int>(), link) ||
-                    !port->transfer((*request)[2].get<int>(), link)) {
-                    self->loans_.erase(loan);
-                    port->retire(Notify{[](int status) {
-                        if (status)
-                            std::fputs("incomplete text transfer retirement failed\n", stderr);
-                    }});
-                    return reply->finish({});
+                std::string loan;
+                if (data.contains("text_loan")) {
+                    auto* request = &data["text_loan"];
+                    if (!request->is_array() || request->size() != 3 ||
+                        !(*request)[0].is_string() || !(*request)[1].is_number_unsigned() ||
+                        !(*request)[2].is_number_unsigned() || (*request)[1] > INT_MAX ||
+                        (*request)[2] > INT_MAX)
+                        return reply->finish({});
+                    loan.assign("text:" + (*request)[0].get<std::string>());
+                    auto link = self->owner_->loop_->issue();
+                    if (!link ||
+                        !self->owner_->loans_.emplace(loan, std::pair{id, port->attachment()})
+                             .second)
+                        return reply->finish({});
+                    if (!port->transfer((*request)[1].get<int>(), link) ||
+                        !port->transfer((*request)[2].get<int>(), link)) {
+                        self->owner_->loans_.erase(loan);
+                        port->retire(Notify{[](int status) {
+                            if (status)
+                                std::fputs("incomplete text transfer retirement failed\n", stderr);
+                        }});
+                        return reply->finish({});
+                    }
+                    wire_json::replace(request, Json::array({(*request)[0], link}));
                 }
-                wire_json::replace(request, Json::array({(*request)[0], link}));
-            }
-            auto timeout = loan.empty() ? 30000U : 3600000U;
-            port->request<sidecar::Control>(
-                data.dump(), timeout,
-                transport::ResponsePort{
-                    [self, loan = transfer::move(loan),
-                     answer = transfer::move(reply)](transport::Response response) mutable {
+                auto timeout = loan.empty() ? 30000U : 3600000U;
+                port->request<sidecar::Control>(
+                    data.dump(), timeout,
+                    transport::ResponsePort{[self = self, loan = transfer::move(loan),
+                                             answer = std::exchange(reply, {})](
+                                                transport::Response response) {
                         if (!loan.empty())
-                            self->loans_.erase(loan);
+                            self->owner_->loans_.erase(loan);
                         auto* result = std::get_if<sidecar::Receipt>(&response);
                         answer->finish(result && result->accepted ? std::exchange(result->body, {})
                                                                   : std::string{});
                     }});
-        }});
+            }
+        };
+        port->activate(Notify{
+            ControlStart{access_, port, pos->first, transfer::move(data), transfer::move(reply)}});
     }
     void settled(std::string key, ToolFacetDeliveryAction action, Settlement reply,
-                 bool ok) const noexcept {
+                 bool ok) noexcept {
         if (action != ToolFacetDeliveryAction::commit) {
             auto detached = adopted_.extract(key);
             if (action == ToolFacetDeliveryAction::abort && !detached.empty()) {
@@ -1438,15 +1463,15 @@ class Directory final {
                 // when the old attachment exited before receiving Abort.
                 return snapshot_work(
                     std::exchange(detached.mapped(), {}),
-                    Once<snapshot_io::Completion>{[ok, reply = transfer::move(reply)](
-                                                      snapshot_io::Completion result) mutable {
-                        reply->finish(ok && written(&result) ? 0 : -1);
-                    }});
+                    Once<snapshot_io::Completion>{
+                        [ok, reply = transfer::move(reply)](snapshot_io::Completion result) {
+                            reply->finish(ok && written(&result) ? 0 : -1);
+                        }});
             }
         }
         reply->finish(ok ? 0 : -1);
     }
-    void settle(std::string key, ToolFacetDeliveryAction action, Settlement reply) const noexcept {
+    void settle(std::string key, ToolFacetDeliveryAction action, Settlement reply) noexcept {
         auto sep = key.find(':');
         auto next = key.find(':', sep == key.npos ? key.size() : sep + 1);
         if (next == key.npos)
@@ -1465,18 +1490,16 @@ class Directory final {
         if (key.substr(sep + 1, next - sep - 1) != std::to_string(port->attachment()) ||
             !port->reserved(token))
             return settled(transfer::move(key), action, transfer::move(reply), false);
-        transport::ResponsePort complete = transport::ResponsePort{
-            [self = access_, pending_key = ff_static::pending(transfer::move(key)), port, action,
-             token, pending_reply = ff_static::pending(transfer::move(reply))](
-                transport::Response result) mutable {
-                auto key = pending_key.steal();
-                auto reply = pending_reply.steal();
+        transport::ResponsePort complete = transport::ResponsePort{ff_static::bind_once(
+            [self = access_, port, action, token](auto key, auto reply,
+                                                  transport::Response result) {
                 auto* rc = std::get_if<sidecar::Receipt>(&result);
                 if (rc && action != ToolFacetDeliveryAction::commit)
                     port->settle(token);
-                self->settled(transfer::move(key), action, transfer::move(reply),
-                              rc && rc->accepted);
-            }};
+                self->owner_->settled(transfer::move(key), action, transfer::move(reply),
+                                      rc && rc->accepted);
+            },
+            transfer::move(key), transfer::move(reply))};
         switch (action) {
         case ToolFacetDeliveryAction::commit:
             port->request<sidecar::Commit>(transfer::move(token), 5000, transfer::move(complete));
@@ -1492,7 +1515,7 @@ class Directory final {
     }
     void lifecycle(ToolFacetLifecycleKind kind, std::string turn,
                    std::optional<channel::UserRoute> origin,
-                   channel::TaskDestinations defaults) const noexcept {
+                   channel::TaskDestinations defaults) noexcept {
         if (kind == ToolFacetLifecycleKind::begin_turn && origin && !origin->endpoint.empty()) {
             auto display = pin(&*origin);
             turns_.emplace(turn, Routes{*transfer::move(origin), transfer::move(defaults),
@@ -1531,106 +1554,70 @@ class Directory final {
         }
     }
 };
-class Tools final : public ToolFacet {
+using Bus = decltype(std::declval<Directory const>().port());
+class Tools final {
     Bus bus_;
     ToolFacetManifest initial_;
 
   public:
     Tools(Bus bus, ToolFacetManifest manifest)
         : bus_(transfer::move(bus)), initial_(transfer::move(manifest)) {}
-    std::variant<ToolFacetManifest, std::string> describe() noexcept override {
+    std::variant<ToolFacetManifest, std::string> describe() noexcept {
         return std::exchange(initial_, {});
     }
-    void start(ToolFacetInvokeRequest input, ToolReplyOwner reply) noexcept override {
-        if (!bus_->post(
-                [bus = bus_, pending_request = ff_static::pending(transfer::move(input)),
-                 pending_answer = ff_static::pending(transfer::move(reply))]() mutable noexcept {
-                    auto request = pending_request.steal();
-                    auto answer = pending_answer.steal();
-                    bus->invoke(transfer::move(request), transfer::move(answer));
-                }))
+    void start(ToolFacetInvokeRequest input, ToolReplyOwner reply) noexcept {
+        if (!bus_->post<&Directory::invoke>(transfer::move(input), transfer::move(reply)))
             std::fputs("plugin call queue full\n", stderr);
     }
-    void start_bindings(ToolBindingWork work, BindReply reply) noexcept override {
-        if (!bus_->post(
-                [bus = bus_, pending_work = ff_static::pending(transfer::move(work)),
-                 pending_answer = ff_static::pending(transfer::move(reply))]() mutable noexcept {
-                    auto work = pending_work.steal();
-                    auto answer = pending_answer.steal();
-                    bus->bindings(transfer::move(work), transfer::move(answer));
-                }))
+    void start_bindings(ToolBindingWork work, BindReply reply) noexcept {
+        if (!bus_->post<&Directory::bindings>(transfer::move(work), transfer::move(reply)))
             std::fputs("plugin binding queue full\n", stderr);
     }
     bool lifecycle(ToolFacetLifecycleKind kind, std::string turn,
                    std::optional<channel::UserRoute> origin,
-                   channel::TaskDestinations routes) noexcept override {
-        return bus_->post(
-            [bus = bus_, kind, pending_turn = ff_static::pending(transfer::move(turn)),
-             pending_origin = ff_static::pending(transfer::move(origin)),
-             pending_routes = ff_static::pending(transfer::move(routes))]() mutable noexcept {
-                auto turn = pending_turn.steal();
-                auto origin = pending_origin.steal();
-                auto routes = pending_routes.steal();
-                bus->lifecycle(kind, transfer::move(turn), transfer::move(origin),
-                               transfer::move(routes));
-            });
+                   channel::TaskDestinations routes) noexcept {
+        return bus_->post<&Directory::lifecycle>(transfer::move(kind), transfer::move(turn),
+                                                 transfer::move(origin), transfer::move(routes));
     }
     void start_deadline(Id generation, channel::TaskDestinations routes,
-                        DeadlineReplyOwner reply) noexcept override {
-        if (!bus_->post(
-                [bus = bus_, generation,
-                 pending_routes = ff_static::pending(transfer::move(routes)),
-                 pending_done = ff_static::pending(transfer::move(reply))]() mutable noexcept {
-                    auto routes = pending_routes.steal();
-                    auto done = pending_done.steal();
-                    bus->start_deadline(generation, transfer::move(routes), transfer::move(done));
-                }))
+                        DeadlineReplyOwner reply) noexcept {
+        if (!bus_->post<&Directory::start_deadline>(transfer::move(generation),
+                                                    transfer::move(routes), transfer::move(reply)))
             std::fputs("plugin deadline queue full\n", stderr);
     }
-    void start_control(Id generation, std::string wire, ControlReplyOwner reply) noexcept override {
-        if (!bus_->post(
-                [bus = bus_, gen = generation,
-                 pending_data = ff_static::pending(transfer::move(wire)),
-                 pending_answer = ff_static::pending(transfer::move(reply))]() mutable noexcept {
-                    auto data = pending_data.steal();
-                    auto answer = pending_answer.steal();
-                    bus->control(gen, transfer::move(data), transfer::move(answer));
-                }))
+    void start_control(Id generation, std::string wire, ControlReplyOwner reply) noexcept {
+        if (!bus_->post<&Directory::control>(transfer::move(generation), transfer::move(wire),
+                                             transfer::move(reply)))
             std::fputs("plugin control queue full\n", stderr);
     }
-    bool asynchronous_delivery() const noexcept override {
+    bool asynchronous_delivery() const noexcept {
         return true;
     }
     void start_delivery(std::string key, ToolFacetDeliveryAction action,
-                        Settlement reply) noexcept override {
-        if (!bus_->post(
-                [bus = bus_, pending_key = ff_static::pending(transfer::move(key)), action,
-                 pending_answer = ff_static::pending(transfer::move(reply))]() mutable noexcept {
-                    auto key = pending_key.steal();
-                    auto answer = pending_answer.steal();
-                    bus->settle(transfer::move(key), action, transfer::move(answer));
-                }))
+                        Settlement reply) noexcept {
+        if (!bus_->post<&Directory::settle>(transfer::move(key), transfer::move(action),
+                                            transfer::move(reply)))
             std::fputs("plugin delivery queue full\n", stderr);
     }
 };
-class Retirement final : public ToolFacetRetirement {
+class Retirement final {
     std::optional<Bus> custody_;
 
   public:
     explicit Retirement(Bus bus) : custody_(transfer::move(bus)) {}
-    bool close() noexcept override {
+    bool close() noexcept {
         custody_.reset();
         return true;
     }
 };
 // Invoked on the existing Memory review worker. The resident loop never
 // waits on the source Manager or admits a different plugin as verifier.
-class ProducerProof final : public ReviewSourceOperation {
+class ProducerProof final {
     DevicePost post_;
 
   public:
     explicit ProducerProof(DevicePost post) : post_(transfer::move(post)) {}
-    ReviewSourceReceipt invoke(std::string source) noexcept override {
+    ReviewSourceReceipt invoke(std::string source) noexcept {
         using Code = memory::review_coordinator::FacetCode;
         DeviceCall call{{}, sidecar::Review::id, transfer::move(source)};
         call.deadline = 6500;
@@ -1648,7 +1635,7 @@ class ProducerProof final : public ReviewSourceOperation {
         return {Code::unavailable, "Memory proposal producer verification unavailable."};
     }
 };
-class Ports final : public LanguagePortFactory {
+class Ports final {
     LanguageRuntimeOptions runtime_;
     std::unique_ptr<Directory> directory_;
     // The physical memory image can be opened before tool declarations are
@@ -1662,7 +1649,7 @@ class Ports final : public LanguagePortFactory {
         auto dir = std::make_unique<Directory>(Installation{});
         auto result = dir->open();
         if (auto* error = std::get_if<std::string>(&result)) {
-            std::fprintf(stderr, "physical device startup: %s\n", error->c_str());
+            stdio::line(stderr, {"physical device startup: ", error->c_str()});
             return false;
         }
         lease::access::make_rw(directory_).assign(transfer::move(dir));
@@ -1670,86 +1657,74 @@ class Ports final : public LanguagePortFactory {
     }
     DevicePost device() const {
         return [bus = directory_->port()](DeviceCall call, DeviceDone reply) {
-            return bus->post(
-                [bus, pending_c = ff_static::pending(transfer::move(call)),
-                 pending_done = ff_static::pending(transfer::move(reply))]() mutable noexcept {
-                    auto c = pending_c.steal();
-                    auto done = pending_done.steal();
-                    bus->device(transfer::move(c), transfer::move(done));
-                });
+            return bus->post<&Directory::device>(transfer::move(call), transfer::move(reply));
         };
     }
 
   public:
     explicit Ports(LanguageRuntimeOptions runtime, std::string root)
         : runtime_(transfer::move(runtime)), root_(transfer::move(root)) {}
-    ToolFacetScope create_tool_facet(std::string root, ToolFacetMount mount) noexcept override {
+    ToolFacetScope create_tool_facet(std::string root, ToolFacetMount mount) noexcept {
         if (directory_)
             return {};
         auto found = discover(transfer::move(root), runtime_, transfer::move(mount));
         if (auto* error = std::get_if<std::string>(&found)) {
-            std::fprintf(stderr, "plugin hub admission: %s\n", error->c_str());
+            stdio::line(stderr, {"plugin hub admission: ", error->c_str()});
             return {};
         }
         lease::access::make_rw(directory_)
             .assign(std::make_unique<Directory>(std::get<Installation>(transfer::move(found))));
         auto result = directory_->open();
         if (auto* error = std::get_if<std::string>(&result)) {
-            std::fprintf(stderr, "plugin hub startup: %s\n", error->c_str());
+            stdio::line(stderr, {"plugin hub startup: ", error->c_str()});
             directory_.reset();
             return {};
         }
-        return {std::make_unique<Tools>(directory_->port(),
-                                        std::get<ToolFacetManifest>(transfer::move(result))),
-                std::make_unique<Retirement>(directory_->port()), directory_->take_events(),
-                directory_->take_observations()};
+        return {port::make<ToolFacet, Tools>(directory_->port(),
+                                             std::get<ToolFacetManifest>(transfer::move(result))),
+                port::make<ToolFacetRetirement, Retirement>(directory_->port()),
+                directory_->take_events(), directory_->take_observations()};
     }
-    bool retire(bool all_joined) noexcept override {
+    bool retire(bool all_joined) noexcept {
         if (!all_joined)
             return false;
         bool clean = !directory_ || directory_->close();
         return (!lexical_ || lexical_->close()) && clean;
     }
-    std::function<bool(std::string)> observation_port(std::string) noexcept override {
+    std::function<bool(std::string)> observation_port(std::string) noexcept {
         if (!ensure())
             return {};
         return [bus = directory_->port()](std::string wire) {
-            return bus->post(
-                [bus, pending_data = ff_static::pending(transfer::move(wire))]() mutable noexcept {
-                    auto data = pending_data.steal();
-                    bus->observe(transfer::move(data));
-                });
+            return bus->post<&Directory::observe>(transfer::move(wire));
         };
     }
-    bool observes() const noexcept override {
+    bool observes() const noexcept {
         return true;
     }
-    std::unique_ptr<HumanQueuePort> create(std::string module, std::string ticket,
-                                           channel::CommandMenu menu,
-                                           ChannelGeneration generation) noexcept override {
+    port::Owner<HumanQueuePort> create(std::string module, std::string ticket,
+                                       channel::CommandMenu menu,
+                                       ChannelGeneration generation) noexcept {
         if (module != "pal.channel.native_installed_provider" || !ensure())
             return {};
         return channel_port(device(), runtime_, transfer::move(ticket), transfer::move(menu),
                             transfer::move(generation));
     }
-    bool refresh_channel_menu(ChannelGeneration generation,
-                              channel::CommandMenu menu) noexcept override {
+    bool refresh_channel_menu(ChannelGeneration generation, channel::CommandMenu menu) noexcept {
         return directory_ &&
                channel_menu(device(), transfer::move(generation), transfer::move(menu));
     }
-    ChannelRelease release_channel(std::string module,
-                                   ChannelGeneration generation) noexcept override {
+    ChannelRelease release_channel(std::string module, ChannelGeneration generation) noexcept {
         if (!directory_ || module != "pal.channel.native_installed_provider")
             return ChannelRelease::unsupported;
         return channel_release(device(), transfer::move(generation));
     }
-    ArchiveTokenizer archive_tokenizer() noexcept override {
+    ArchiveTokenizer archive_tokenizer() noexcept {
         if (root_.empty())
             return {};
         if (!lexical_) {
             auto command = tokenizer_launch(root_, runtime_);
             if (auto* failure = std::get_if<std::string>(&command)) {
-                std::fprintf(stderr, "memory tokenizer unavailable: %s\n", failure->c_str());
+                stdio::line(stderr, {"memory tokenizer unavailable: ", failure->c_str()});
                 return {};
             }
             auto owner = std::make_unique<Directory>(Installation{});
@@ -1759,13 +1734,7 @@ class Ports final : public LanguagePortFactory {
             lease::access::make_rw(lexical_).assign(transfer::move(owner));
         }
         DevicePost post = [bus = lexical_->port()](DeviceCall call, DeviceDone reply) {
-            return bus->post(
-                [bus, pending_c = ff_static::pending(transfer::move(call)),
-                 pending_done = ff_static::pending(transfer::move(reply))]() mutable noexcept {
-                    auto c = pending_c.steal();
-                    auto done = pending_done.steal();
-                    bus->device(transfer::move(c), transfer::move(done));
-                });
+            return bus->post<&Directory::device>(transfer::move(call), transfer::move(reply));
         };
         // DSO ABI is synchronous on its storage worker. Resident never enters
         // Python. ASCII batches bypass this operation in search_terms.
@@ -1777,9 +1746,8 @@ class Ports final : public LanguagePortFactory {
             return reply ? std::exchange(*reply, {}) : std::string{};
         };
     }
-    std::unique_ptr<ReviewProviderFactory> create_review(std::string module,
-                                                         ReviewProviderSelection selection,
-                                                         bool refresh) noexcept override {
+    port::Owner<ReviewProviderFactory>
+    create_review(std::string module, ReviewProviderSelection selection, bool refresh) noexcept {
         if (!has_native_review_image(module, selection.provider) ||
             (!root_.empty() && root_ != selection.root))
             return {};
@@ -1790,22 +1758,22 @@ class Ports final : public LanguagePortFactory {
             return {};
         return mounted_review::mount(transfer::move(selection), refresh, transfer::move(tokens));
     }
-    std::unique_ptr<ReviewSourceOperation>
-    create_bunshin_review_source(std::string root) noexcept override {
+    port::Owner<ReviewSourceOperation> create_bunshin_review_source(std::string root) noexcept {
         if (!directory_ || root != root_)
             return {};
-        return std::make_unique<ProducerProof>(device());
+        return port::make<ReviewSourceOperation, ProducerProof>(device());
     }
-    std::unique_ptr<PluginTextPort> create_text(std::string token) noexcept override {
+    port::Owner<PluginTextPort> create_text(std::string token) noexcept {
         if (!directory_ || token.size() != 32 ||
             token.find_first_not_of("0123456789abcdef") != token.npos)
             return {};
-        return std::make_unique<TextPort>(device(), transfer::move(token));
+        return port::make<PluginTextPort, TextPort>(device(), transfer::move(token));
     }
 };
 }
-std::unique_ptr<LanguagePortFactory> make_sidecar_ports(LanguageRuntimeOptions runtime,
-                                                        std::string root) noexcept {
-    return std::make_unique<sidecar_host::Ports>(transfer::move(runtime), transfer::move(root));
+port::Owner<LanguagePortFactory> make_sidecar_ports(LanguageRuntimeOptions runtime,
+                                                    std::string root) noexcept {
+    return port::create<LanguagePortFactory, sidecar_host::Ports>(transfer::move(runtime),
+                                                                  transfer::move(root));
 }
 }

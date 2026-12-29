@@ -29,7 +29,8 @@ inline constexpr char default_style[] =
     "Be concise. Do not repeat or over-explain. Prioritize specific situations over generalities. Adapt based on user corrections. Go deep on design discussions.";
 inline constexpr char default_policy[] =
     R"(["Never fabricate facts, memory, or runtime state.","If completion is uncertain, treat it as unconfirmed.","Verify before claiming success or repeating an action."])";
-inline StorageReply failure(int code, StorageExtent extent = StorageExtent::not_applied) noexcept {
+inline StorageReply failure(int code) noexcept {
+    constexpr auto extent = StorageExtent::not_applied;
     auto primary = code & 0xff;
     return {primary == SQLITE_BUSY || primary == SQLITE_LOCKED ? StorageCode::busy
                                                                : StorageCode::storage,
@@ -142,7 +143,10 @@ class Repository {
         return write_row<5>(storage_detail::upsert_preferences,
                             {row.id, row.style, row.timezone, row.preferences_json, timestamp});
     }
-    StorageReply rollback(StorageReply cause, bool commit_attempted = false) noexcept {
+    StorageReply rollback(StorageReply cause) noexcept {
+        return rollback(transfer::move(cause), false);
+    }
+    StorageReply rollback(StorageReply cause, bool commit_attempted) noexcept {
         if (sqlite3_get_autocommit(database_.get())) {
             if (commit_attempted)
                 cause.extent = StorageExtent::unknown;
@@ -174,7 +178,10 @@ class Repository {
     }
 
   public:
-    [[nodiscard]] StorageReply configure(std::string path, Access access = Access::read_write) {
+    [[nodiscard]] StorageReply configure(std::string path) {
+        return configure(transfer::move(path), Access::read_write);
+    }
+    [[nodiscard]] StorageReply configure(std::string path, Access access) {
         if (path.empty() || path.find('\0') != std::string::npos || database_)
             return {StorageCode::invalid};
         sqlite3* raw = nullptr;

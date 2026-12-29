@@ -98,8 +98,7 @@ struct Event {
     std::optional<DeltaKind> delta_kind;
     std::string text;
 };
-inline ir::Result<Event> parse(std::string_view input,
-                               ir::JsonScanMode mode = ir::JsonScanMode::automatic) {
+inline ir::Result<Event> parse(std::string_view input, ir::JsonScanMode mode) {
     auto projected = sw::parse<Traits>(input, mode);
     if (std::holds_alternative<ir::Error>(projected))
         return std::get<ir::Error>(transfer::move(projected));
@@ -219,5 +218,8 @@ inline ir::Result<Event> parse(std::string_view input,
         }
     }
     return event;
+}
+inline ir::Result<Event> parse(std::string_view input) {
+    return parse(input, ir::JsonScanMode::automatic);
 }
 }

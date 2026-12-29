@@ -2,20 +2,34 @@
 #include <chrono>
 #include <cstdlib>
 #include <iostream>
-#include <thread>
+#include "fixture_worker.hpp"
 using namespace pal::native_v1;
 void check(bool b) {
     if (!b)
         std::abort();
 }
-struct Port final : EffectPort {
-    Enqueue submit(Effect) noexcept override {
+struct Port final {
+  private:
+    ::pal::native_v1::ResidentSlot<::pal::native_v1::EffectPort, Port> effects_slot_{this};
+
+  public:
+    [[nodiscard]] auto bind_effects() {
+        return effects_slot_.bind_effects();
+    }
+    Enqueue submit(Effect) noexcept {
         return Enqueue::closed;
     }
-    void cancel_generation(Ticket) noexcept override {}
+    void cancel_generation(Ticket) noexcept {}
 };
-struct TraceSink final : Observer {
-    void observe(Trace) noexcept override {}
+struct TraceSink final {
+  private:
+    ::pal::native_v1::ResidentSlot<::pal::native_v1::Observer, TraceSink> observer_slot_{this};
+
+  public:
+    [[nodiscard]] auto bind_observer() {
+        return observer_slot_.bind_observer();
+    }
+    void observe(Trace) noexcept {}
 };
 int main(int argc, char** argv) {
     check(argc == 3);
@@ -32,19 +46,20 @@ int main(int argc, char** argv) {
         return 0;
     }
     check(std::holds_alternative<std::unique_ptr<Resident>>(created));
-    auto& resident = *std::get<std::unique_ptr<Resident>>(created);
+    auto* resident = std::get<std::unique_ptr<Resident>>(created).get();
     check(bridge.await_ready());
     ws::Connect config;
-    config.url = argv[1];
+    config.url.assign(argv[1]);
     config.proxy = http::ProxyPolicy::direct;
-    auto id = bridge.stage(std::move(config));
+    auto id = bridge.stage(transfer::move(config));
     check(id.has_value());
     std::optional<ws::ConnectionId> staged;
     if (mode == "shutdown") {
         ws::Connect pending;
-        pending.url = argv[1];
-        staged = bridge.stage(std::move(pending));
-        check(staged.has_value());
+        pending.url.assign(argv[1]);
+        auto admitted = bridge.stage(transfer::move(pending));
+        check(admitted.has_value());
+        staged.emplace(*admitted);
     }
     if (mode == "pre_cancel") {
         check(bridge.cancel(*id));
@@ -54,14 +69,14 @@ int main(int argc, char** argv) {
         check(std::holds_alternative<ws::Sent>(
             bridge.perform(*id, ws::Send{{ws::MessageKind::text, "hello"}, 2000})));
         if (mode == "cancel" || mode == "shutdown" || mode == "close_waiter") {
-            std::thread cancel([&] {
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            fixture::Worker cancel([owner = &bridge, mode, resident, id]() noexcept {
+                uv_sleep(100);
                 if (mode == "shutdown")
-                    resident.request_stop();
+                    resident->request_stop();
                 else if (mode == "close_waiter")
-                    check(bridge.close(*id));
+                    check(owner->close(*id));
                 else
-                    check(bridge.cancel(*id));
+                    check(owner->cancel(*id));
             });
             check(std::holds_alternative<ws::Cancelled>(bridge.perform(*id, ws::Receive{3000})));
             cancel.join();
@@ -76,17 +91,19 @@ int main(int argc, char** argv) {
     check(bridge.close(*id));
     if (mode == "close_waiter") {
         ws::Connect replacement;
-        replacement.url = argv[1];
-        auto next = bridge.stage(std::move(replacement));
+        replacement.url.assign(argv[1]);
+        auto next = bridge.stage(transfer::move(replacement));
         check(next && next->value != id->value);
         check(bridge.close(*next));
     }
-    check(resident.stop_and_join().clean);
+    check(resident->stop_and_join().clean);
     if (staged) {
         check(std::holds_alternative<ws::Cancelled>(bridge.perform(*staged, ws::Open{})));
         check(bridge.cancel(*staged));
-        std::thread first([&] { check(bridge.close(*staged)); });
-        std::thread second([&] { check(bridge.close(*staged)); });
+        fixture::Worker first(
+            [owner = &bridge, staged]() noexcept { check(owner->close(*staged)); });
+        fixture::Worker second(
+            [owner = &bridge, staged]() noexcept { check(owner->close(*staged)); });
         first.join();
         second.join();
         check(!bridge.cancel(*staged));

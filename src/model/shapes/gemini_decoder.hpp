@@ -66,7 +66,7 @@ inline DecodeStatus gemini_blocks(ir::Json const* step, bool thought) {
 }
 inline DecodeResult<ObservationBatchCore> read_gemini_step(SemanticDraftCore* draft,
                                                            ir::Json const* step, std::size_t index,
-                                                           bool commit = true, bool open = false) {
+                                                           bool commit, bool open) {
     PAL_DECODE_TRY(kind, required_text(step, "type"));
     ObservationBatchCore observations;
     ItemKind item_kind;
@@ -88,7 +88,7 @@ inline DecodeResult<ObservationBatchCore> read_gemini_step(SemanticDraftCore* dr
             auto const* list_part = &step->at(key);
             for (auto part = list_part->cbegin(); part != list_part->cend(); ++part) {
                 PAL_DECODE_TRY(text, gemini_block_text(&*part));
-                PAL_DECODE_TRY(observed, thought ? draft->reason_result(transfer::move(text))
+                PAL_DECODE_TRY(observed, thought ? draft->reason_result(transfer::move(text), false)
                                                  : draft->append_result(transfer::move(text)));
                 PAL_DECODE_STATUS(observations.add_result(transfer::move(observed)));
             }
@@ -244,7 +244,8 @@ class GeminiDecoder final {
             PAL_DECODE_REQUIRE(final->is_array(), "invalid interaction steps");
             if (steps.empty()) {
                 for (auto step = (*final).cbegin(); step != (*final).cend(); ++step) {
-                    PAL_DECODE_TRY(read, read_gemini_step(&draft, &*step, steps.size()));
+                    PAL_DECODE_TRY(read,
+                                   read_gemini_step(&draft, &*step, steps.size(), true, false));
                     (void)read;
                     steps.push_back(*step);
                 }
@@ -289,7 +290,7 @@ class GeminiDecoder final {
                                                    http::SseEvent const* frame) {
         PAL_DECODE_REQUIRE(frame->data != "[DONE]", "interaction stream lacks semantic terminal");
         using enum gemini_wire::Kind;
-        PAL_DECODE_TRY(wire, gemini_wire::parse(frame->data));
+        PAL_DECODE_TRY(wire, gemini_wire::parse(frame->data, ir::JsonScanMode::automatic));
         if (wire.kind == bare) {
             PAL_DECODE_TRY(value, ir::parse_json(frame->data));
             report_json(&value);
@@ -399,7 +400,7 @@ class GeminiDecoder final {
                 if (summary->is_null())
                     wire_json::replace(summary, ir::Json::array());
                 summary->push_back(*block);
-                PAL_DECODE_TRY(result, draft.reason_result(transfer::move(text)));
+                PAL_DECODE_TRY(result, draft.reason_result(transfer::move(text), false));
                 transfer::install(&observed, transfer::move(result));
             } else if (wire.delta_kind == gemini_wire::DeltaKind::signature &&
                        step_kind == "thought") {
@@ -442,10 +443,11 @@ class GeminiDecoder final {
                                                    transfer::move(id)));
                 PAL_DECODE_STATUS(observations.add_result(transfer::move(committed)));
             } else {
-                PAL_DECODE_TRY(committed,
-                               draft.commit_result(transfer::move(item_id),
-                                                   kind == "thought" ? ItemKind::reasoning
-                                                                     : ItemKind::message));
+                PAL_DECODE_TRY(
+                    committed,
+                    draft.commit_result(transfer::move(item_id),
+                                        kind == "thought" ? ItemKind::reasoning : ItemKind::message,
+                                        {}));
                 PAL_DECODE_STATUS(observations.add_result(transfer::move(committed)));
             }
             steps.push_back(std::exchange(*active, {}));
@@ -457,7 +459,8 @@ class GeminiDecoder final {
     }
 
   public:
-    explicit GeminiDecoder(std::string id, std::optional<std::string> parent = {})
+    explicit GeminiDecoder(std::string id) : GeminiDecoder(transfer::move(id), {}) {}
+    explicit GeminiDecoder(std::string id, std::optional<std::string> parent)
         : draft(transfer::move(id)), expected_parent(transfer::move(parent)) {}
     ObservationBatchCore feed(EndpointConfig const* config, http::SseEvent const* frame) {
         reporting.begin_frame();
@@ -484,7 +487,7 @@ class GeminiDecoder final {
             ir_protocol_failure(semantic_error("interaction stream missing semantic terminal")));
     }
     static Observation decode(EndpointConfig const* config, ir::Json value, std::string id,
-                              std::optional<std::string> parent = {}) {
+                              std::optional<std::string> parent) {
         GeminiDecoder decoder(transfer::move(id), transfer::move(parent));
         decoder.report_json(&value);
         if (present(&value, "error") || interaction_evidence(&value, "errors") ||

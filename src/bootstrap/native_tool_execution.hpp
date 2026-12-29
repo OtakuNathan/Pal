@@ -1,4 +1,5 @@
 #pragma once
+#include "pal_native/command_port.hpp"
 #include "../execution/output_geometry.hpp"
 #include "plugin_change.hpp"
 #include <pal_native/storage/owner.hpp>
@@ -37,16 +38,13 @@ struct ToolHostError {
 
 struct RecallBinding {
     std::string provider;
-    std::unique_ptr<memory::recall::Operation> operation;
+    port::Owner<memory::recall::Operation> operation;
 };
 using BindRecall = std::function<RecallBinding()>;
-struct TaskEventSink {
-    virtual ~TaskEventSink() = default;
-    virtual int change(std::unique_ptr<TaskEventSource>) noexcept = 0;
-};
+using TaskEventSink = port::Command<int, port::Owner<TaskEventSource>>;
 struct TaskEventPort {
     std::string plugin;
-    std::unique_ptr<TaskEventSink> sink;
+    port::Owner<TaskEventSink> sink;
 };
 // Only the public projection crosses the language boundary.
 struct ControlTextEndpoint {
@@ -86,7 +84,7 @@ struct ControlReviewBinding {
 struct NativeToolHostOptions {
     [[nodiscard]] std::variant<ToolFacetManifest, std::string> describe() const noexcept;
     std::vector<NativeToolSpec> native_tools;
-    std::unique_ptr<ToolFacet> facet{};
+    port::Owner<ToolFacet> facet{};
     bool expose_discovery_builtins = false;
     std::size_t max_inline_chars = execution::default_inline_chars;
     std::string snapshot_root;
@@ -109,7 +107,9 @@ struct NativeToolHostOptions {
     std::function<memory::mutation::Binding()> bind_mutation{};
 };
 
-class NativeToolExecutionHost final : public ToolExecutionPort {
+class NativeToolExecutionHost final {
+    using ToolPort = port::Member<ToolExecutionPort, NativeToolExecutionHost>;
+    ToolPort execution_{this};
     struct Management;
     struct DeadlineWork {
         std::uint64_t generation;
@@ -137,11 +137,15 @@ class NativeToolExecutionHost final : public ToolExecutionPort {
     Enqueue defer_attachment(std::string, std::function<void(ToolPluginReceipt)>) const;
 
   public:
+    static port::Owner<ToolExecutionPort>
+    publish(std::unique_ptr<NativeToolExecutionHost> host) noexcept {
+        return ToolPort::take<&NativeToolExecutionHost::execution_>(transfer::move(host));
+    }
     using CreateResult = std::variant<std::unique_ptr<NativeToolExecutionHost>, ToolHostError>;
 
     [[nodiscard]] static CreateResult create(uv_loop_s* loop,
                                              NativeToolHostOptions options) noexcept;
-    ~NativeToolExecutionHost() override;
+    ~NativeToolExecutionHost();
     using DetachedModules = std::function<std::vector<std::string>()>;
     [[nodiscard]] DetachedModules detached_modules() const;
     struct Discovery {
@@ -185,26 +189,32 @@ class NativeToolExecutionHost final : public ToolExecutionPort {
     [[nodiscard]] std::optional<ToolHostError>
     publish_routes(std::uint64_t expected, ToolFacetManifest candidate,
                    std::function<void(std::uint64_t)> retired,
-                   std::optional<std::unique_ptr<TaskEventSource>> events = {}) noexcept;
+                   std::optional<port::Owner<TaskEventSource>> events) noexcept;
+    [[nodiscard]] std::optional<ToolHostError>
+    publish_routes(std::uint64_t expected, ToolFacetManifest candidate,
+                   std::function<void(std::uint64_t)> retired) noexcept {
+        return publish_routes(expected, transfer::move(candidate), transfer::move(retired), {});
+    }
+
     [[nodiscard]] std::uint64_t generation() const noexcept;
     [[nodiscard]] bool has_tools() const noexcept;
     [[nodiscard]] std::size_t direct_tool_count() const noexcept;
     [[nodiscard]] std::size_t indirect_tool_count() const noexcept;
-    [[nodiscard]] prompt::ToolGuidance guidance() const override;
-    [[nodiscard]] ir::ToolBatch frozen_tools() const noexcept override;
-    [[nodiscard]] bool begin_turn(std::string, std::optional<channel::UserRoute> = {},
-                                  channel::TaskDestinations = {}) noexcept override;
-    void seal_batch(std::string turn_id) noexcept override;
-    void interrupt_turn(std::string turn_id) noexcept override;
-    void end_turn(std::string turn_id) noexcept override;
-    void quiesce(std::function<void()> joined) noexcept override;
-    std::uint64_t parallel_generation(ReadToolCall) const noexcept override;
-    std::size_t source_width(std::string_view name) const noexcept override {
+    [[nodiscard]] prompt::ToolGuidance guidance() const;
+    [[nodiscard]] ir::ToolBatch frozen_tools() const noexcept;
+    [[nodiscard]] bool begin_turn(std::string, std::optional<channel::UserRoute>,
+                                  channel::TaskDestinations) noexcept;
+
+    void seal_batch(std::string turn_id) noexcept;
+    void interrupt_turn(std::string turn_id) noexcept;
+    void end_turn(std::string turn_id) noexcept;
+    void quiesce(std::function<void()> joined) noexcept;
+    std::uint64_t parallel_generation(ReadToolCall) const noexcept;
+    std::size_t source_width(std::string_view name) const noexcept {
         return name == "read_file" ? 4 : 1;
     }
-    [[nodiscard]] Enqueue
-    submit_call(ToolCallRequest request,
-                std::function<void(ToolCallOutcome)> finish) noexcept override;
+    [[nodiscard]] Enqueue submit_call(ToolCallRequest request,
+                                      std::function<void(ToolCallOutcome)> finish) noexcept;
 };
 
 } // namespace pal::native_v1::bootstrap

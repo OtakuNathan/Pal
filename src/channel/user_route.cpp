@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "user_route.hpp"
 #include "../persistence/io.hpp"
 #include "../persistence/legacy_display.hpp"
@@ -72,7 +73,8 @@ std::optional<std::string> encode(UserRoute const* value) {
 Outcome<Descriptor> route_directory(std::string root, bool write) {
     if (root.empty() || root.find('\0') != std::string::npos)
         return {{Code::invalid}};
-    Descriptor parent(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    Descriptor parent(::pal::native_v1::posix::open_file(root.c_str(), O_RDONLY | O_DIRECTORY |
+                                                                           O_CLOEXEC | O_NOFOLLOW));
     if (!parent.valid())
         return errno == ENOENT && !write ? Outcome<Descriptor>{}
                                          : Outcome<Descriptor>{io_failure()};
@@ -89,8 +91,8 @@ UserRouteReceipt UserRouteOwner::read() {
     auto directory = route_directory(root_, false);
     if (!directory.failure.ok() || !directory.value.valid())
         return {directory.failure};
-    Descriptor input(
-        ::openat(directory.value.get(), name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+    Descriptor input(::pal::native_v1::posix::open_at(
+        directory.value.get(), name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
     if (!input.valid())
         return errno == ENOENT ? UserRouteReceipt{} : UserRouteReceipt{io_failure()};
     auto before = fingerprint(input.get(), 1);
@@ -130,8 +132,8 @@ UserRouteReceipt UserRouteOwner::save(UserRoute value) {
         return {entropy.failure};
     auto temporary = ".last_user_route." + hex(entropy.value) + ".tmp";
     auto dir = directory.value.get();
-    Descriptor output(::openat(dir, temporary.c_str(),
-                               O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
+    Descriptor output(::pal::native_v1::posix::open_at(
+        dir, temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
     if (!output.valid())
         return {io_failure()};
     std::optional<Failure> failure;

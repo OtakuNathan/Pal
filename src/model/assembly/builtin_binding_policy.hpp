@@ -76,8 +76,7 @@ inline std::optional<std::string> strict_endpoint_issue(BindingPolicyQuery const
     // These are explicit cold declarations, not optional hints. Do not turn
     // a malformed value into a default strategy through string_field.
     auto declared_enum = [query](std::string_view key,
-                                 std::initializer_list<std::string_view> values,
-                                 bool nullable = false) {
+                                 std::initializer_list<std::string_view> values, bool nullable) {
         auto item = query->capabilities.find(key);
         if (item == query->capabilities.end() || (nullable && item->is_null()))
             return true;
@@ -85,10 +84,10 @@ inline std::optional<std::string> strict_endpoint_issue(BindingPolicyQuery const
             return false;
         return std::ranges::find(values, item->get_ref<std::string const&>()) != values.end();
     };
-    if (!declared_enum("continuation_mode", {"auto", "full"}))
+    if (!declared_enum("continuation_mode", {"auto", "full"}, false))
         return "invalid native continuation mode";
     if (!declared_enum("request_instruction_mode",
-                       {"auto", "chronological", "turn_scoped", "interaction"}) ||
+                       {"auto", "chronological", "turn_scoped", "interaction"}, false) ||
         (string_field(&query->capabilities, "request_instruction_mode") == "interaction" &&
          !gemini))
         return "invalid native request instruction mode";
@@ -361,8 +360,8 @@ inline std::optional<BindingColdPolicy> cold_plan(BindingPolicyQuery const* quer
     out.recovery_attempts = *recovery_attempts;
     return out;
 }
-inline BindingPolicy compile(BindingPolicyQuery query, bool subscription_image = false,
-                             bool continuation_image = false, bool deepseek_image = false) {
+inline BindingPolicy compile(BindingPolicyQuery query, bool subscription_image,
+                             bool continuation_image, bool deepseek_image) {
     auto refuse = [](std::string why) {
         BindingPolicy value;
         value.diagnostic.assign(transfer::move(why));
@@ -403,6 +402,9 @@ inline BindingPolicy compile(BindingPolicyQuery query, bool subscription_image =
         wire_json::replace(&result.wire_options, shape_options(transfer::move(query)));
     result.valid = true;
     return result;
+}
+inline BindingPolicy compile(BindingPolicyQuery query) {
+    return compile(transfer::move(query), false, false, false);
 }
 }
 }

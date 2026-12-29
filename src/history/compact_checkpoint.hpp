@@ -23,9 +23,13 @@ struct Validated {
     Code code = Code::ok;
     std::string diagnostic, summary, payload, rendered;
 };
-inline Validated refused(std::string diagnostic, Code code = Code::validation) {
+inline Validated refused(std::string diagnostic, Code code) {
     return {code, transfer::move(diagnostic), {}, {}, {}};
 }
+inline Validated refused(std::string diagnostic) {
+    return refused(transfer::move(diagnostic), Code::validation);
+}
+
 inline std::string_view trim(std::string_view value) noexcept {
     auto [start, length] = prompt_context::trim_extent(value);
     return value.substr(start, length);
@@ -191,8 +195,11 @@ inline std::string render(Host host, std::string_view summary, ir::Json const* c
         for (auto ref = (*refs).cbegin(); ref != (*refs).cend(); ++ref) {
             result += "\n- ";
             result += ref->at("snapshot_id").get_ref<std::string const&>();
-            result += ": ";
-            result += ref->at("path").get_ref<std::string const&>();
+            if (ref->contains("path")) {
+                result += ": ";
+                result += ref->at("path").get_ref<std::string const&>();
+            } else
+                result += " (use read_result_snapshot)";
             result += " (historical output, not current source state)";
         }
     }
@@ -200,7 +207,8 @@ inline std::string render(Host host, std::string_view summary, ir::Json const* c
     return result;
 }
 inline Validated validate(std::string raw, std::string policy, std::string kind,
-                          bool accepts_candidates, std::string available_payload) {
+                          bool accepts_candidates, std::string available_payload,
+                          bool handles_only) {
     if (policy != schema || (kind != "pal" && kind != "bunshin"))
         return refused("unsupported checkpoint contract", Code::capture);
     auto host = kind == "pal" ? Host::pal : Host::bunshin;
@@ -241,7 +249,7 @@ inline Validated validate(std::string raw, std::string policy, std::string kind,
             });
         if (found == available_refs->rend())
             return refused("retained_result_refs contains an unknown snapshot ID");
-        if (!found->contains("path") || !found->at("path").is_string())
+        if (!handles_only && (!found->contains("path") || !found->at("path").is_string()))
             return refused("invalid captured snapshot path", Code::capture);
         refs.push_back(*found);
     }
@@ -278,4 +286,10 @@ inline Validated validate(std::string raw, std::string policy, std::string kind,
         wire_json::put(&payload, "result_snapshots", transfer::move(refs));
     return {Code::ok, {}, transfer::move(summary), payload.dump(), transfer::move(rendered)};
 }
+inline Validated validate(std::string raw, std::string policy, std::string kind,
+                          bool accepts_candidates, std::string available_payload) {
+    return validate(transfer::move(raw), transfer::move(policy), transfer::move(kind),
+                    accepts_candidates, transfer::move(available_payload), false);
+}
+
 }

@@ -20,7 +20,7 @@ struct ObserveReviewRegistry {
 };
 struct BindReview {
     ReviewProviderSelection selection;
-    std::unique_ptr<ReviewBindingOperation> facet;
+    port::Owner<ReviewBindingOperation> facet;
     std::optional<memory::index_refresh::Binding> committed{};
 };
 struct CheckReview {
@@ -28,7 +28,7 @@ struct CheckReview {
 };
 struct Start {
     std::string root, id;
-    std::unique_ptr<memory::index_refresh::Operation> facet;
+    port::Owner<memory::index_refresh::Operation> facet;
     std::optional<memory::swap::RecoverySelection> recovery{};
 };
 struct Probe {
@@ -51,14 +51,14 @@ struct Pause {
 };
 struct PrepareGeneration {
     std::string root, id;
-    std::unique_ptr<memory::swap_facet::Operation> facet;
+    port::Owner<memory::swap_facet::Operation> facet;
     bool resume = true;
     std::optional<memory::swap::RecoverySelection> recovery{};
     std::string unavailable{};
 };
 struct CreateGeneration {
     std::string root, source, source_provider, target_provider;
-    std::unique_ptr<memory::swap_facet::Operation> facet;
+    port::Owner<memory::swap_facet::Operation> facet;
 };
 struct AdmitGeneration {
     PrepareGeneration request;
@@ -108,28 +108,39 @@ struct Receipt {
     memory::l3_inventory::SwapWorkerFault failure(std::string fallback) const;
 };
 using Done = std::function<void(Receipt)>;
-class Lane;
-using Port = lease::access::shared_access<Lane const>;
-class Lane final {
-    uv_loop_s* loop_;
-    LoopCallbacks<Done> callbacks_;
-    Port port_ = lease::access::make_ro(std::as_const(*this));
+// A copied receiver has a lease on the submission endpoint. Callback
+// ownership and ticket issuance stay in the enclosing, immovable lane.
+class Endpoint final {
+    uv_loop_s* const loop_;
+    LoopCallbacks<Done>* const callbacks_;
+    friend class Lane;
+    explicit Endpoint(uv_loop_s* loop, LoopCallbacks<Done>* callbacks) noexcept
+        : loop_(loop), callbacks_(callbacks) {}
 
   public:
-    explicit Lane(uv_loop_s* loop) : loop_(loop) {}
-    Port port() const noexcept {
-        return port_;
-    }
+    Endpoint(Endpoint const&) = delete;
     std::uint64_t reserve(Done done) const noexcept {
-        return callbacks_.reserve(transfer::move(done));
+        return callbacks_->reserve(transfer::move(done));
     }
     Done take(std::uint64_t ticket) const noexcept {
-        return callbacks_.take(ticket);
+        return callbacks_->take(ticket);
     }
     int post(uv_work_s* request, void (*work)(uv_work_s*),
              void (*joined)(uv_work_s*, int)) const noexcept;
-    void start(std::unique_ptr<memory::index_refresh::Dispatch> transport,
-               std::unique_ptr<memory::index_refresh::Reply> reply) const noexcept;
+    void start(port::Owner<memory::index_refresh::Dispatch> transport,
+               port::Owner<memory::index_refresh::Reply> reply) const noexcept;
+};
+using Port = lease::access::shared_access<Endpoint const>;
+class Lane final {
+    LoopCallbacks<Done> callbacks_;
+    Endpoint const endpoint_;
+    Port port_ = lease::access::make_ro(endpoint_);
+
+  public:
+    explicit Lane(uv_loop_s* loop) : endpoint_(loop, &callbacks_) {}
+    Port port() const noexcept {
+        return port_;
+    }
 };
 // One FF/libuv work receipt. The owning caller keeps the exact job slot
 // until this receipt joins, then decides whether to dispatch another

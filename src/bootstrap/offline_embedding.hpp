@@ -15,19 +15,19 @@ struct Delivery {
     std::optional<o::Outcome> result;
     std::optional<o::Routes> routes;
 };
-struct Receiver final : o::Completion, o::RouteReply {
+struct Receiver final {
     lease::access::exclusive_access<Delivery> delivery;
     explicit Receiver(decltype(delivery) value) : delivery(transfer::move(value)) {}
-    void finish(o::PoolAccess pool, o::Outcome outcome) noexcept override {
+    void finish(o::PoolAccess pool, o::Outcome outcome) noexcept {
         delivery->result.emplace(transfer::move(outcome));
         pool->shutdown();
     }
-    void finish(o::PoolAccess pool, o::Delivery outcome) noexcept override {
+    void finish(o::PoolAccess pool, o::Delivery outcome) noexcept {
         delivery->routes.emplace(std::exchange(outcome.routes, {}));
         finish(transfer::move(pool), transfer::move(outcome).result);
     }
 };
-template <class Start, class... Payload>
+template <class Sink, class Start, class... Payload>
 inline Delivery drive(Start start, Payload... payload) noexcept {
     Delivery delivery;
     uv_loop_t loop{};
@@ -36,7 +36,7 @@ inline Delivery drive(Start start, Payload... payload) noexcept {
     auto owner = http::Pool::create(&loop, 1, {}, http::ProxyPolicy::direct);
     if (owner) {
         start(lease::access::make_rw(*owner.pool),
-              std::make_unique<Receiver>(lease::access::make_rw(delivery)),
+              port::make<Sink, Receiver>(lease::access::make_rw(delivery)),
               transfer::move(payload)...);
         uv_run(&loop, UV_RUN_DEFAULT);
         owner.pool.reset();
@@ -53,8 +53,8 @@ struct Candidate {
     std::optional<o::Outcome> embed(std::vector<std::string> inputs) noexcept {
         if (!routes)
             return {};
-        auto delivery = drive(
-            [this](o::PoolAccess pool, std::unique_ptr<Receiver> reply,
+        auto delivery = drive<o::RouteReply>(
+            [this](o::PoolAccess pool, port::Owner<o::RouteReply> reply,
                    std::vector<std::string> inputs) {
                 o::submit(transfer::move(pool), *std::exchange(routes, {}), transfer::move(inputs),
                           digest, 0, transfer::move(reply));
@@ -98,7 +98,7 @@ struct Candidate {
                 summary["refreshed"].get<std::uint64_t>()};
     }
 };
-class Provider final : public m::Facet {
+class Provider final {
     std::string root_;
     ArchiveTokenizer tokenize_;
     std::optional<Candidate> candidate_;
@@ -135,10 +135,11 @@ class Provider final : public m::Facet {
         if (input.generation.empty())
             return {false, "Missing embedding candidate"};
         if (input.digest.empty()) {
-            auto result = drive([plan](o::PoolAccess pool, std::unique_ptr<Receiver> reply) {
-                o::health(transfer::move(pool), plan->targets.front().endpoint,
-                          transfer::move(reply));
-            });
+            auto result =
+                drive<o::Completion>([plan](o::PoolAccess pool, port::Owner<o::Completion> reply) {
+                    o::health(transfer::move(pool), plan->targets.front().endpoint,
+                              transfer::move(reply));
+                });
             if (!result.result)
                 return {false, "Embedding digest observation unavailable"};
             auto* inventory = std::get_if<o::Inventory>(&*result.result);
@@ -157,7 +158,7 @@ class Provider final : public m::Facet {
   public:
     Provider(std::string root, ArchiveTokenizer tokenize)
         : root_(transfer::move(root)), tokenize_(transfer::move(tokenize)) {}
-    m::Reply invoke(m::Request request) noexcept override {
+    m::Reply invoke(m::Request request) noexcept {
         using Action = m::Action;
         if (request.action == Action::close) {
             candidate_.reset();

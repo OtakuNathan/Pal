@@ -424,7 +424,8 @@ suitable contract once found. This guidance appears in the system tool policy,
 tool-window guidance, search schema/guidance and result hints. There is no fixed
 search-round budget or reset mechanism. In one turn, a second consecutive
 `search_tools` call with unchanged arguments and result receives an explicit
-no-new-information reminder. The reminder does not alter result fingerprints or
+no-new-information reminder. The guard compares the original output before
+preview clipping and random snapshot handles are added. The reminder does not alter result fingerprints or
 the existing stagnation guard threshold; changed observations do not receive it.
 When the guard terminates a tool loop, schemas and tool choice remain unchanged
 so finalization does not rewrite the existing request prefix. A chronological

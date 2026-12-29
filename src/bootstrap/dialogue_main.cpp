@@ -73,7 +73,7 @@ int local_hub_error(std::string stage, LocalHubFailure failure) {
     return 1;
 }
 enum class SocketStartCode { ok, human_socket, configuration_socket, signals };
-class Consumer final : public DialogueJoiner {
+class Consumer final {
     uv_loop_t loop_{};
     bool ready_ = uv_loop_init(&loop_) == 0;
     std::optional<DialogueIngress> ingress_;
@@ -97,8 +97,8 @@ class Consumer final : public DialogueJoiner {
     struct SidePresentation {
         HumanReplyRoute route;
         std::string request;
-        Preview preview;
-        std::optional<DialogueWait> wait;
+        Preview preview{};
+        std::optional<DialogueWait> wait{};
     };
     std::optional<SidePresentation> side_;
     void complete_side(HumanReply);
@@ -120,10 +120,10 @@ class Consumer final : public DialogueJoiner {
                 auto response = configuration_response(
                     request->refresh ? ConfigurationReply{ConfigurationUnavailable{}}
                     : request->swap  ? (*owner)->memory_swap_status(
-                                          std::exchange(request->swap, {}).value(), this)
+                                          std::exchange(request->swap, {}).value(), port.receipts())
                     : request->cache ? (*owner)->cache_configuration(
-                                           std::exchange(request->cache, {}).value(), this)
-                                     : (*owner)->configuration(request->query, this));
+                                           std::exchange(request->cache, {}).value(), &port)
+                                     : (*owner)->configuration(request->query, port.receipts()));
                 auto receipt =
                     configuration_->deliver(request->route, std::exchange(request->request_id, {}),
                                             transfer::move(response));
@@ -282,7 +282,7 @@ class Consumer final : public DialogueJoiner {
                 continue;
             if (uv_signal_stop(&signal->handle))
                 ok = false;
-            signal->handle.data = &*signal;
+            uv_handle_set_data(interop::uv_handle(&signal->handle), &*signal);
             uv_close(interop::uv_handle(&signal->handle),
                      [](uv_handle_t* h) { static_cast<StopWatch*>(h->data)->joined = true; });
         }
@@ -315,7 +315,7 @@ class Consumer final : public DialogueJoiner {
             if (uv_signal_init(&loop_, &signal->handle))
                 return SocketStartCode::signals;
             signal->initialized = true;
-            signal->handle.data = this;
+            uv_handle_set_data(interop::uv_handle(&signal->handle), this);
             if (uv_signal_start(
                     &signal->handle,
                     [](uv_signal_t* h, int) { static_cast<Consumer*>(h->data)->stopping_ = true; },
@@ -330,8 +330,7 @@ class Consumer final : public DialogueJoiner {
     [[nodiscard]] std::optional<LocalHubFailure> human_hub_close() const noexcept {
         return human_hub_close_;
     }
-    LocalSocketInput next_socket(ConfigurationPort* owner) {
-        auto configuration = lease::access::make_rw(*owner);
+    LocalSocketInput next_socket(ConfigurationAccess configuration) {
         if (!socket_)
             return LocalSocketError::listener_failed;
         for (;;) {
@@ -429,7 +428,8 @@ class Consumer final : public DialogueJoiner {
             }
         }
     }
-    int wait_identity(int fd) override {
+    ResidentSlot<DialogueJoiner, Consumer> port{this};
+    int wait_identity(int fd) {
         if (!ready_ || fd < 0)
             return UV_EINVAL;
         ReceiptWatch watch(&loop_);
@@ -444,25 +444,6 @@ class Consumer final : public DialogueJoiner {
         }
         return watch.take();
     }
-    std::optional<DialogueStep> finish(DialogueOwner* owner, DialogueStep step) override {
-        return join(owner, transfer::move(step), {});
-    }
-    std::optional<DialogueStep>
-    finish_with_configuration(DialogueOwner* owner, DialogueStep step,
-                              ConfigurationAccess* configuration) override {
-        return join(owner, transfer::move(step), configuration);
-    }
-    std::optional<DialogueStep>
-    finish_text_with_configuration(DialogueOwner* owner, DialogueStep step,
-                                   HumanSideIngress* ingress,
-                                   ConfigurationAccess* configuration) override {
-        return join(owner, transfer::move(step), configuration, socket_ ? ingress : nullptr);
-    }
-    std::optional<DialogueStep>
-    finish_side_with_configuration(DialogueOwner* owner, DialogueStep step,
-                                   ConfigurationAccess* configuration) override {
-        return join(owner, transfer::move(step), configuration, nullptr, true);
-    }
     // After a durable ordinary terminal, the remaining side ticket is
     // still owned by DialogueOwner, not by its now-finished human call.
     bool drain_side(HumanDialogueHost* host) {
@@ -471,13 +452,15 @@ class Consumer final : public DialogueJoiner {
         if (!side_->wait)
             return false;
         auto wait = std::exchange(side_->wait, {}).value();
-        auto result = host->finish_side(this, transfer::move(wait));
+        auto result = host->finish_side(&port, transfer::move(wait));
         complete_side(transfer::move(result));
         return presentation_ok_;
     }
-    std::optional<DialogueStep> join(DialogueOwner* owner, DialogueStep step,
-                                     ConfigurationAccess* configuration,
-                                     HumanSideIngress* ingress = nullptr, bool side_only = false) {
+    std::optional<DialogueStep> join(DialogueOwner* owner, DialogueStep step, JoinScope scope) {
+        auto* configuration = scope.configuration;
+        auto* text = std::get_if<HumanSideIngress*>(&scope.source);
+        auto* ingress = socket_ && text ? *text : nullptr;
+        bool side_only = std::holds_alternative<SideReceipt>(scope.source);
         if (!ready_)
             return {};
         ReceiptWatch main_watch(&loop_), side_watch(&loop_);
@@ -613,7 +596,7 @@ int consume_session(Consumer* consumer, HumanHostReady* ready, std::string root,
         return 1;
     if (socket) {
         for (;;) {
-            auto input = consumer->next_socket(ready->host.get());
+            auto input = consumer->next_socket(ready->host->borrow_configuration());
             if (auto* receipt = std::get_if<LocalDeliveryReceipt>(&input)) {
                 if (!delivery_diagnostic(*receipt))
                     return 1;
@@ -641,7 +624,8 @@ int consume_session(Consumer* consumer, HumanHostReady* ready, std::string root,
             }
             if (!consumer->begin_presentation(message->envelope.route))
                 return error("socket_presentation");
-            auto delivery = ready->host->consume(consumer, std::exchange(message->envelope, {}));
+            auto delivery =
+                ready->host->consume(&consumer->port, std::exchange(message->envelope, {}));
             auto destination = delivery.route;
             auto presentation = consumer->finish_presentation();
             bool preview_ok = presentation.second;
@@ -688,8 +672,8 @@ int consume_session(Consumer* consumer, HumanHostReady* ready, std::string root,
         HumanReplyRoute route{1, ++request};
         if (!route.request)
             return error("stdin_correlation");
-        auto delivery =
-            ready->host->consume(consumer, {route, std::get<std::string>(transfer::move(next))});
+        auto delivery = ready->host->consume(&consumer->port,
+                                             {route, std::get<std::string>(transfer::move(next))});
         if (delivery.route != route)
             return error("stdin_correlation");
         auto shown = present([](DisplayKind, Json value) { return emit(transfer::move(value)); },
@@ -705,7 +689,7 @@ int consume_session(Consumer* consumer, HumanHostReady* ready, std::string root,
 
 int run_dialogue(std::string root, std::optional<std::string> manifest, bool socket) {
     Consumer consumer;
-    auto startup = HumanDialogueHost::open(root, transfer::move(manifest), &consumer, socket);
+    auto startup = HumanDialogueHost::open(root, transfer::move(manifest), &consumer.port, socket);
     if (std::holds_alternative<HumanStartupFailure>(startup))
         return startup_error(std::get<HumanStartupFailure>(transfer::move(startup)), emit);
     auto ready = std::get<HumanHostReady>(transfer::move(startup));
@@ -760,8 +744,7 @@ int run_common_dialogue(std::string root, std::optional<std::string> deployment,
                         channel::LocalMountMode mode, std::optional<std::string> language,
                         std::optional<std::string> installed_python,
                         std::vector<std::string> installed_paths, bool enable_tools) {
-    std::optional<LanguageComposition> composition;
-    std::optional<InstalledComposition> installed;
+    ResidentProviders providers{ExternalChannelFactory{}};
 #ifdef PAL_NATIVE_PHYSICAL_LANGUAGE
     if (language) {
         auto loaded = load_physical_language_registry(transfer::move(language).value());
@@ -771,7 +754,8 @@ int run_common_dialogue(std::string root, std::optional<std::string> deployment,
                   {"code", static_cast<int>(*failure)}});
             return 1;
         }
-        composition.emplace(std::get<LanguageComposition>(transfer::move(loaded)));
+        providers.emplace<LanguageComposition>(
+            std::get<LanguageComposition>(transfer::move(loaded)));
     } else if (installed_python) {
         auto installed_ports = make_sidecar_ports({*installed_python, installed_paths});
         if (!installed_ports)
@@ -788,16 +772,16 @@ int run_common_dialogue(std::string root, std::optional<std::string> deployment,
                 return 1;
             }
         }
-        installed.emplace(InstalledComposition{transfer::move(installed_ports),
-                                               transfer::move(installed_python).value(),
-                                               transfer::move(source)});
+        providers.emplace<InstalledComposition>(
+            InstalledComposition{transfer::move(installed_ports),
+                                 transfer::move(installed_python).value(), transfer::move(source)});
     }
 #else
     if (language || installed_python || !installed_paths.empty())
         return 2;
 #endif
-    return run_common_resident(transfer::move(root), transfer::move(deployment), emit, mode, {},
-                               transfer::move(composition), transfer::move(installed),
+    return run_common_resident(transfer::move(root), transfer::move(deployment), emit, mode,
+                               transfer::move(providers),
                                enable_tools) == ResidentBootstrapCode::clean
                ? 0
                : 1;

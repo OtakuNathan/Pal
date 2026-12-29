@@ -67,8 +67,8 @@ struct HostSelectionReceipt {
     std::uint64_t ticket = 0;
     bool access_settled = false, access_rearmed = false, keepalive_cleared = false,
          transport_retired = false, settings_committed = false, published = false;
-    settings::SelectionReceipt setting;
-    std::optional<Failure> failure;
+    settings::SelectionReceipt setting{};
+    std::optional<Failure> failure{};
 };
 struct HostGenerationRules {
     std::uint64_t output_limit;
@@ -232,10 +232,10 @@ enum class HostCatalogCode {
 struct HostCatalogReceipt {
     HostCatalogCode code = HostCatalogCode::ok;
     std::uint64_t generation = 0, before = 0, count = 0;
-    std::vector<std::string> added, removed;
-    std::string refused;
+    std::vector<std::string> added{}, removed{};
+    std::string refused{};
     bool keepalive_cleared = false, transports_retired = false;
-    std::optional<Failure> failure;
+    std::optional<Failure> failure{};
     // Ordered, bounded public descriptor JSON only. Absent for unbound catalogues.
     std::optional<std::vector<std::string>> public_summaries{};
 };
@@ -279,19 +279,19 @@ struct HostCatalogueViewEntry {
 struct HostCatalogueViewReceipt {
     HostCatalogCode code = HostCatalogCode::ok;
     std::uint64_t generation = 0;
-    std::optional<std::string> selected, effective;
-    std::vector<HostCatalogueViewEntry> entries;
+    std::optional<std::string> selected{}, effective{};
+    std::vector<HostCatalogueViewEntry> entries{};
 };
 struct HostCatalogueMetadataReceipt {
     HostCatalogCode code = HostCatalogCode::ok;
     std::uint64_t generation = 0;
-    std::optional<std::string> selected;
-    std::optional<std::string> snapshot;
+    std::optional<std::string> selected{};
+    std::optional<std::string> snapshot{};
 };
 struct HostCatalogueCacheReceipt {
     HostCatalogCode code = HostCatalogCode::ok;
     std::uint64_t generation = 0;
-    std::string snapshot;
+    std::string snapshot{};
 };
 enum class HostCatalogueReminderReason : unsigned { observed, no_active_endpoint, cache_disabled };
 struct HostCatalogueReminderQuery {
@@ -302,7 +302,7 @@ struct HostCatalogueReminderReceipt {
     HostCatalogCode code = HostCatalogCode::ok;
     std::uint64_t generation = 0;
     HostCatalogueReminderReason reason = HostCatalogueReminderReason::observed;
-    reminder::Receipt observation;
+    reminder::Receipt observation{};
 };
 // One lane receipt: persisted cache settings and the current committed
 // observer. The latter is detached evidence, not timer admission.
@@ -373,7 +373,7 @@ struct HostCatalogReplayQuery {
 };
 struct HostCatalogReplayReceipt {
     HostCatalogCode code = HostCatalogCode::ok;
-    std::optional<replay::PolicyPin> pin;
+    std::optional<replay::PolicyPin> pin{};
 };
 struct HostGenerationPolicyQuery {
     std::string endpoint, digest;
@@ -406,9 +406,9 @@ using HostBindingPolicyReply = RegistryValue<BindingPolicy>;
 struct HostTypedBindingPolicyReply {
     RegistryStatus status{};
     BindingPolicy value{};
-    std::optional<std::vector<std::string>> effort_allowed;
-    std::vector<std::pair<std::string, std::vector<std::string>>> effort_append;
-    std::string diagnostic;
+    std::optional<std::vector<std::string>> effort_allowed{};
+    std::vector<std::pair<std::string, std::vector<std::string>>> effort_append{};
+    std::string diagnostic{};
 };
 // Trusted deployment registration. Persisted endpoint data contains
 // logical identities only and cannot introduce executable paths.
@@ -460,8 +460,8 @@ struct HostEndpointPolicyInventory {
     int sqlite_code = 0;
     endpoints::DeclarationField field = endpoints::DeclarationField::none;
     RegistryStatus image_status{};
-    std::string refused, diagnostic;
-    std::vector<HostEndpointPolicyRecord> rows;
+    std::string refused{}, diagnostic{};
+    std::vector<HostEndpointPolicyRecord> rows{};
     explicit operator bool() const noexcept {
         return code == HostEndpointPolicyCode::ok;
     }
@@ -484,12 +484,14 @@ struct HostCatalogueRefreshReceipt {
     HostCatalogueRefreshCode code;
     std::uint64_t generation;
     bool ready = false, published = false;
-    std::optional<HostPersistedCatalogueReceipt> catalogue;
-    std::optional<settings::Reply> storage;
-    std::optional<settings::SelectionView> selection;
+    std::optional<HostPersistedCatalogueReceipt> catalogue{};
+    std::optional<settings::Reply> storage{};
+    std::optional<settings::SelectionView> selection{};
 };
 class RecoveryBinding;
-using RecoveryBindingRef = HostPin<RecoveryBinding>;
+// Unlike immutable budget evidence, recovery transactions are lane-owned.
+// Passing a pin extends lifetime only. Only the host loop advances a binding.
+using RecoveryBindingRef = LanePin<RecoveryBinding>;
 struct RecoveryPermit {
     RecoveryBindingRef binding;
     std::uint64_t ticket, attempt, upper;
@@ -558,13 +560,14 @@ struct HostObservation {
     std::size_t committed_count = 0;
     ir::AssistantDeltaRef linked_call{};
     RecoveryBindingRef recovery{};
-    explicit HostObservation(Observation v, ir::AssistantDeltaRef d = {},
-                             ir::AssistantPreviewRef p = {}, std::size_t commits = 0,
-                             ir::AssistantDeltaRef call = {},
-                             RecoveryBindingRef binding = {}) noexcept
+    explicit HostObservation(Observation v, ir::AssistantDeltaRef d, ir::AssistantPreviewRef p,
+                             std::size_t commits, ir::AssistantDeltaRef call,
+                             RecoveryBindingRef binding) noexcept
         : value(transfer::move(v)), delta(transfer::move(d)), preview(transfer::move(p)),
           committed_count(commits), linked_call(transfer::move(call)),
           recovery(transfer::move(binding)) {}
+    explicit HostObservation(Observation v) noexcept
+        : HostObservation(transfer::move(v), {}, {}, 0, {}, {}) {}
 };
 struct PollTaken {
     PollStatus status{};
@@ -711,12 +714,15 @@ struct MeasuredRequest {
     ir::ActiveInput active_input{};
     RecoveryFactsRef recovery{};
     std::optional<replay::CatalogBinding> catalog{};
-    explicit MeasuredRequest(Reply result, ir::RequestRef request = {}, std::string binding = {},
-                             UsagePrefix prefix = {}, ir::ActiveInput active = {},
-                             RecoveryFactsRef facts = {}) noexcept
+    explicit MeasuredRequest(Reply result, ir::RequestRef request, std::string binding,
+                             UsagePrefix prefix, ir::ActiveInput active,
+                             RecoveryFactsRef facts) noexcept
         : reply(result), right(transfer::move(request)), endpoint(transfer::move(binding)),
           usage(transfer::move(prefix)), active_input(transfer::move(active)),
           recovery(transfer::move(facts)) {}
+    explicit MeasuredRequest(Reply result) noexcept
+        : MeasuredRequest(transfer::move(result), {}, {}, {}, {}, {}) {}
+
     MeasuredRequest(Code code, std::string_view diagnostic) noexcept : reply{code, diagnostic} {}
 };
 // Only a pending Count retains the measured suffix. Endpoint binding stays
@@ -820,7 +826,7 @@ struct BudgetReceipt {
     bool premium;
     BudgetSource source;
     std::optional<Failure> count_failure{};
-    std::string instruction_id;
+    std::string instruction_id{};
 };
 using BudgetResult = std::variant<BudgetReceipt, Failure>;
 }
@@ -862,7 +868,7 @@ struct GenerationCallReceipt {
     GenerationCallCode code = GenerationCallCode::ok;
     GenerationCallAction action = GenerationCallAction::none;
     HostNumber id{};
-    std::string endpoint;
+    std::string endpoint{};
     retry::Reason reason = retry::Reason::unknown;
     bool provider_started = false;
 };
@@ -1026,7 +1032,8 @@ struct HostRecoveryProgramAdvance {
     std::optional<RecoveryFragment> submitted;
 };
 class RecoveryClaim;
-using RecoveryClaimRef = HostPin<RecoveryClaim>;
+// Acquiring a claim updates the publication relation under its shared Lease.
+using RecoveryClaimRef = LanePin<RecoveryClaim>;
 struct HostRecoveryProposed {
     struct Proposal {
         RecoveryClaimRef claim;
@@ -1065,8 +1072,8 @@ struct HostBudgetCount {
 };
 struct CountProjection {
     std::size_t skip{};
-    std::string preamble;
-    ir::StableBatchList leading;
+    std::string preamble{};
+    ir::StableBatchList leading{};
     ir::MessageBatch active{};
     ir::FrozenInput detached{};
     ir::ActiveInput active_input{};
@@ -1269,7 +1276,7 @@ struct BoundOpaqueAdvance {
     std::optional<BoundGenerateOpening> start{};
     bool submit = false;
     GenerationAccounting accounting = GenerationAccounting::none;
-    std::string debug_submission_id; // Only on the explicit submit credit.
+    std::string debug_submission_id{}; // Only on the explicit submit credit.
 };
 
 using HostBudgetOpening = std::variant<HostOpened, budget::CountSettlement, Failure, MountReply,
@@ -1343,14 +1350,14 @@ struct AsyncHumanClose {
     ir::ResponseRef response{};
     Extent extent = Extent::unknown;
     std::string response_id;
-    std::optional<OpaqueDebugOutcome> opaque_outcome;
+    std::optional<OpaqueDebugOutcome> opaque_outcome{};
     bool retain_cache = false;
 };
 struct HumanCloseReceipt {
     CloseResult physical;
     usage::Reply accounting{usage::Code::unavailable};
     PromptDebugCode debug_failure = PromptDebugCode::not_requested;
-    std::optional<CacheRetireResult> cache_retirement;
+    std::optional<CacheRetireResult> cache_retirement{};
 };
 struct AsyncCancel {
     HostNumber stream;
@@ -1368,12 +1375,12 @@ enum class PaidHeartbeatCode { refused, busy, not_due, renewed, stopped, failed 
 struct PaidHeartbeatReceipt {
     PaidHeartbeatCode code = PaidHeartbeatCode::refused;
     Extent extent = Extent::not_submitted;
-    std::optional<keepalive::DeadlineRefusal> refusal;
-    keepalive::Receipt account;
+    std::optional<keepalive::DeadlineRefusal> refusal{};
+    keepalive::Receipt account{};
     usage::Code accounting = usage::Code::unavailable;
     bool accounted = false;
-    std::optional<Failure> failure, physical_cleanup, carrier_cleanup;
-    std::optional<usage::Reply> accounting_observation;
+    std::optional<Failure> failure{}, physical_cleanup{}, carrier_cleanup{};
+    std::optional<usage::Reply> accounting_observation{};
 };
 struct PaidHeartbeatCancel {
     keepalive::DeadlineKey key;
@@ -1432,8 +1439,15 @@ struct HostInit {
         return code == HostInitCode::ok;
     }
 };
-inline Failure host_failure(FailureKind kind, Extent extent = Extent::not_submitted,
-                            std::string diagnostic = {}) {
+inline Failure host_failure(FailureKind kind, Extent extent, std::string diagnostic) {
     return {kind, extent, transfer::move(diagnostic), {}, nullptr, {}};
 }
+inline Failure host_failure(FailureKind kind) {
+    return host_failure(kind, Extent::not_submitted, {});
+}
+
+inline Failure host_failure(FailureKind kind, Extent extent) {
+    return host_failure(kind, extent, {});
+}
+
 }

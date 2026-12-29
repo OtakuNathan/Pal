@@ -13,5 +13,11 @@ struct Candidate {
 };
 using CandidateResult = std::variant<Candidate, Failure>;
 [[nodiscard]] CandidateResult prepare_candidate(Distribution, std::string root, artifact::Snapshot,
-                                                std::stop_token = {});
+                                                std::stop_token);
+[[nodiscard]] inline CandidateResult prepare_candidate(Distribution distribution, std::string root,
+                                                       artifact::Snapshot snapshot) {
+    return prepare_candidate(transfer::move(distribution), transfer::move(root),
+                             transfer::move(snapshot), {});
+}
+
 }

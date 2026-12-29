@@ -16,8 +16,11 @@ template <> struct awaitable_creating_error<std::error_code> {
     }
 };
 template <> struct async_submission_failed_error<std::error_code> {
-    static auto make(int = 0) noexcept {
+    static auto make() noexcept {
         return std::make_error_code(std::errc::resource_unavailable_try_again);
+    }
+    static auto make(int) noexcept {
+        return make();
     }
 };
 template <> struct async_any_failed_error<std::error_code> {
@@ -73,9 +76,9 @@ struct Join {
 };
 }
 bool run_tool_group(std::vector<GroupJob> jobs, std::function<void(bool)> joined) {
-    static auto parent =
+    static const auto parent =
         ff::make_blueprint<ff::dynamic_batch<BP>, E>() | ff::await<Group>() | ff::end();
-    static auto child =
+    static const auto child =
         ff::make_lite_ptr<BP>(ff::make_blueprint<GroupJob, E>() | ff::await<Call>() | ff::end());
     if (!child)
         return false;

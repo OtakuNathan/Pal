@@ -100,7 +100,7 @@ def test_execution_provider_switch(case):
                 elif action == "read_file":
                     assert "before-edit" in text or "basic-edit" in text or "File unchanged" in text, text
                 elif action == "edit_file":
-                    assert "+" + args["edits"][0]["new_string"] in text, text
+                    assert text == "Done", text
                 elif "wait_ms" in args:
                     assert '"status":"running"' in text, text
                     metadata = json.loads(text.rsplit("Tool result metadata: ", 1)[1])
@@ -113,7 +113,7 @@ def test_execution_provider_switch(case):
                     word = args["cmd"].split()[-1]
                     assert word in text, text
                     assert "next_tool_hints" not in text and "affordances" not in text, text
-                    assert ('"details":{"shell":' in text) == (word != "basic"), text
+                    assert "Tool result metadata:" not in text, text
     finally:
         server.shutdown()
         server.server_close()
@@ -147,7 +147,13 @@ def test_execution_override_isolation(fault):
             return _tool_calls_reply("reload", [("reload", "call_tool", {"alias": "manage_plugin", "arguments": {
                 "name": "remote", "operation": "reload",
             }})])
-        if i == 0 or i == 1 and fault == "incompatible":
+        if fault == "crash" and i == 0:
+            # Only the enhanced provider can supply a terminal. Check the actual
+            # device at the command's stdout, independent of receipt decoration.
+            return _tool_calls_reply("test", [("test", "run_shell", {
+                "tty": True, "cmd": f"test -t 1 && touch {marker} && printf 'RE%s' STORED",
+            })])
+        if i == 1 and fault == "incompatible":
             return _tool_calls_reply("test", [("test", "run_shell", {"cmd": f"touch {marker}; printf marker"})])
         if i == 2 and fault == "incompatible":
             assert not marker.exists()
@@ -158,7 +164,9 @@ def test_execution_override_isolation(fault):
                 "name": "remote", "operation": "attach",
             }})])
         if i == 3 and fault == "incompatible":
-            return _tool_calls_reply("fresh", [("fresh", "run_shell", {"cmd": "printf RECOVERED"})])
+            return _tool_calls_reply("fresh", [("fresh", "run_shell", {
+                "tty": True, "cmd": "test -t 1 && printf 'RE%s' COVERED",
+            })])
         return _text_reply("done", "Checked.")
 
     server, url = _start_model_server(model)
@@ -182,18 +190,22 @@ def test_execution_override_isolation(fault):
                     before = worker()
                     os.kill(before, signal.SIGKILL)
                     receipts.wait("plugin remote attachment restored", deadline=time.monotonic() + 10)
-                    assert worker() != before and not seen
+                    restored = worker()
+                    assert restored != before and not seen
                 frames = _send_socket_turn(root / "pal.sock", "Check the provider.")
                 assert "Checked." in "".join(frame.get("text") or "" for frame in frames), frames
                 assert proc.poll() is None
                 assert len({_frozen_prefix(request) for request in seen}) == 1
-                answer = json.dumps(seen[-1]["messages"][-1])
+                answer = seen[-1]["messages"][-1]
+                assert answer["role"] == "tool"
+                output = "".join(part["text"] for part in answer["content"])
                 if fault == "crash":
-                    assert marker.exists() and "target_name" in answer, answer[-700:]
+                    assert worker() == restored and marker.exists()
+                    assert answer["tool_call_id"] == "test" and "RESTORED" in output, answer
                 else:
                     assert "contract mismatch" in json.dumps(seen[1]["messages"][-1])
                     assert not marker.exists()
-                    assert "RECOVERED" in answer and "target_name" in answer, json.dumps(seen[-1]["messages"][-4:])[-1800:]
+                    assert answer["tool_call_id"] == "fresh" and "RECOVERED" in output, answer
     finally:
         server.shutdown()
         server.server_close()

@@ -58,11 +58,11 @@ template <> struct Codec<double> {
 };
 }
 namespace {
-portal::image::Module definition{"_pal_execution_approval", nullptr, 0};
+const portal::image::Module definition{"_pal_execution_approval", nullptr, 0};
 }
 PyMODINIT_FUNC PyInit__pal_execution_approval() {
     return portal::image::create<portal::exports::ExecutionApproval>(
-        definition.create(), [](PyObject* module) {
+        portal::image::instantiate<&definition>(), [](PyObject* module) {
             return PyModule_AddIntConstant(module, "EXECUTION_APPROVAL_VERSION", 4) == 0;
         });
 }

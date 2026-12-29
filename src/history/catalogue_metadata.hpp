@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "catalogue_init.hpp"
@@ -28,14 +29,14 @@ struct Connection {
     sqlite::Database db;
     int system = 0, code = 0;
     bool open(std::string path, bool writable) {
-        root.reset(
-            Descriptor(::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
+        root.reset(Descriptor(::pal::native_v1::posix::open_file(
+            path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
         if (!root.valid()) {
             system = errno;
             return false;
         }
-        directory.reset(Descriptor(
-            ::openat(root.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
+        directory.reset(Descriptor(::pal::native_v1::posix::open_at(
+            root.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
         if (!directory.valid()) {
             system = errno;
             return false;
@@ -66,8 +67,7 @@ struct Connection {
             code = exec(raw, writable ? "PRAGMA foreign_keys=ON" : "PRAGMA query_only=ON");
         return code == SQLITE_OK;
     }
-    Receipt finish(Receipt receipt, Stage stage, int sqlite_error = 0,
-                   bool committing = false) noexcept {
+    Receipt finish(Receipt receipt, Stage stage, int sqlite_error, bool committing) noexcept {
         receipt.stage = stage;
         receipt.system = system;
         receipt.sqlite = sqlite_error;
@@ -96,9 +96,12 @@ struct Connection {
             receipt.stage = Stage::cleanup;
         return receipt;
     }
+    Receipt finish(Receipt receipt, Stage stage, int sqlite_error) noexcept {
+        return finish(transfer::move(receipt), transfer::move(stage), sqlite_error, false);
+    }
 };
 inline std::variant<sqlite::Statement, int> statement(sqlite3* db, char const* query,
-                                                      std::optional<std::string> value = {}) {
+                                                      std::optional<std::string> value) {
     sqlite3_stmt* raw = nullptr;
     auto code = sqlite3_prepare_v2(db, query, -1, &raw, nullptr);
     sqlite::Statement result(raw);
@@ -108,6 +111,10 @@ inline std::variant<sqlite::Statement, int> statement(sqlite3* db, char const* q
         return code;
     return result;
 }
+inline std::variant<sqlite::Statement, int> statement(sqlite3* db, char const* query) {
+    return statement(db, query, {});
+}
+
 inline int done(sqlite3_stmt* stmt) noexcept {
     auto code = sqlite3_step(stmt);
     return code == SQLITE_DONE ? SQLITE_OK : code == SQLITE_ROW ? SQLITE_CORRUPT : code;
@@ -319,7 +326,7 @@ inline Receipt claim(std::string root, std::string generation, std::string provi
         return connection.finish(transfer::move(result), Stage::read, *error);
     auto existing = std::get<std::optional<Binding>>(transfer::move(binding));
     if (!existing)
-        return connection.finish(transfer::move(result), Stage::complete);
+        return connection.finish(transfer::move(result), Stage::complete, 0, false);
     result.present = true;
     result.provider.assign(existing->provider);
     if (existing->provider != provider || existing->json != "{}") {
@@ -327,7 +334,7 @@ inline Receipt claim(std::string root, std::string generation, std::string provi
         if (auto* error = std::get_if<int>(&current))
             return connection.finish(transfer::move(result), Stage::profile, *error);
         result.profile.merge(std::get<Profile>(current));
-        return connection.finish(transfer::move(result), Stage::complete);
+        return connection.finish(transfer::move(result), Stage::complete, 0, false);
     }
     if ((code = update(raw, generation, provider, json)) != SQLITE_OK) {
         result.extent = Extent::unknown;
@@ -347,6 +354,6 @@ inline Receipt claim(std::string root, std::string generation, std::string provi
         return connection.finish(transfer::move(result), Stage::commit, code, true);
     result.extent = Extent::committed;
     result.profile.merge(std::get<Profile>(incoming));
-    return connection.finish(transfer::move(result), Stage::complete);
+    return connection.finish(transfer::move(result), Stage::complete, 0, false);
 }
 }

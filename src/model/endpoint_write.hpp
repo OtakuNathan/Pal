@@ -29,7 +29,7 @@ template <class Stage, class Fault> class OfflineWrite {
         return db_.get();
     }
     Fault reject(Stage stage, settings::Reply status) noexcept {
-        return {stage, settings::rollback_transaction(&db_, transfer::move(status))};
+        return {stage, settings::rollback_transaction(&db_, transfer::move(status), false)};
     }
     settings::Reply commit() noexcept {
         return settings::commit_transaction(&db_);

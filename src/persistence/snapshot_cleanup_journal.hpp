@@ -64,7 +64,7 @@ JournalOwner<Sync>::settle_snapshot_retirements(std::uint64_t sequence,
     auto publication = commit_record(directory.value.get(), transfer::move(encoded).value, false);
     if (publication.applied)
         (*execution)["payload"]["result_snapshots"].swap(prepared.value.snapshots);
-    return {reply(publication.failure, publication.applied, publication.bytes),
+    return {reply(publication.failure, publication.applied, publication.bytes, {}),
             {},
             confirmed,
             requested};

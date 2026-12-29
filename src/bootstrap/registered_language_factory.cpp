@@ -15,13 +15,13 @@ namespace {
 // Process-scoped, cold-only allocation belongs to the stable Native host,
 // not to a reloadable language image.
 std::optional<std::string> allocate_ticket() noexcept {
-    static detail::SerialNumber tickets;
+    static detail::SerialIssuer const tickets;
     auto id = tickets.next();
     if (!id)
         return {};
     return "physical-" + std::to_string(*id);
 }
-class RegisteredFactory final : public ExternalChannelFactoryPort {
+class RegisteredFactory final {
     std::vector<PythonProviderRegistration> registrations_;
     std::optional<LanguageHostAccess> ports_;
     channel::CommandMenu menu_;
@@ -35,9 +35,9 @@ class RegisteredFactory final : public ExternalChannelFactoryPort {
                       channel::CommandMenu menu)
         : registrations_(transfer::move(value)), ports_(transfer::move(ports)),
           menu_(transfer::move(menu)) {}
-    std::unique_ptr<HumanPhysicalTransport> create(uv_loop_s* loop,
-                                                   channel::ExternalChannelDeclaration declaration,
-                                                   std::uint64_t prefix) noexcept override {
+    port::Owner<HumanPhysicalTransport> create(uv_loop_s* loop,
+                                               channel::ExternalChannelDeclaration declaration,
+                                               std::uint64_t prefix) noexcept {
         auto found = registrations_.begin();
         for (; found != registrations_.end(); ++found)
             if (found->provider == declaration.provider && found->version == declaration.version &&
@@ -57,13 +57,13 @@ class RegisteredFactory final : public ExternalChannelFactoryPort {
         return make_queued_human_transport(loop, transfer::move(declaration), prefix,
                                            transfer::move(port));
     }
-    std::optional<ChannelGeneration> generation(std::string provider) const noexcept override {
+    std::optional<ChannelGeneration> generation(std::string provider) const noexcept {
         auto it = generations_.find(provider);
         if (!ports_ || it == generations_.end())
             return {};
         return it->second;
     }
-    bool refresh_menu(channel::CommandMenu menu) noexcept override {
+    bool refresh_menu(channel::CommandMenu menu) noexcept {
         if (!ports_)
             return false;
         lease::access::make_rw(menu_).assign(transfer::move(menu));
@@ -81,7 +81,7 @@ class RegisteredFactory final : public ExternalChannelFactoryPort {
         }
         return ok;
     }
-    ChannelRelease release(std::string provider, ChannelGeneration expected) noexcept override {
+    ChannelRelease release(std::string provider, ChannelGeneration expected) noexcept {
         auto it = generations_.find(provider);
         if (!ports_ || it == generations_.end() || !it->second.matches(expected.first_ticket))
             return ChannelRelease::stale;
@@ -94,7 +94,7 @@ class RegisteredFactory final : public ExternalChannelFactoryPort {
             generations_.erase(it);
         return result;
     }
-    bool retire(bool all_joined) noexcept override {
+    bool retire(bool all_joined) noexcept {
         clean_ = clean_ && all_joined;
         if (ports_ && clean_) {
             for (auto registration = registrations_.cbegin(); registration != registrations_.cend();
@@ -117,7 +117,7 @@ bool field(std::string_view value) noexcept {
 }
 LanguageFactory
 make_registered_language_factory(std::vector<PythonProviderRegistration> registrations,
-                                 std::unique_ptr<LanguagePortFactory> ports,
+                                 port::Owner<LanguagePortFactory> ports,
                                  std::vector<ReviewProviderRegistration> reviews) noexcept {
     std::set<std::string> kinds, providers;
     std::vector<channel::ExternalChannelKind> declarations;
@@ -148,10 +148,10 @@ make_registered_language_factory(std::vector<PythonProviderRegistration> registr
     return LanguageComposition{transfer::move(registrations), transfer::move(declarations),
                                transfer::move(reviews), transfer::move(ports)};
 }
-std::unique_ptr<ExternalChannelFactoryPort>
+port::Owner<ExternalChannelFactoryPort>
 make_registered_channel_factory(std::vector<PythonProviderRegistration> registrations,
                                 LanguageHostAccess ports, channel::CommandMenu menu) noexcept {
-    return storage::try_owner<RegisteredFactory>(transfer::move(registrations),
-                                                 transfer::move(ports), transfer::move(menu));
+    return port::create<ExternalChannelFactoryPort, RegisteredFactory>(
+        transfer::move(registrations), transfer::move(ports), transfer::move(menu));
 }
 }

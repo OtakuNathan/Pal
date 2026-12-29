@@ -105,7 +105,7 @@ struct SurfaceCompileInput {
 };
 struct CompiledSurface {
     Plan layout;
-    SurfacePlan surface;
+    SurfacePlan surface{};
 };
 // The layout owns the resolved IDs, titles and order; construct the
 // surface from those native values before returning either receipt.
@@ -145,9 +145,9 @@ struct HistoryStatePlacement {
 };
 struct CompiledL1Surface {
     CompiledSurface base;
-    std::array<std::vector<std::string>, 4> sections;
-    std::vector<HistoryStatePlacement> history_states;
-    std::array<RenderGroups, 2> instructions;
+    std::array<std::vector<std::string>, 4> sections{};
+    std::vector<HistoryStatePlacement> history_states{};
+    std::array<RenderGroups, 2> instructions{};
 };
 // Pure native placement/section ledger. Opaque contributor state stays
 // with the plugin ABI; the exact input ordinal joins that payload.

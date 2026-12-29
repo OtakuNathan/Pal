@@ -12,8 +12,8 @@ template <std::size_t Limit> class LaneCredits {
     const std::size_t capacity_;
 
   public:
-    explicit LaneCredits(std::size_t capacity = Limit) noexcept
-        : count_(capacity), capacity_(capacity) {
+    LaneCredits() noexcept : LaneCredits(Limit) {}
+    explicit LaneCredits(std::size_t capacity) noexcept : count_(capacity), capacity_(capacity) {
         if (capacity > Limit)
             std::terminate();
     }

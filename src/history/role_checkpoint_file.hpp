@@ -1,4 +1,6 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/flags.hpp"
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "role_checkpoint_auth.hpp"
@@ -57,15 +59,21 @@ inline bool component(std::string_view id) noexcept {
                c == '_' || c == '.' || c == '-';
     });
 }
-inline Receipt io(Stage stage, int system = errno,
-                  p::Extent extent = p::Extent::not_applied) noexcept {
+inline Receipt io(Stage stage, int system, p::Extent extent) noexcept {
     return {Code::io, stage, system, extent};
+}
+inline Receipt io(Stage stage, int system) noexcept {
+    return io(stage, system, p::Extent::not_applied);
+}
+inline Receipt io(Stage stage) noexcept {
+    return io(stage, errno);
 }
 using Directory = std::variant<Receipt, p::Descriptor>;
 inline Directory checkpoint_directory(std::string root, bool create) {
     if (root.empty() || root.find('\0') != root.npos)
         return Receipt{Code::invalid_path};
-    p::Descriptor parent(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    p::Descriptor parent(::pal::native_v1::posix::open_file(
+        root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     if (!parent.valid())
         return errno == ENOENT && !create ? Receipt{Code::absent, Stage::root} : io(Stage::root);
     for (auto name : {"data", "bunshin", "checkpoints"}) {
@@ -105,8 +113,8 @@ inline Receipt admitted_record(std::string_view raw, std::string_view session) {
 enum class RecordKind { current, continuation };
 inline Receipt read_record(p::Descriptor directory, RecordKind kind) {
     const auto* name = kind == RecordKind::current ? current_name : "continuation-input.json";
-    p::Descriptor input(
-        ::openat(directory.get(), name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+    p::Descriptor input(::pal::native_v1::posix::open_at(
+        directory.get(), name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
     if (!input.valid())
         return errno == ENOENT ? Receipt{Code::absent, Stage::open} : io(Stage::open);
     auto before = p::fingerprint(input.get(), 0);
@@ -122,8 +130,8 @@ inline Receipt read_record(p::Descriptor directory, RecordKind kind) {
     if (!after.failure.ok() || before.value != after.value)
         return {Code::changed, Stage::stat, after.failure.system};
     // Verify that the fixed name still denotes the same observed file.
-    p::Descriptor selected(
-        ::openat(directory.get(), name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+    p::Descriptor selected(::pal::native_v1::posix::open_at(
+        directory.get(), name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
     if (!selected.valid())
         return {Code::changed, Stage::open, errno};
     auto named = p::fingerprint(selected.get(), 1);
@@ -150,7 +158,8 @@ inline Receipt read(std::string root, std::string session) {
 inline Receipt read_selected_attempt(std::string root, std::string session, std::string attempt) {
     if (root.empty() || root.find('\0') != root.npos || !component(session) || !component(attempt))
         return {Code::invalid_path};
-    p::Descriptor opened(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    p::Descriptor opened(::pal::native_v1::posix::open_file(
+        root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     if (!opened.valid())
         return errno == ENOENT ? Receipt{Code::absent, Stage::root} : io(Stage::root);
     for (auto name : {"data", "bunshin", "runtime", "invocations", session.c_str(),
@@ -188,8 +197,9 @@ inline Receipt publish(std::string root, std::string session, std::string raw) {
     if (!nonce.failure.ok())
         return io(Stage::temporary, EIO);
     auto temporary = ".current.json." + p::hex(nonce.value) + ".tmp";
-    p::Descriptor output(::openat(directory.get(), temporary.c_str(),
-                                  O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
+    p::Descriptor output(::pal::native_v1::posix::open_at(
+        directory.get(), temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW,
+        0600));
     if (!output.valid())
         return io(Stage::temporary);
     Receipt result;
@@ -245,7 +255,7 @@ inline InventoryReceipt inventory(std::string root) {
     if (std::holds_alternative<Receipt>(opened))
         return {std::get<Receipt>(transfer::move(opened)), {}};
     auto directory = std::get<p::Descriptor>(transfer::move(opened));
-    int duplicate = ::fcntl(directory.get(), F_DUPFD_CLOEXEC, 0);
+    int duplicate = posix::duplicate_cloexec(directory.get(), 0);
     if (duplicate < 0)
         return {io(Stage::inventory), {}};
     Stream stream{::fdopendir(duplicate)};
@@ -274,8 +284,8 @@ inline InventoryReceipt inventory(std::string root) {
             return {{Code::invalid_path, Stage::inventory}, {}};
         if (!S_ISDIR(named.st_mode))
             continue; // unrelated ordinary file
-        p::Descriptor child(::openat(directory.get(), session.c_str(),
-                                     O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+        p::Descriptor child(::pal::native_v1::posix::open_at(
+            directory.get(), session.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
         if (!child.valid())
             return {io(Stage::inventory), {}};
         struct stat held{};
@@ -310,8 +320,8 @@ inline Receipt retire(std::string root, std::string session) {
     if (std::holds_alternative<Receipt>(opened))
         return std::get<Receipt>(transfer::move(opened));
     auto parent = std::get<p::Descriptor>(transfer::move(opened));
-    p::Descriptor child(
-        ::openat(parent.get(), session.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    p::Descriptor child(::pal::native_v1::posix::open_at(
+        parent.get(), session.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     if (!child.valid())
         return errno == ENOENT ? Receipt{Code::absent, Stage::directory} : io(Stage::directory);
     struct stat held{}, named{};

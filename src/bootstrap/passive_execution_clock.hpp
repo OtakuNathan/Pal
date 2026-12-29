@@ -49,7 +49,7 @@ inline std::optional<l::Line> line(p::Json const* value) {
         return {};
     return static_cast<l::Line>(*n);
 }
-inline bool text_field(p::Json const* row, char const* key, bool nonempty = true) {
+inline bool text_field(p::Json const* row, char const* key, bool nonempty) {
     auto const* value = &(*row)[key];
     if (!value->is_string())
         return false;
@@ -59,7 +59,7 @@ inline bool text_field(p::Json const* row, char const* key, bool nonempty = true
 inline std::optional<l::Snapshot> snapshot(std::string key, p::Json row) {
     if (!exact(&row, {"file_key", "digest", "total_lines", "complete", "created_user_turn",
                       "expires_at_user_turn", "source"}) ||
-        !identity(key) || row["file_key"] != key || !text_field(&row, "digest") ||
+        !identity(key) || row["file_key"] != key || !text_field(&row, "digest", true) ||
         !row["complete"].is_boolean())
         return {};
     auto total = line(&row["total_lines"]);
@@ -112,8 +112,8 @@ struct LeaseRecord {
         if (!exact(&row, {"result_id", "file_key", "digest", "total_lines", "standalone_ranges",
                           "inherited_ranges", "parent_result_ids", "empty_file", "complete_file",
                           "operation", "before_digest", "created_user_turn", "line_fragments"}) ||
-            !identity(key) || row["result_id"] != key || !text_field(&row, "file_key") ||
-            !text_field(&row, "digest") || !text_field(&row, "operation") ||
+            !identity(key) || row["result_id"] != key || !text_field(&row, "file_key", true) ||
+            !text_field(&row, "digest", true) || !text_field(&row, "operation", true) ||
             !text_field(&row, "before_digest", false) || !row["empty_file"].is_boolean() ||
             !row["complete_file"].is_boolean() || !row["parent_result_ids"].is_array())
             return {};
@@ -288,8 +288,8 @@ inline p::Json encode_leases(l::Leases records) {
                             {"line_fragments", std::exchange(it->second.fragments, {})}});
     return out;
 }
-inline p::Json encode(l::StateBundle bundle, std::vector<ir::SnapshotRef> references = {},
-                      std::set<std::string, std::less<>> pending = {}) {
+inline p::Json encode(l::StateBundle bundle, std::vector<ir::SnapshotRef> references,
+                      std::set<std::string, std::less<>> pending) {
     p::Json sessions = p::Json::object(), contexts = p::Json::object();
     for (auto session = bundle.sessions.begin(); session != bundle.sessions.end(); ++session) {
         sessions.emplace(
@@ -317,4 +317,8 @@ inline p::Json encode(l::StateBundle bundle, std::vector<ir::SnapshotRef> refere
             {"turn_contexts", transfer::move(contexts)},
             {"result_snapshots", transfer::move(snapshots)}};
 }
+inline p::Json encode(l::StateBundle bundle, std::vector<ir::SnapshotRef> references) {
+    return encode(transfer::move(bundle), transfer::move(references), {});
+}
+
 }

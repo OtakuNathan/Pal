@@ -4,6 +4,7 @@
 #include "format.hpp"
 #include "../include/pal_native/utf8_validate.hpp"
 #include <nlohmann/json.hpp>
+#include <algorithm>
 #include <set>
 
 namespace pal::native_v1::persistence {
@@ -85,10 +86,16 @@ template <class Value = Json> class ValueReader {
         frame->key.reset();
         return true;
     }
-    bool start(Json v, std::size_t elements) {
+    template <class Members> bool start(Members members, std::size_t elements) {
         if (stack_.size() >= 128 || elements > max_nodes)
             return false;
-        stack_.push_back({transfer::move(v), {}});
+        // MessagePack announces the length before any members arrive. Reserve
+        // small frames once without trusting a large length in a truncated input.
+        if constexpr (requires { members.reserve(elements); }) {
+            constexpr std::size_t initial_members = 16;
+            members.reserve(std::min(elements, initial_members));
+        }
+        stack_.push_back({Json(transfer::move(members)), {}});
         return true;
     }
     bool end(bool object) {
@@ -122,7 +129,7 @@ template <class Value = Json> class ValueReader {
         return false;
     }
     bool start_object(std::size_t elements) {
-        return start(Json::object(), elements);
+        return start(typename Json::object_t{}, elements);
     }
     bool key(std::string_view v) {
         if (stack_.empty() || !stack_.back().value.is_object() || stack_.back().key ||
@@ -135,7 +142,7 @@ template <class Value = Json> class ValueReader {
         return end(true);
     }
     bool start_array(std::size_t elements) {
-        return start(Json::array(), elements);
+        return start(typename Json::array_t{}, elements);
     }
     bool end_array() {
         return end(false);
@@ -367,8 +374,7 @@ inline bool validate_indexed(Json const* value) {
     return true;
 }
 enum class SnapshotReadView { durable, resident_recovery };
-inline Outcome<Json> restore_snapshot(Json value, std::uint64_t sequence,
-                                      SnapshotReadView view = SnapshotReadView::durable) {
+inline Outcome<Json> restore_snapshot(Json value, std::uint64_t sequence, SnapshotReadView view) {
     if (!sequence || !identity(&value, true))
         return {{Code::invalid}};
     value.emplace("sequence", sequence);
@@ -410,11 +416,14 @@ inline Outcome<Json> restore_snapshot(Json value, std::uint64_t sequence,
     payload->emplace("l1_turns", transfer::move(turns).value);
     return {{}, transfer::move(value)};
 }
+inline Outcome<Json> restore_snapshot(Json value, std::uint64_t sequence) {
+    return restore_snapshot(transfer::move(value), sequence, SnapshotReadView::durable);
+}
 enum class DeltaKind : unsigned { set = 0, erase = 1, append = 2 };
 using Path = std::vector<std::string>;
 enum class DeltaScope { complete, history_shell };
 inline void changes(Json const* old, Json const* current, Path* path, Json* result,
-                    DeltaScope scope = DeltaScope::complete) {
+                    DeltaScope scope) {
     // The revision cursor owns the diff for this one indexed map. A replacement
     // of any ancestor is still visible to the caller and forces a base record.
     const auto turn_index = (path->size() == 4 || path->size() == 6) && (*path)[0] == "modules" &&
@@ -487,11 +496,14 @@ inline void changes(Json const* old, Json const* current, Path* path, Json* resu
     }
     result->push_back(Json::array({static_cast<unsigned>(DeltaKind::set), *path, *current}));
 }
-inline Json delta(Json const* old, Json const* value, DeltaScope scope = DeltaScope::complete) {
+inline Json delta(Json const* old, Json const* value, DeltaScope scope) {
     Json result = Json::array();
     Path path;
     changes(old, value, &path, &result, scope);
     return result;
+}
+inline Json delta(Json const* old, Json const* value) {
+    return delta(old, value, DeltaScope::complete);
 }
 inline bool apply(Json* value, Json operations) {
     if (!operations.is_array())

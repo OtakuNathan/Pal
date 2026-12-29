@@ -59,8 +59,8 @@ need no temporary instructions. Checklist progress is delivered by actual tool
 history, a short new-turn reminder, or an unfinished-only recovery record when
 the relevant history has been lost.
 
-Native compaction sends the actual compact schema (model/input and selected cache
-controls), not ordinary generation tools or temporary suffix instructions. Its
+Native Responses compaction sends model, input, frozen tool definitions and
+selected cache controls. It omits tool selection and temporary instructions. Its
 read/write usage is separate from generation; cache reuse across operations is
 not guaranteed. The new generation replans its anchors from the new window.
 

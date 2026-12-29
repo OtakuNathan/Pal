@@ -53,7 +53,8 @@ class ProjectionOwner {
     }
 
   public:
-    explicit ProjectionOwner(unsigned version = 1) noexcept : version_(version) {}
+    ProjectionOwner() noexcept : ProjectionOwner(1) {}
+    explicit ProjectionOwner(unsigned version) noexcept : version_(version) {}
     // One cold publish prepares all derived text before replacing the owner.
     // No database object or runtime-specific borrow escapes the converter.
     [[nodiscard]] PublishCode publish(Snapshot next) {

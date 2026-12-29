@@ -26,7 +26,7 @@ using ActivityArguments = lease::access::shared_access<ir::Json const>;
 struct ArgumentPreview {
     std::size_t remaining = 8192;
     bool clipped = false;
-    template <class View> ir::Json project(View item, unsigned depth = 0) {
+    template <class View> ir::Json project(View item, unsigned depth) {
         if (depth > 12 || remaining < 16) {
             clipped = true;
             return nullptr;
@@ -75,9 +75,9 @@ inline ir::Json activity_start(std::string_view name, ActivityArguments args, st
     auto primary = args->find("arguments");
     auto it = primary == args->end() ? args->find("args") : primary;
     ArgumentPreview preview;
-    auto text =
-        (name == "call_tool" && it != args->end() ? preview.project(it) : preview.project(args))
-            .dump(2);
+    auto text = (name == "call_tool" && it != args->end() ? preview.project(it, 0)
+                                                          : preview.project(args, 0))
+                    .dump(2);
     if (text.size() > 8192) {
         text.resize(utf8::prefix_end(text, 8192));
         preview.clipped = true;

@@ -73,7 +73,8 @@ cache_key() {
         printf 'flags:%s\n' "$1"
         "$cxx" --version 2>/dev/null | head -1
         # Hash all private and public inputs including generated relations.
-        cat "$kernel" "$corpus" "$here/run-tests.sh"
+        cat "$kernel" "$corpus" "$here/run-tests.sh" "$here/../fixture_io.hpp" \
+            "$workspace/tests/isolated_demo/developer/fixture_worker.hpp"
         find "$include/pal_native" "$workspace/src/detail" "$(dirname "$kernel")" "$lease/lease" "$jj/jacquard" "$ff" \
             -type f \( -name '*.h' -o -name '*.inc' -o -name '*.hpp' -o -name '*.inl' \) -print | LC_ALL=C sort | \
             while IFS= read -r header; do sha256sum "$header"; done

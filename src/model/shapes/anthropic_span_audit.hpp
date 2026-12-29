@@ -92,7 +92,7 @@ class SpanAudit {
     }
     ShapeStatus observe(ir::MessageView message, std::optional<Path> target,
                         std::variant<std::monostate, std::uint64_t, CacheDigest> prefix,
-                        Parent parent = Parent::unknown) {
+                        Parent parent) {
         if (position_ == std::numeric_limits<std::uint64_t>::max())
             return invalid_shape_request("Anthropic span position extent");
         Draft fact{std::string(message.message_id),
@@ -138,7 +138,7 @@ class SpanAudit {
         return observe(message, Path{Root::system, index, {}}, index, Parent::text);
     }
     ShapeStatus empty(ir::MessageView message) {
-        return observe(message, {}, std::monostate{});
+        return observe(message, {}, std::monostate{}, Parent::unknown);
     }
     ShapeStatus start_row(ir::Json const* row) {
         if (auto error = close_row())
@@ -210,7 +210,7 @@ class SpanAudit {
             auto full = open_->digest;
             if (!full.append(open_->suffix))
                 return cache_digest_refused();
-            return observe(message, {}, full);
+            return observe(message, {}, full, Parent::unknown);
         }
         return empty(message);
     }

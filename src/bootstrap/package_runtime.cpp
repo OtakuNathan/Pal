@@ -1,3 +1,4 @@
+#include "pal_native/bind_once.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "package_runtime.hpp"
@@ -26,28 +27,28 @@ std::string identity() {
 }
 }
 void Service::Access::stored(job::Stored receipt) const {
-    if (!owner->active_)
-        return owner->report({"unexpected package write receipt"});
-    auto step = owner->active_->owner.stored(transfer::move(receipt));
-    owner->dispatch(transfer::move(step));
+    if (!(*writer_)->active_)
+        return (*writer_)->report({"unexpected package write receipt"});
+    auto step = (*writer_)->active_->owner.stored(transfer::move(receipt));
+    (*writer_)->dispatch(transfer::move(step));
 }
 void Service::Access::attempted(std::string id, std::uint64_t ticket,
                                 pkg::Preparation value) const {
-    owner->attempted(transfer::move(id), ticket, transfer::move(value));
+    (*writer_)->attempted(transfer::move(id), ticket, transfer::move(value));
 }
 void Service::Access::timer(TimerReceipt receipt) const {
-    owner->expire(receipt);
+    (*writer_)->expire(receipt);
 }
 std::optional<pkg::Failure> Service::Access::notified(job::Notify notice,
                                                       package_completion::Origin origin,
                                                       std::function<void()> wake) const {
-    if (owner->stopping_)
+    if ((*writer_)->stopping_)
         return pkg::Failure{"Package completion delivery is stopping"};
-    if (!owner->active_ || owner->active_->id != notice.id)
+    if (!(*writer_)->active_ || (*writer_)->active_->id != notice.id)
         return pkg::Failure{"stale package notice"};
-    if (auto error = owner->notices_.enqueue(transfer::move(notice), transfer::move(origin)))
+    if (auto error = (*writer_)->notices_.enqueue(transfer::move(notice), transfer::move(origin)))
         return error;
-    if (owner->notices_.next())
+    if ((*writer_)->notices_.next())
         wake();
     return {};
 }
@@ -62,9 +63,9 @@ void Service::delivered(package_completion::Stamp stamp, std::string scope) {
     notices_.delivered(transfer::move(stamp), transfer::move(scope), active);
 }
 void Service::Access::observed(Done done, pkg::Outcome result) const {
-    --owner->pending_reads_;
+    --(*writer_)->pending_reads_;
     done(transfer::move(result));
-    owner->signal_idle();
+    (*writer_)->signal_idle();
 }
 void Service::report(pkg::Failure failure) {
     ports_.report(transfer::move(failure));
@@ -140,7 +141,8 @@ Enqueue Service::prepare(job::Prepare request, unsigned wait_ms, SubmitPrepare s
                            transfer::move(done));
     };
     return start({transfer::move(request), wait_ms, transfer::move(execute), transfer::move(notify),
-                  [stop = transfer::move(stop)]() mutable { stop.request_stop(); }},
+                  ff_static::bind_once([](std::stop_source stop) { stop.request_stop(); },
+                                       transfer::move(stop))},
                  transfer::move(reply));
 }
 void Service::submit() {
@@ -291,9 +293,11 @@ void Service::read(pkg::Jobs query, Done done) {
     ++pending_reads_;
     auto code = ports_.read(transfer::move(port), transfer::move(query),
                             active_ ? std::optional{active_->id} : std::nullopt,
-                            [sink = port_, done](pkg::Outcome value) mutable {
-                                sink->observed(std::exchange(done, {}), transfer::move(value));
-                            });
+                            ff_static::bind_once(
+                                [sink = port_](Done complete, pkg::Outcome value) {
+                                    sink->observed(transfer::move(complete), transfer::move(value));
+                                },
+                                done));
     if (code != Enqueue::queued) {
         --pending_reads_;
         done(pkg::Failure{"package read refused", static_cast<int>(code)});

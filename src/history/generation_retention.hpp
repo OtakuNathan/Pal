@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/drain.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
@@ -90,7 +91,7 @@ inline std::variant<Pin, int> read_pin(sqlite3* db, std::string workflow) {
     return Pin{released ? State::Released : State::Live, std::exchange(*generation.value, {})};
 }
 inline int write(sqlite3* db, char const* sql, std::initializer_list<std::string_view> values,
-                 bool zero_ok = false) {
+                 bool zero_ok) {
     auto prepared = statement(db, sql);
     if (auto* error = std::get_if<int>(&prepared))
         return *error;
@@ -110,6 +111,10 @@ inline int write(sqlite3* db, char const* sql, std::initializer_list<std::string
         return SQLITE_CONSTRAINT;
     return sqlite3_total_changes(db) - before == changed ? SQLITE_OK : SQLITE_CORRUPT;
 }
+inline int write(sqlite3* db, char const* sql, std::initializer_list<std::string_view> values) {
+    return write(db, sql, transfer::move(values), false);
+}
+
 template <class Receipt>
 void close_catalog(metadata::detail::Connection* connection, Receipt* result, bool committing,
                    bool mutating) {
@@ -160,7 +165,7 @@ inline RoleBindingReceipt read_role_binding(std::string root, std::string workfl
     struct Transaction {
         metadata::detail::Connection connection;
         RoleBindingReceipt result;
-        RoleBindingReceipt finish(Stage stage, int system = 0, int code = 0) {
+        RoleBindingReceipt finish(Stage stage, int system, int code) {
             result.stage = stage;
             result.system = system;
             result.sqlite = code;
@@ -174,7 +179,7 @@ inline RoleBindingReceipt read_role_binding(std::string root, std::string workfl
         RoleBindingReceipt execute(std::string root, std::string workflow) {
             if (root.empty() || root.find('\0') != root.npos || workflow.empty() ||
                 workflow.find('\0') != workflow.npos)
-                return finish(Stage::input, EINVAL);
+                return finish(Stage::input, EINVAL, 0);
             if (!connection.open(transfer::move(root), false))
                 return finish(Stage::open, connection.system, connection.code);
             auto db = connection.db.get();
@@ -218,7 +223,7 @@ inline RoleBindingReceipt read_role_binding(std::string root, std::string workfl
                 }
             }
             result.generation.assign(transfer::move(pin).generation);
-            return finish(Stage::complete);
+            return finish(Stage::complete, 0, 0);
         }
     };
     return Transaction{}.execute(transfer::move(root), transfer::move(workflow));
@@ -230,7 +235,7 @@ inline PinReceipt pin_operation(std::string root, unsigned op, std::string workf
         metadata::detail::Connection connection;
         PinReceipt result;
         bool committing = false, mutating = false;
-        PinReceipt finish(Stage stage, int system = 0, int code = 0) {
+        PinReceipt finish(Stage stage, int system, int code) {
             result.stage = stage;
             result.system = system;
             result.sqlite = code;
@@ -241,11 +246,11 @@ inline PinReceipt pin_operation(std::string root, unsigned op, std::string workf
                            std::string stamp) {
             if (root.empty() || root.find('\0') != root.npos ||
                 op > static_cast<unsigned>(Operation::pinned))
-                return finish(Stage::input, EINVAL);
+                return finish(Stage::input, EINVAL, 0);
             auto operation = static_cast<Operation>(op);
             if (operation == Operation::pin &&
                 (workflow.empty() || stamp.empty() || stamp.find('\0') != stamp.npos))
-                return finish(Stage::input, EINVAL);
+                return finish(Stage::input, EINVAL, 0);
             bool writable = operation != Operation::pinned;
             if (!connection.open(transfer::move(root), writable))
                 return finish(Stage::open, connection.system, connection.code);
@@ -263,7 +268,7 @@ inline PinReceipt pin_operation(std::string root, unsigned op, std::string workf
                 if ((code = data::detail::registered(raw, old.generation, false)) != SQLITE_OK)
                     return finish(Stage::read, 0, code);
                 result.generation.assign(std::exchange(old.generation, {}));
-                return finish(Stage::complete);
+                return finish(Stage::complete, 0, 0);
             }
             auto target = transition(old.state,
                                      operation == Operation::pin ? Event::Acquire : Event::Release);
@@ -323,7 +328,7 @@ inline PinReceipt pin_operation(std::string root, unsigned op, std::string workf
                 return finish(Stage::commit, 0, code);
             result.extent = Extent::committed;
             committing = false;
-            return finish(Stage::complete);
+            return finish(Stage::complete, 0, 0);
         }
     };
     return Transaction{}.execute(transfer::move(root), op, transfer::move(workflow), managed,
@@ -510,7 +515,8 @@ inline bool same_inode(int parent, char const* name, int fd) noexcept {
            held.st_dev == named.st_dev && held.st_ino == named.st_ino;
 }
 inline int remove_contents(int directory, dev_t device, bool top, bool* changed) {
-    auto fd = ::openat(directory, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    auto fd = ::pal::native_v1::posix::open_at(directory, ".",
+                                               O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0)
         return errno;
     auto* entries = ::fdopendir(fd);
@@ -541,8 +547,8 @@ inline int remove_contents(int directory, dev_t device, bool top, bool* changed)
                 error = EXDEV;
                 break;
             }
-            Descriptor child(::openat(directory, entry->d_name,
-                                      O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+            Descriptor child(::pal::native_v1::posix::open_at(
+                directory, entry->d_name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
             if (!child.valid()) {
                 error = errno;
                 break;
@@ -586,7 +592,7 @@ inline CollectReceipt collect(std::string root, Cutoff cutoff) {
         metadata::detail::Connection connection;
         Descriptor directory;
         bool committing = false, mutating = false;
-        CollectReceipt finish(Stage stage, int system = 0, int code = 0) {
+        CollectReceipt finish(Stage stage, int system, int code) {
             result.stage = stage;
             result.system = system;
             result.sqlite = code;
@@ -595,6 +601,10 @@ inline CollectReceipt collect(std::string root, Cutoff cutoff) {
             close_catalog(&connection, &result, committing, mutating);
             return std::exchange(result, {});
         }
+        CollectReceipt finish(Stage stage, int system) {
+            return finish(transfer::move(stage), system, 0);
+        }
+
         CollectReceipt execute(std::string root, Cutoff cutoff) {
             if (root.empty() || root.find('\0') != root.npos)
                 return finish(Stage::input, EINVAL);
@@ -625,8 +635,9 @@ inline CollectReceipt collect(std::string root, Cutoff cutoff) {
             auto selection = std::get<fence::detail::Selection>(transfer::move(frozen));
             if (selection.frozen)
                 protected_ids.insert(std::exchange(selection.generation, {}));
-            directory.reset(Descriptor(::openat(connection.directory.get(), "generations",
-                                                O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
+            directory.reset(Descriptor(
+                ::pal::native_v1::posix::open_at(connection.directory.get(), "generations",
+                                                 O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
             if (!directory.valid())
                 return finish(Stage::open, errno);
             std::vector<std::string> marked;
@@ -653,9 +664,9 @@ inline CollectReceipt collect(std::string root, Cutoff cutoff) {
                 if (std::get<bool>(pinned))
                     continue;
                 data::detail::Files files;
-                files.directory.reset(
-                    Descriptor(::openat(directory.get(), row.id.c_str(),
-                                        O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
+                files.directory.reset(Descriptor(::pal::native_v1::posix::open_at(
+                    directory.get(), row.id.c_str(),
+                    O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
                 if (!files.directory.valid()) {
                     if (errno != ENOENT)
                         return finish(Stage::open, errno);
@@ -739,7 +750,7 @@ inline CollectReceipt collect(std::string root, Cutoff cutoff) {
             committing = false;
             result.collected.assign(std::make_move_iterator(marked.begin()),
                                     std::make_move_iterator(marked.end()));
-            return finish(Stage::complete);
+            return finish(Stage::complete, 0, 0);
         }
     };
     return Transaction{}.execute(transfer::move(root), transfer::move(cutoff));
@@ -777,11 +788,11 @@ class ReadLease {
         using namespace detail;
         if (!identity_.empty())
             return {Stage::input, EBUSY, 0, 0, Extent::not_applied, {}};
-        auto fail = [this](Stage stage, int system = 0, int code = 0) {
+        auto fail = [this](Stage stage, int system, int code) {
             return cleanup({stage, system, code, 0, Extent::not_applied, {}});
         };
         if (version_ != 1 || root.empty() || root.find('\0') != root.npos)
-            return fail(Stage::input, EINVAL);
+            return fail(Stage::input, EINVAL, 0);
         catalogue_.system = 0;
         catalogue_.code = 0;
         if (!catalogue_.open(root, true))
@@ -799,9 +810,9 @@ class ReadLease {
         if ((code = data::detail::registered(raw, pin.generation, false)) != SQLITE_OK)
             return fail(Stage::read, 0, code);
         if (auto error = files_.open(transfer::move(root), pin.generation, false))
-            return fail(Stage::open, error);
+            return fail(Stage::open, error, 0);
         if (auto error = files_.source_lock())
-            return fail(Stage::lease, error);
+            return fail(Stage::lease, error, 0);
         auto recheck = read_pin(raw, transfer::move(workflow));
         if (auto* error = std::get_if<int>(&recheck))
             return fail(Stage::read, 0, *error);

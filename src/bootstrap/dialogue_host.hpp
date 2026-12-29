@@ -86,7 +86,8 @@ struct HumanHostTextGraph {
     std::optional<DialogueTextRecipe> recipe;
 };
 using HumanHostTextTransfer = std::variant<HumanHostTextGraph, HumanRefused, HumanFailed>;
-class HumanDialogueHost final : public ConfigurationPort {
+class HumanDialogueHost final {
+    ResidentSlot<ConfigurationPort, HumanDialogueHost> configuration_slot_{this};
     class Impl;
     std::unique_ptr<Impl> impl_;
     class Construction {
@@ -96,19 +97,31 @@ class HumanDialogueHost final : public ConfigurationPort {
 
   public:
     explicit HumanDialogueHost(Construction);
+    [[nodiscard]] ConfigurationAccess borrow_configuration() {
+        return configuration_slot_.borrow();
+    }
     ~HumanDialogueHost();
     HumanDialogueHost(HumanDialogueHost const&) = delete;
     HumanDialogueHost& operator=(HumanDialogueHost const&) = delete;
+    struct Channels {
+        channel::LocalMountMode mode;
+        std::vector<channel::ExternalChannelKind> external;
+        channel::ExternalProviderSource source;
+    };
+    struct Session {
+        bool stream;
+        bool review;
+        prompt::ToolGuidanceSource tool_guidance;
+    };
     // Only a complete startup may publish an owning host. A refusal retains
     // the failed operation evidence and the physical cleanup result.
-    [[nodiscard]] static HumanHostStartup open(
-        std::string root, std::optional<std::string> manifest, DialogueJoiner*, bool stream = false,
-        channel::LocalMountMode mode = channel::LocalMountMode::recovery,
-        std::vector<channel::ExternalChannelKind> external = {},
-        channel::ExternalProviderSource source = channel::ExternalProviderSource::declared_manifest,
-        bool review = false, std::optional<RuntimeRootLease> admitted = {},
-        std::optional<InstalledOwnerRoster> installed = {},
-        prompt::ToolGuidanceSource tool_guidance = {});
+    [[nodiscard]] static HumanHostStartup
+    open(std::string root, std::optional<std::string> manifest, DialogueJoiner*);
+    [[nodiscard]] static HumanHostStartup
+    open(std::string root, std::optional<std::string> manifest, DialogueJoiner*, bool stream);
+    [[nodiscard]] static HumanHostStartup
+    open(std::string root, std::optional<std::string> manifest, DialogueJoiner*, Channels, Session,
+         std::optional<RuntimeRootLease> admitted, std::optional<InstalledOwnerRoster> installed);
     [[nodiscard]] HumanDelivery consume(DialogueJoiner*, HumanEnvelope);
     // Resume only an exact, previously admitted side receipt after the
     // ordinary reply has been independently published.
@@ -120,7 +133,7 @@ class HumanDialogueHost final : public ConfigurationPort {
     // owner-loop graph loan; no second command registry is constructed.
     [[nodiscard]] AutoProfileResult text_auto_profile(std::uint64_t ticket, AutoProfileInput);
     [[nodiscard]] PluginCommandReceipt publish_text_commands(std::uint64_t ticket, PluginCommands,
-                                                             PluginPublishBarrier = {});
+                                                             PluginPublishBarrier);
     [[nodiscard]] PluginActionResolution resolve_text_action(std::uint64_t ticket,
                                                              PluginActionQuery) const;
     [[nodiscard]] std::optional<channel::CommandMenu> text_command_menu(std::uint64_t ticket);
@@ -140,12 +153,18 @@ class HumanDialogueHost final : public ConfigurationPort {
     [[nodiscard]] ConfigurationStep
     begin_text_configuration(std::uint64_t ticket, ConfigurationQuery,
                              std::optional<model::cache_configuration::Patch>, bool cache_idle,
-                             std::optional<memory::index_refresh::Request> = {},
-                             std::unique_ptr<memory::index_refresh::Operation> = {},
-                             std::optional<memory::l3_inventory::SwapStatusQuery> = {});
+                             std::optional<memory::index_refresh::Request>,
+                             port::Owner<memory::index_refresh::Operation>,
+                             std::optional<memory::l3_inventory::SwapStatusQuery>);
+    [[nodiscard]] std::optional<ConfigurationReply> begin_text_memory_effect(std::uint64_t ticket,
+                                                                             ConfigurationQuery,
+                                                                             bool cache_idle,
+                                                                             bool joined_pause);
     [[nodiscard]] std::optional<ConfigurationReply>
-    begin_text_memory_effect(std::uint64_t ticket, ConfigurationQuery, bool cache_idle,
-                             bool joined_pause = false);
+    begin_text_memory_effect(std::uint64_t ticket, ConfigurationQuery query, bool cache_idle) {
+        return begin_text_memory_effect(ticket, transfer::move(query), cache_idle, false);
+    }
+
     [[nodiscard]] ConfigurationReply finish_text_memory_effect(std::uint64_t ticket,
                                                                ConfigurationReply);
     [[nodiscard]] std::optional<config::plugins::Roster>
@@ -162,10 +181,9 @@ class HumanDialogueHost final : public ConfigurationPort {
     [[nodiscard]] HumanHostClose close();
     [[nodiscard]] std::optional<ReviewProviderSelection> review_provider_selection() const noexcept;
     [[nodiscard]] bool physical_admission_current() const noexcept;
-    [[nodiscard]] ConfigurationReply configuration(ConfigurationQuery,
-                                                   IdentityReceiptJoiner*) override;
+    [[nodiscard]] ConfigurationReply configuration(ConfigurationQuery, IdentityReceiptJoiner*);
     [[nodiscard]] ConfigurationReply memory_swap_status(memory::l3_inventory::SwapStatusQuery,
-                                                        IdentityReceiptJoiner*) override;
+                                                        IdentityReceiptJoiner*);
 
   private:
     [[nodiscard]] ConfigurationReply
@@ -174,6 +192,6 @@ class HumanDialogueHost final : public ConfigurationPort {
 
   public:
     [[nodiscard]] ConfigurationReply cache_configuration(model::cache_configuration::Patch,
-                                                         DialogueJoiner*) override;
+                                                         DialogueJoiner*);
 };
 }

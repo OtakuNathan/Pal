@@ -9,7 +9,7 @@ using namespace index_refresh;
 using Json = ir::Json;
 
 inline bool execute(sqlite3* connection, std::string sql,
-                    std::initializer_list<std::string_view> values = {}) noexcept {
+                    std::initializer_list<std::string_view> values) noexcept {
     sqlite3_stmt* raw = nullptr;
     auto code = sqlite3_prepare_v2(connection, sql.c_str(), -1, &raw, nullptr);
     sqlite::Statement statement(raw);
@@ -21,6 +21,10 @@ inline bool execute(sqlite3* connection, std::string sql,
             return false;
     return sqlite3_step(raw) == SQLITE_DONE;
 }
+inline bool execute(sqlite3* connection, std::string sql) noexcept {
+    return execute(connection, transfer::move(sql), {});
+}
+
 inline std::optional<vectors::Space> verify(sqlite3* data, sqlite3* catalog,
                                             ReviewProviderSelection input,
                                             vectors::Identity identity) noexcept {
@@ -141,7 +145,7 @@ inline bool store(sqlite3* data, std::string key, vectors::Identity const* id,
 }
 inline std::optional<Json> publish(sqlite3* data, sqlite3* catalog, ReviewProviderSelection input,
                                    RefreshBatch batch, RefreshVectors vectors, std::string error,
-                                   bool unpublished = false) noexcept {
+                                   bool unpublished) noexcept {
     auto id = embedding_identity::from_configuration(vectors::configuration(input.embedding));
     if (!id)
         return {};
@@ -194,6 +198,13 @@ inline std::optional<Json> publish(sqlite3* data, sqlite3* catalog, ReviewProvid
                 {"embedding_model", id->model}, {"embedding_provider_id", id->provider},
                 {"last_embedding_error", error}};
 }
+inline std::optional<Json> publish(sqlite3* data, sqlite3* catalog, ReviewProviderSelection input,
+                                   RefreshBatch batch, RefreshVectors vectors,
+                                   std::string error) noexcept {
+    return publish(data, catalog, transfer::move(input), transfer::move(batch),
+                   transfer::move(vectors), transfer::move(error), false);
+}
+
 inline Json profile(vectors::Identity const* id) noexcept {
     return Json{{"provider_id", id->provider},
                 {"model_name", id->model},

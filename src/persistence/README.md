@@ -538,6 +538,145 @@ full-IR projection by the destination shape. This fixture declaration
 cannot authorize replay in the resident. A mismatched generation, shape
 or policy returns no wire bytes and leaves the original cut readable.
 
+#### Responses satellite and archive probe
+
+The second probe feeds the exact authored segments used by the shape to
+the native driver. It supports one closed turn per block, ordinary text
+and paired tool calls/results within the block. It checks the encoder's
+item offsets, content, call identities and arguments against the source
+before writing. The test supplies canonical aliases. Message spans are
+half-open item ranges local to their block. The sibling index retains
+timestamps, origin, direct and indirect aliases, outcome, effect and
+snapshot references. No old message batch is supplied to the wire reader.
+
+The native archive projection selects visible rows before the original
+messages expire. A row stores an item number when its exact source text
+matches. The supported paths are content[0].text and output[0].text.
+Merged interjection sources, differing delivered replies and masked
+snapshot previews own their irrecoverable text. Only retirement reads
+the referenced items, finalizes redaction and stages the outbox. Separate
+processes simulate a committed successor and reconcile the ledger. The
+tests obstruct the archive directory, retry and check idempotence. They
+compare daily files with the full message baseline, ignoring only the
+header creation time. This fixture simulates the successor identity,
+without running the resident's compact decision or replacing live state.
+
+The semantic test sends the reassembled request to a loopback stub and
+validates its handoff document with the native candidate validator.
+Only known snapshot IDs may survive. A fresh Anthropic shape encodes the
+rendered summary. This checks the payload boundary, without testing a
+provider's summarization quality or its response stream.
+
+Run the experiment from the repository root with a resident-enabled build.
+
+```sh
+export PAL_NATIVE_MODEL_BUILD="$PWD/build/native-release" PYTHONPATH="$PWD/python:$PWD"
+cmake --build "$PAL_NATIVE_MODEL_BUILD" -j4 --target native_closed_wire_checkpoint_driver native_model_projection_driver pal_model_openai_response pal_model_anthropic_messages
+.venv/bin/python -m pytest -q tests/isolated_demo/developer/test_native_lr_projection.py -k 'satellite or closed_responses'
+.venv/bin/python -m tests.isolated_demo.developer.benchmark_closed_wire "$PAL_NATIVE_MODEL_BUILD"
+```
+
+Local Linux x86-64, Clang 19 Release. Each pair lists full IR first and
+wire plus satellite second. Medians of eleven alternating fresh-process
+runs with warm filesystem caches. Bytes sum both journal write receipts,
+including both head writes. Times in milliseconds.
+
+| Workload | Bytes written | Two saves | Journal read | Materialization |
+| --- | ---: | ---: | ---: | ---: |
+| Short | 3202 / 3969 | 1.14 / 1.31 | 0.97 / 0.97 | 0.105 / 0.034 |
+| 128 tool calls | 64820 / 88332 | 3.62 / 4.72 | 2.87 / 2.38 | 0.844 / 0.461 |
+| 400 KB repeated ASCII | 403201 / 403974 | 3.56 / 5.07 | 3.60 / 3.50 | 1.269 / 1.196 |
+| 300 KB escape-heavy UTF-8 | 303201 / 453974 | 3.07 / 5.78 | 3.15 / 4.09 | 1.065 / 1.417 |
+
+The long input repeats a space and “the” 100,000 times. Token counts
+were not measured. Each long case owned only 78 bytes of extra archive
+text. Escaping quotes, backslashes and newlines expands the wire itself.
+The save timer excludes stdin parsing and shape capture. It includes
+decoding and checking the original segment for the wire writer. The IR
+writer already receives serialized messages. Materialization starts at
+snapshot decoding and ends with decoded message batches or sealed chunks
+and their index. It excludes subsequent request generation.
+
+In a separate loopback run, ten paired full/reuse generation CPU medians
+were 0.160/0.097, 0.767/0.098, 1.944/0.101 and 1.381/0.100 ms in table
+order. This measures the existing warm prefix path including loopback
+processing. It estimates the work a restart could avoid. Ordinary warm
+turns already reuse their prefix. Do not add these CPU times to elapsed
+journal timings or extrapolate them to provider latency.
+
+Whole reader process profiling, including startup, before the final
+writer-only indexing adjustment. Valgrind counts cover all allocations.
+RSS is the median sampled Linux process high-water mark over nine runs.
+Perf user instructions are five-run means including the unprivileged
+launcher. Small RSS differences are inconclusive.
+
+| Workload | Allocations | Peak KiB | Million instructions |
+| --- | ---: | ---: | ---: |
+| Short | 9444 / 9312 | 15132 / 15012 | 27.9 / 27.8 |
+| 128 tool calls | 46878 / 29478 | 16148 / 16040 | 75.4 / 64.6 |
+| ASCII | 9478 / 9333 | 16816 / 16652 | 89.9 / 89.8 |
+| Escape-heavy | 9478 / 9333 | 16428 / 16828 | 83.0 / 106.2 |
+
+#### Encoder-issued receipts across four shapes
+
+The follow-up measures the indexing cost above with both paths doing
+the same encoding work. The isolated fixture compiles each private
+converter into a separate executable. Its ordinary append operation runs
+once per source message against a common draft. Each append records the
+item cursor. The existing closed-run callback delivers the sealed pin
+and byte ends. The receipt keeps these with the immutable batch until
+capture finishes. The independently loaded production DSO renders the
+complete history for byte comparison. Production ABI and checkpoint
+formats are unchanged.
+
+Only the checked and receipt modes form a matched timing pair. Both take
+only authored segments and conversation fields. Checked mode parses
+each emitted item to verify the join. Receipt mode uses source positions
+directly. No external wire, positions or precomputed facts are required.
+The derived journal sizes, indexes, archive and assembled request agree
+for the Responses fixtures. The IR writer starts with serialized
+messages, so its timing excludes shape encoding and IR export.
+
+Clang 19 Release, 17 alternating fresh processes per mode, medians.
+Each pair lists checked / receipt. Save time includes IR decoding, real
+shape encoding, index generation and both journal commits.
+
+| Responses workload | Index generation µs | Two saves ms |
+| --- | ---: | ---: |
+| Short | 72.8 / 52.8 | 1.36 / 1.33 |
+| 128 tool calls | 1263 / 905 | 5.20 / 4.92 |
+| 400 KB ASCII | 1544 / 74 | 6.54 / 5.11 |
+| 300 KB escape-heavy UTF-8 | 1547 / 68 | 6.97 / 5.48 |
+
+All four shapes passed full-request byte comparison across all four
+workloads. The other shapes only have receipt mode. Their 400 KB two-save
+medians were 4.95 ms for Gemini Interactions, 5.28 ms for Anthropic
+Messages and 5.12 ms for Chat Completions. These numbers do not establish
+relative speedups over those shapes' production checkpoints. In the
+same run the serialized IR writer took 3.81 ms. The remaining writer
+cost and wire expansion for escaped text still matter.
+
+Run the new probes with the production images available in the same build.
+
+```sh
+cmake --build "$PAL_NATIVE_MODEL_BUILD" -j4 --target native_closed_wire_probes native_model_projection_driver pal_native_shapes
+.venv/bin/python -m pytest -q tests/isolated_demo/developer/test_native_lr_projection.py -k 'satellite or closed_responses'
+.venv/bin/python -m tests.isolated_demo.developer.benchmark_closed_wire "$PAL_NATIVE_MODEL_BUILD" --all-shapes --repeats 17
+```
+
+Scope is deliberately small. Each closed block starts with a user
+message and ends with an assistant response. The probe rejects replay,
+images, unsupported part ordering and appends that merge into a previous
+row. Chat groups calls in an assistant item. Messages can also group
+multiple tool results into one user item, so references include the
+nested content index. The Messages probe seals an otherwise amendable
+last assistant row under an explicit next-user constraint. It refuses
+reuse against a non-user tail. Open seams, preambles, provider-specific
+policies, markers and continuation state remain outside the experiment.
+Only Responses exercises the full outbox failure/retry and summary tests.
+The other shapes compare restored request bytes and staged archive rows
+with their independent oracles. No resident adoption is implied.
+
 ### Warm handoff and frozen history ownership
 
 The model host has a single lane-local exchange slot. Only the Responses

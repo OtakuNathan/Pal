@@ -1,3 +1,4 @@
+#include "pal_native/bind_once.hpp"
 #include "../include/pal_native/storage/owner.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "../include/pal_native/interop/uv/handle.hpp"
@@ -68,19 +69,12 @@ struct GenerationBackground::Impl {
         lease::access::make_ro(std::as_const(events));
     Lane lane;
     std::string root, id;
-    Claim claim;
-    Release release;
-    Ready ready;
-    Closing closing;
-    DeliverNotice deliver_notice;
-    Mount mount;
-    Final final;
-    Idle idle;
-    Fatal fatal;
-    SleepObserver observe_sleep;
+    Control control;
+    Publication publication;
+    Lifecycle lifecycle;
     void sleep_event(bool sleeping) {
-        if (observe_sleep)
-            observe_sleep(review ? "dreaming:" + review->run : "memory:" + id, sleeping);
+        if (lifecycle.observe_sleep)
+            lifecycle.observe_sleep(review ? "dreaming:" + review->run : "memory:" + id, sleeping);
     }
     std::optional<AdmissionDone> admission_reply;
     std::optional<Review> review;
@@ -96,18 +90,14 @@ struct GenerationBackground::Impl {
     std::unique_ptr<uv_timer_t> timer;
     bool stopping = false, mounted = false, released = false, final_work_lost = false,
          pausing = false;
-    Impl(uv_loop_s* l, std::string r, Claim c, Release re, Ready rd, Closing cstop, DeliverNotice n,
-         Mount m, Final f, Idle i, Fatal ft, SleepObserver observe)
-        : lane(l), root(transfer::move(r)), claim(transfer::move(c)), release(transfer::move(re)),
-          ready(transfer::move(rd)), closing(transfer::move(cstop)),
-          deliver_notice(transfer::move(n)), mount(transfer::move(m)), final(transfer::move(f)),
-          idle(transfer::move(i)), fatal(transfer::move(ft)),
-          observe_sleep(transfer::move(observe)) {
+    Impl(uv_loop_s* l, std::string r, Control access, Publication publish, Lifecycle hooks)
+        : lane(l), root(transfer::move(r)), control(transfer::move(access)),
+          publication(transfer::move(publish)), lifecycle(transfer::move(hooks)) {
         timer.reset(storage::try_owner<uv_timer_t>().release());
         if (timer && (!l || uv_timer_init(l, timer.get())))
             timer.reset();
         if (timer)
-            timer->data = this;
+            uv_handle_set_data(interop::uv_handle(timer.get()), this);
     }
     template <E event> void move() noexcept {
         if (!phase.dispatch<event>())
@@ -128,13 +118,16 @@ struct GenerationBackground::Impl {
             return;
         auto* owned = timer.release();
         uv_timer_stop(owned);
-        owned->data = owned;
+        uv_handle_set_data(interop::uv_handle(owned), owned);
         uv_close(interop::uv_handle(owned), [](uv_handle_t* handle) {
             std::unique_ptr<uv_timer_t> retired(
                 static_cast<uv_timer_t*>(uv_handle_get_data(handle)));
         });
     }
-    void terminal(bool notify = true) noexcept {
+    void terminal() noexcept {
+        terminal(true);
+    }
+    void terminal(bool notify) noexcept {
         if (timer)
             uv_timer_stop(timer.get());
         move<E::Done>();
@@ -155,13 +148,13 @@ struct GenerationBackground::Impl {
             review_result->mounted = bound && !lost;
             review_result->released = joined;
             done(*std::exchange(review_result, {}));
-        } else if (notify && final)
-            final(transfer::move(key), transfer::move(result), bound && !lost, joined && !lost,
-                  skip);
+        } else if (notify && publication.final)
+            publication.final(transfer::move(key), transfer::move(result), bound && !lost,
+                              joined && !lost, skip);
         if (stopping)
             close_timer();
-        if (idle)
-            idle();
+        if (lifecycle.idle)
+            lifecycle.idle();
     }
     void dispatch(Command command) noexcept {
         auto accepted = submit(lane.port(), transfer::move(command),
@@ -199,7 +192,7 @@ struct GenerationBackground::Impl {
         if (!review || phase.state() != S::Reviewing || ticket != notice_sequence)
             return Enqueue::invalid;
         if (auto* candidate = std::get_if<Candidate>(&reply)) {
-            if (stopping || closing())
+            if (stopping || control.closing())
                 review_result->outcome.emplace<ReviewFailure>(
                     ReviewFailure{"Review interrupted before publication"});
             else if (candidate->evidence.run != review->run || candidate->generation.empty() ||
@@ -229,7 +222,7 @@ struct GenerationBackground::Impl {
             sleep_event(true);
             if (review)
                 review_result->claimed = true;
-            if (closing())
+            if (control.closing())
                 stopping = true;
             if (stopping || pause_reply) {
                 move<E::Join>();
@@ -259,11 +252,13 @@ struct GenerationBackground::Impl {
         }
         arm();
     }
-    void finish_notice(NoticeAuthority proof,
-                       std::optional<channel::UserRoute> route = {}) noexcept {
+    void finish_notice(NoticeAuthority proof) noexcept {
+        finish_notice(proof, {});
+    }
+    void finish_notice(NoticeAuthority proof, std::optional<channel::UserRoute> route) noexcept {
         // Resident shutdown waits on this exclusive hold, so the eventual
         // service shutdown callback is too late to fence final work.
-        if (closing())
+        if (control.closing())
             stopping = true;
         if (stopping || pause_reply) {
             move<E::Join>();
@@ -275,7 +270,7 @@ struct GenerationBackground::Impl {
         dispatch(FinishGeneration{transfer::move(work), proof, transfer::move(route)});
     }
     void inspect_notice(Receipt receipt) noexcept {
-        if (closing())
+        if (control.closing())
             stopping = true;
         if (stopping || pause_reply)
             return finish_notice(NoticeAuthority::refused);
@@ -292,11 +287,13 @@ struct GenerationBackground::Impl {
             return finish_notice(authority);
         move<E::DeliverNotice>();
         auto exact = *route;
-        auto accepted =
-            deliver_notice(*transfer::move(route),
-                           [port = callbacks, exact = transfer::move(exact)](bool ok) mutable {
-                               port->delivered(std::exchange(exact, {}), ok);
-                           });
+        auto accepted = publication.deliver_notice(
+            *transfer::move(route),
+            ff_static::bind_once(
+                [port = callbacks](channel::UserRoute route, bool ok) noexcept {
+                    port->delivered(transfer::move(route), ok);
+                },
+                transfer::move(exact)));
         if (!accepted)
             finish_notice(NoticeAuthority::refused);
     }
@@ -322,16 +319,16 @@ struct GenerationBackground::Impl {
     void release_hold() noexcept {
         if (!hold)
             std::terminate();
-        auto accepted =
-            release(*hold, ReceiptSink<ControlReleaseDisposition>(
-                               [port = callbacks](ControlReleaseDisposition disposition) noexcept {
-                                   port->released(disposition);
-                               }));
+        auto accepted = control.release(
+            *hold, ReceiptSink<ControlReleaseDisposition>(
+                       [port = callbacks](ControlReleaseDisposition disposition) noexcept {
+                           port->released(disposition);
+                       }));
         if (accepted == Enqueue::full)
             arm();
         else if (accepted != Enqueue::queued) {
-            if (fatal)
-                fatal();
+            if (lifecycle.fatal)
+                lifecycle.fatal();
             hold.reset();
             if (pause_reply) {
                 auto done = std::exchange(pause_reply, {}).value_or(Done{});
@@ -345,7 +342,7 @@ struct GenerationBackground::Impl {
             return release_hold();
         if (phase.state() != S::Waiting)
             return;
-        if (review && (stopping || closing()))
+        if (review && (stopping || control.closing()))
             return terminal();
         if (stopping) {
             if (pause_reply)
@@ -355,10 +352,10 @@ struct GenerationBackground::Impl {
         }
         if (pause_reply)
             return pause_work();
-        if (!ready())
+        if (!control.ready())
             return arm();
         move<E::Claim>();
-        auto accepted = claim(ReceiptSink<ControlClaimReceipt>(
+        auto accepted = control.claim(ReceiptSink<ControlClaimReceipt>(
             [port = callbacks](ControlClaimReceipt value) noexcept {
                 port->claimed(transfer::move(value));
             }));
@@ -458,7 +455,7 @@ struct GenerationBackground::Impl {
                 }
             }
             if (completed && completed->stage == g::Stage::published)
-                mounted = mount(lease::access::make_ro(std::as_const(*completed)));
+                mounted = publication.mount(lease::access::make_ro(std::as_const(*completed)));
             bool uncertain_fence = false;
             if (completed && completed->fence &&
                 completed->fence->stage != memory::active_fence::Stage::complete) {
@@ -475,8 +472,8 @@ struct GenerationBackground::Impl {
                    !mounted) ||
                   (completed->release &&
                    completed->release->stage != memory::active_fence::Stage::complete)))) {
-                if (fatal)
-                    fatal();
+                if (lifecycle.fatal)
+                    lifecycle.fatal();
             }
             move<E::Join>();
             return release_hold();
@@ -495,20 +492,17 @@ struct GenerationBackground::Impl {
         }
     }
 };
-GenerationBackground::GenerationBackground(uv_loop_s* l, std::string root, Claim c, Release r,
-                                           Ready rd, Closing cstop, DeliverNotice n, Mount m,
-                                           Final f, Idle i, Fatal ft, SleepObserver observe)
-    : impl_(storage::try_owner<Impl>(l, transfer::move(root), transfer::move(c), transfer::move(r),
-                                     transfer::move(rd), transfer::move(cstop), transfer::move(n),
-                                     transfer::move(m), transfer::move(f), transfer::move(i),
-                                     transfer::move(ft), transfer::move(observe))) {}
+GenerationBackground::GenerationBackground(uv_loop_s* loop, std::string root, Control control,
+                                           Publication publication, Lifecycle lifecycle)
+    : impl_(storage::try_owner<Impl>(loop, transfer::move(root), transfer::move(control),
+                                     transfer::move(publication), transfer::move(lifecycle))) {}
 GenerationBackground::~GenerationBackground() {
     if (impl_ && (impl_->busy() || impl_->timer))
         std::terminate();
 }
 bool GenerationBackground::valid() const noexcept {
-    return impl_ && impl_->timer && impl_->claim && impl_->release && impl_->ready &&
-           impl_->closing && impl_->deliver_notice && impl_->mount;
+    return impl_ && impl_->timer && impl_->control.connected() &&
+           impl_->publication.deliver_notice && impl_->publication.mount;
 }
 bool GenerationBackground::busy() const noexcept {
     return impl_ && impl_->busy();
@@ -538,7 +532,7 @@ Enqueue GenerationBackground::start(Command command, std::string id, AdmissionDo
     return Enqueue::queued;
 }
 Enqueue GenerationBackground::schedule_review(Review request) noexcept {
-    if (!valid() || impl_->stopping || impl_->closing())
+    if (!valid() || impl_->stopping || impl_->control.closing())
         return Enqueue::closed;
     if (impl_->busy())
         return Enqueue::full;

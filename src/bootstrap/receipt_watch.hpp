@@ -48,7 +48,7 @@ class ReceiptWatch {
         if (auto code = uv_poll_init(loop_, &handle_, fd))
             return code;
         initialized_ = true;
-        handle_.data = &waiter_;
+        uv_handle_set_data(interop::uv_handle(&handle_), &waiter_);
         auto code = uv_poll_start(&handle_, UV_READABLE, [](uv_poll_t* handle, int status, int) {
             auto* waiter = static_cast<Waiter*>(handle->data);
             auto stopped = uv_poll_stop(handle);

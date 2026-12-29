@@ -12,10 +12,13 @@
 namespace pal::native_v1::model::assembly {
 namespace binding {
 using J = ir::Json;
-inline std::string string_field(J const* value, std::string_view key, std::string fallback = {}) {
+inline std::string string_field(J const* value, std::string_view key, std::string fallback) {
     auto found = value->find(std::string(key));
     return found != value->end() && found->is_string() ? found->get<std::string>()
                                                        : transfer::move(fallback);
+}
+inline std::string string_field(J const* value, std::string_view key) {
+    return string_field(value, key, {});
 }
 inline bool truth(J const* value) {
     if (value->is_null())
@@ -211,8 +214,8 @@ inline std::optional<BindingRoutePolicy> route_policy(BindingPolicyQuery query) 
         if (options->contains("count_input") && !truth_field(options, "count_input"))
             return {};
         result.counter.assign(query.shape);
-        result.compact_with_tools = true;
     }
+    result.compact_with_tools = strategy == "anthropic_messages" || strategy == "openai_responses";
     result.compact.assign(transfer::move(strategy));
     result.max_input = options->value("max_input", std::uint64_t{0});
     if (!truth_field(&query.capabilities, "allow_long_context_pricing"))

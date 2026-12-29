@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include "../include/pal_native/drain.hpp"
 #include <utility>
@@ -20,7 +21,7 @@ using persistence::Descriptor;
 namespace pd = plugin_data;
 using Directory = std::variant<Descriptor, Failure>;
 constexpr int flags = O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_DIRECTORY;
-Directory directory(int base, std::string path, bool create = false) {
+Directory directory(int base, std::string path, bool create) {
     if (!artifact::safe_path(path))
         return Failure{"Invalid directory", EINVAL};
     Descriptor current;
@@ -36,12 +37,16 @@ Directory directory(int base, std::string path, bool create = false) {
         path.erase(0, split + 1);
     }
 }
+Directory directory(int base, std::string path) {
+    return directory(base, transfer::move(path), false);
+}
+
 using Names = std::variant<std::vector<std::string>, Failure>;
 Names entries(int fd) {
     std::vector<std::string> names;
     if (fd < 0)
         return names;
-    int copy = ::openat(fd, ".", flags);
+    int copy = ::pal::native_v1::posix::open_at(fd, ".", flags);
     if (copy < 0)
         return Failure{"Package listing unavailable", errno};
     auto* stream = ::fdopendir(copy);
@@ -76,7 +81,8 @@ Names entries(int fd) {
 Outcome manifest(int fd, std::string expected) {
     if (fd < 0)
         return Json(nullptr);
-    Descriptor file(::openat(fd, "plugin.toml", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+    Descriptor file(::pal::native_v1::posix::open_at(
+        fd, "plugin.toml", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
     if (!file.valid()) {
         if (errno == ENOENT)
             return Json(nullptr);
@@ -228,7 +234,7 @@ Error Transaction::validate_ownership() {
                 return Failure{"Plugin ownership directory is a symlink", EINVAL};
             if (!S_ISDIR(st.st_mode))
                 continue;
-            Descriptor child(::openat(folder, name.c_str(), flags));
+            Descriptor child(::pal::native_v1::posix::open_at(folder, name.c_str(), flags));
             if (!child.valid())
                 return Failure{"Plugin directory unavailable", errno};
             auto result = manifest(child.get(), {});
@@ -246,7 +252,8 @@ Error Transaction::validate_ownership() {
         return std::get<Failure>(transfer::move(builtins));
     if (auto error = scan(std::get<Descriptor>(builtins).get(), false))
         return Failure{error->diagnostic, error->system};
-    Descriptor distribution(::open((source + "/pal/plugins_builtin").c_str(), flags));
+    Descriptor distribution(
+        ::pal::native_v1::posix::open_file((source + "/pal/plugins_builtin").c_str(), flags));
     if (!distribution.valid())
         return Failure{"Builtin ownership unavailable", errno};
     if (auto error = scan(distribution.get(), false))
@@ -297,7 +304,7 @@ Opened open(std::string root, std::string source, job::Launch launch, std::stop_
                    .id = op->name,
                    .job = launch.id};
     auto id = tx.id;
-    tx.base.reset(Descriptor(::open(root.c_str(), flags)));
+    tx.base.reset(Descriptor(::pal::native_v1::posix::open_file(root.c_str(), flags)));
     if (!tx.base.valid())
         return Failure{"Runtime root unavailable", errno};
     auto builtin = directory(tx.base.get(), "plugins/_builtin/" + id);
@@ -448,7 +455,7 @@ Receipt Transaction::perform(Ticket ticket, std::optional<Failure> cause, std::s
     if (ticket.job != job)
         return {ticket, Failure{"Stale removal job", ESTALE}};
     auto effect = ticket.effect;
-    auto apply = [this, effect, stop, cause = transfer::move(cause)]() mutable -> Error {
+    auto apply = [this, effect, stop](std::optional<Failure> cause) -> Error {
         if (effect == Effect::Recover) {
             wire_json::put(&record, "status", "cleanup_failed");
             if (!cause)
@@ -554,7 +561,7 @@ Receipt Transaction::perform(Ticket ticket, std::optional<Failure> cause, std::s
         wire_json::put(&record, "data_retained", record["purge_data"] != true);
         return save("complete");
     };
-    if (auto error = apply())
+    if (auto error = apply(transfer::move(cause)))
         return {ticket, *transfer::move(error)};
     return {ticket, Success{}};
 }

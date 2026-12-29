@@ -102,7 +102,7 @@ inline bool has_opaque(ir::MessageView message) {
         return contains_opaque(&value->payload);
     });
 }
-inline bool window_output(ir::Json const* output, std::string_view shape = "openai_response") {
+inline bool window_output(ir::Json const* output, std::string_view shape) {
     if (shape == "anthropic_messages")
         return output->is_array() && output->size() == 1 && output->front().is_object() &&
                output->front().contains("type") && output->front().at("type") == "compaction" &&
@@ -136,6 +136,9 @@ inline bool window_output(ir::Json const* output, std::string_view shape = "open
     }
     return encrypted && pending.empty();
 }
+inline bool window_output(ir::Json const* output) {
+    return window_output(output, "openai_response");
+}
 inline bool window_schema(ir::Replay const* replay) {
     auto marker = replay->payload.find("_pal_compaction"), output = replay->payload.find("output");
     return marker != replay->payload.end() && marker->is_object() && marker->contains("version") &&
@@ -146,8 +149,7 @@ inline bool window_schema(ir::Replay const* replay) {
 // optional ordinary human R. Return the exact continuity insertion point;
 // this is a wire-layout check, not authority over an active turn.
 inline std::optional<std::size_t>
-ordinary_successor_layout(ir::FrozenInput const input,
-                          std::optional<HistoryAdmission> admission = {}) {
+ordinary_successor_layout(ir::FrozenInput const input, std::optional<HistoryAdmission> admission) {
     if (!input)
         return {};
     std::size_t fixed = 0;
@@ -182,6 +184,9 @@ ordinary_successor_layout(ir::FrozenInput const input,
             }
         }
     return fixed;
+}
+inline std::optional<std::size_t> ordinary_successor_layout(ir::FrozenInput input) {
+    return ordinary_successor_layout(input, {});
 }
 // A detached compact request replays closed tool exchanges as data. The
 // selected endpoint owns modality admission, including vision support.

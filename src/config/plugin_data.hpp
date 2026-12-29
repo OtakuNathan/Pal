@@ -77,9 +77,13 @@ inline Status failure(int code) {
     auto primary = code & 0xff;
     return {primary == SQLITE_BUSY || primary == SQLITE_LOCKED ? Code::busy : Code::storage, code};
 }
-inline bool text(std::string_view value, bool required = true) {
+inline bool text(std::string_view value, bool required) {
     return (!required || !value.empty()) && value.find('\0') == value.npos;
 }
+inline bool text(std::string_view value) {
+    return text(value, true);
+}
+
 inline bool preference_key(std::string_view key) {
     for (auto prefix : {std::string_view("plugin.enabled:"), std::string_view("plugin.retained:")})
         if (key.starts_with(prefix) && text(key.substr(prefix.size())))
@@ -124,7 +128,7 @@ class Owner final {
     using Param = std::variant<std::string, int, std::nullptr_t>;
     using Params = std::vector<Param>;
     static std::variant<sqlite::Statement, Status> prepare(sqlite3* db, std::string sql,
-                                                           Params values = {}) {
+                                                           Params values) {
         sqlite3_stmt* raw = nullptr;
         auto code = sqlite3_prepare_v2(db, sql.c_str(), -1, &raw, nullptr);
         sqlite::Statement statement(raw);
@@ -158,7 +162,7 @@ class Owner final {
             return failure(code);
         return db;
     }
-    static Reply query(sqlite3* db, std::string where, Params values = {}) {
+    static Reply query(sqlite3* db, std::string where, Params values) {
         auto prepared = prepare(db,
                                 std::string("SELECT ") + columns + " FROM plugin_bundles " + where +
                                     " ORDER BY plugin_id COLLATE BINARY",
@@ -213,7 +217,7 @@ class Owner final {
         auto code = sqlite3_step(stmt.get());
         return code == SQLITE_DONE ? Status{} : failure(code);
     }
-    static Reply rollback(sqlite3* db, Reply result, bool commit_attempted = false) {
+    static Reply rollback(sqlite3* db, Reply result, bool commit_attempted) {
         if (sqlite3_get_autocommit(db)) {
             result.status.extent = commit_attempted ? Extent::unknown : Extent::rolled_back;
             return result;
@@ -227,13 +231,14 @@ class Owner final {
         }
         return result;
     }
-    template <class Work> static Reply transaction(sqlite3* db, Work work) {
+    template <class Work, class... Args>
+    static Reply transaction(sqlite3* db, Work work, Args... args) {
         auto code = sqlite3_exec(db, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr);
         if (code != SQLITE_OK)
             return {failure(code)};
-        auto result = work();
+        auto result = work(transfer::move(args)...);
         if (!result.status.ok())
-            return rollback(db, transfer::move(result));
+            return rollback(db, transfer::move(result), false);
         code = sqlite3_exec(db, "COMMIT", nullptr, nullptr, nullptr);
         if (code != SQLITE_OK)
             return rollback(db, Reply{failure(code)}, true);
@@ -243,13 +248,13 @@ class Owner final {
     static Reply update(sqlite3* db, std::string id, std::string sql, Params values) {
         return transaction(
             db,
-            [db, id = transfer::move(id), sql = transfer::move(sql),
-             values = transfer::move(values)]() mutable -> Reply {
-                if (auto status = execute(db, std::exchange(sql, {}), std::exchange(values, {}));
+            [db, id = transfer::move(id)](std::string sql, Params values) -> Reply {
+                if (auto status = execute(db, transfer::move(sql), transfer::move(values));
                     !status.ok())
                     return {status};
                 return query(db, "WHERE plugin_id=?1", {id});
-            });
+            },
+            transfer::move(sql), transfer::move(values));
     }
 
   public:
@@ -264,7 +269,7 @@ class Owner final {
         auto db = std::get<sqlite::Database>(transfer::move(candidate));
         auto settings = prepare(
             db.get(),
-            "SELECT setting_key,setting_value,updated_at FROM pal_runtime_settings LIMIT 0");
+            "SELECT setting_key,setting_value,updated_at FROM pal_runtime_settings LIMIT 0", {});
         if (auto* error = std::get_if<Status>(&settings))
             return *error;
         return {};
@@ -278,13 +283,13 @@ class Owner final {
             return *error;
         auto db = std::get<sqlite::Database>(transfer::move(candidate));
         // Validate the existing declared schema without creating or modifying it.
-        auto first =
-            prepare(db.get(), std::string("SELECT ") + columns + " FROM plugin_bundles LIMIT 0");
+        auto first = prepare(db.get(),
+                             std::string("SELECT ") + columns + " FROM plugin_bundles LIMIT 0", {});
         if (auto* error = std::get_if<Status>(&first))
             return *error;
         auto second = prepare(
             db.get(),
-            "SELECT setting_key,setting_value,updated_at FROM pal_runtime_settings LIMIT 0");
+            "SELECT setting_key,setting_value,updated_at FROM pal_runtime_settings LIMIT 0", {});
         if (auto* error = std::get_if<Status>(&second))
             return *error;
         return {};
@@ -353,8 +358,8 @@ class Owner final {
             auto work = [raw = db.get(), id = transfer::move(id),
                          expected_path = transfer::move(expected_path), forget]() -> Reply {
                 auto found = prepare(
-                    raw,
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='plugin_bundles'");
+                    raw, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='plugin_bundles'",
+                    {});
                 if (auto* error = std::get_if<Status>(&found))
                     return {*error};
                 auto statement = std::get<sqlite::Statement>(transfer::move(found));
@@ -393,7 +398,7 @@ class Owner final {
                     using T = decltype(value);
 
                     if constexpr (std::is_same_v<T, List>) {
-                        return query(raw, value.enabled_only ? "WHERE enabled=1" : "");
+                        return query(raw, value.enabled_only ? "WHERE enabled=1" : "", {});
                     } else if constexpr (std::is_same_v<T, PreferenceGet> ||
                                          std::is_same_v<T, PreferenceSet> ||
                                          std::is_same_v<T, PreferenceDelete>) {
@@ -500,7 +505,7 @@ class Owner final {
     };
 
   public:
-    Reply installation(std::string id, std::string expected_path, bool forget = false) {
+    Reply installation(std::string id, std::string expected_path, bool forget) {
         if (!text(id) || !text(expected_path))
             return {{Code::invalid}};
         auto candidate = open();
@@ -510,6 +515,10 @@ class Owner final {
         return Session{transfer::move(db)}.installation(transfer::move(id),
                                                         transfer::move(expected_path), forget);
     }
+    Reply installation(std::string id, std::string expected_path) {
+        return installation(transfer::move(id), transfer::move(expected_path), false);
+    }
+
     Reply apply(Command command) {
         auto candidate = open();
         if (auto* error = std::get_if<Status>(&candidate))

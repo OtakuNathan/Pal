@@ -15,7 +15,7 @@ namespace pal::native_v1::bootstrap {
 struct InstalledLanguageReady {
     std::optional<LanguageComposition> language;
     InstalledOwnerRoster owners;
-    std::unique_ptr<LanguagePortFactory> tool_ports{};
+    port::Owner<LanguagePortFactory> tool_ports{};
 };
 using InstalledLanguagePlan = std::variant<InstalledLanguageReady, InstalledLanguageFailure>;
 
@@ -23,7 +23,7 @@ using InstalledLanguagePlan = std::variant<InstalledLanguageReady, InstalledLang
 // declarations only; no module import or provider effect is allowed here.
 inline InstalledLanguagePlan
 installed_language_plan(std::string root, lease::access::shared_access<RuntimeRootLease const> hold,
-                        std::unique_ptr<LanguagePortFactory> ports) {
+                        port::Owner<LanguagePortFactory> ports) {
     namespace p = config::plugins;
     if (!hold->matches(root))
         return InstalledLanguageFailure{InstalledLanguageStage::root};
@@ -97,7 +97,7 @@ installed_language_plan(std::string root, lease::access::shared_access<RuntimeRo
         return InstalledLanguageFailure{InstalledLanguageStage::cleanup, code};
     }
     std::optional<LanguageComposition> result;
-    std::unique_ptr<LanguagePortFactory> tool_ports;
+    port::Owner<LanguagePortFactory> tool_ports;
     if (!channel_ports.empty() || !memory_ports.empty()) {
         if (!ports)
             return InstalledLanguageFailure{InstalledLanguageStage::language_unavailable};

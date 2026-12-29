@@ -52,8 +52,26 @@ inline std::optional<UserInput> fixture_input(FixtureCorpus const& corpus, std::
 // signaling the driver. A failed/overflowed writer cannot finalize as complete.
 // Record the verified corpus digest with evidence.
 // Restart repairs interrupted context through existing restore; no tool dispatch.
-class PythonEdge : public EffectPort {
+class PythonEdge {
+    EffectPort* (*const port_)(PythonEdge*) noexcept;
+
+  protected:
+    template <class Session>
+    explicit PythonEdge(std::in_place_type_t<Session>) noexcept
+        : port_([](PythonEdge* self) noexcept -> EffectPort* {
+              return &static_cast<Session*>(self)->effects_;
+          }) {}
+
   public:
+    auto bind_effects() {
+        return port_(this)->bind_effects();
+    }
+    Enqueue submit(Effect value) noexcept {
+        return port_(this)->submit(transfer::move(value));
+    }
+    void cancel_generation(Ticket ticket) noexcept {
+        port_(this)->cancel_generation(transfer::move(ticket));
+    }
     static std::unique_ptr<PythonEdge> open(EdgeConfig const&);
     // Driver forwards every native Observer record once while its Trace is valid.
     // Bounded, nonblocking on the FF loop; account for any loss as incomplete
@@ -69,7 +87,7 @@ class PythonEdge : public EffectPort {
     // requests, ordered schemas/replay/prefix and cache-routing inputs before I/O,
     // per-call issue/result records and local vs remote outcomes in evidence_dir.
     virtual EdgeClose close_and_join() = 0;
-    ~PythonEdge() override = default; // concrete destructor also joins
+    virtual ~PythonEdge() = default; // concrete destructor also joins
 };
 
 } // namespace pal::native_v1

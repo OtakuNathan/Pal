@@ -2,9 +2,11 @@
 #include <uv.h>
 #include <cstdio>
 using namespace pal::native_v1::memory::ollama;
+namespace port = pal::native_v1::port;
+namespace transfer = pal::native_v1::transfer;
 namespace h = pal::native_v1::http;
-struct Reply final : Completion {
-    void finish(PoolAccess pool, Outcome result) noexcept override {
+struct Reply final {
+    void finish(PoolAccess pool, Outcome result) noexcept {
         if (auto rows = std::get_if<Vectors>(&result)) {
             if (rows->empty())
                 std::puts("empty");
@@ -28,8 +30,8 @@ struct Reply final : Completion {
         pool->shutdown();
     }
 };
-struct Routed final : RouteReply {
-    void finish(PoolAccess pool, Delivery value) noexcept override {
+struct Routed final {
+    void finish(PoolAccess pool, Delivery value) noexcept {
         auto candidates = value.routes.candidates(Clock::now());
         if (value.failures.size() != 1 || value.failures.front().index != 0 ||
             value.routes.targets.size() != 2)
@@ -63,17 +65,17 @@ int main(int argc, char** argv) {
         batch.digest.reset();
     if (mode == "remote_only" || mode == "fallback") {
         pal::native_v1::config::RuntimeConfig config;
-        config.embedding_ollama_remote_base_urls = {batch.endpoint.base_url + "/stale",
-                                                    batch.endpoint.base_url + "/stale/"};
-        config.embedding_ollama_local_base_url = batch.endpoint.base_url + "/good";
-        auto plan = routes(std::move(config), mode == "remote_only");
+        config.embedding_ollama_remote_base_urls.assign(
+            {batch.endpoint.base_url + "/stale", batch.endpoint.base_url + "/stale/"});
+        config.embedding_ollama_local_base_url.assign(batch.endpoint.base_url + "/good");
+        auto plan = routes(transfer::move(config), mode == "remote_only");
         if (!std::holds_alternative<Routes>(plan))
             return 5;
-        submit(lease::access::make_rw(*initialized.pool), std::get<Routes>(std::move(plan)),
-               std::move(batch.texts), batch.digest, 2, std::make_unique<Routed>());
+        submit(lease::access::make_rw(*initialized.pool), std::get<Routes>(transfer::move(plan)),
+               std::exchange(batch.texts, {}), batch.digest, 2, port::make<RouteReply, Routed>());
     } else
-        submit(lease::access::make_rw(*initialized.pool), std::move(batch),
-               std::make_unique<Reply>());
+        submit(lease::access::make_rw(*initialized.pool), transfer::move(batch),
+               port::make<Completion, Reply>());
     if (mode == "shutdown")
         initialized.pool->shutdown();
     uv_run(&loop, UV_RUN_DEFAULT);

@@ -150,10 +150,10 @@ enum class ReconcileStage {
 };
 struct ReconcileReceipt {
     ReconcileStage stage{};
-    Receipt receipt;
-    std::vector<DailyReceipt> joined;
-    PlanReceipt legacy;
-    archive_range::MembershipReceipt membership;
+    Receipt receipt{};
+    std::vector<DailyReceipt> joined{};
+    PlanReceipt legacy{};
+    archive_range::MembershipReceipt membership{};
     [[nodiscard]] bool complete() const noexcept {
         return stage == ReconcileStage::complete && receipt.code == Code::ok && !receipt.system &&
                !receipt.cleanup;

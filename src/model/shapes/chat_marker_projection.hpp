@@ -75,7 +75,7 @@ class ChatMarkerWriter {
         return {};
     }
     ShapeStatus existing(std::span<http::UploadChunk const> chunks,
-                         std::span<ChatMarkerSite const> sites = {}) {
+                         std::span<ChatMarkerSite const> sites) {
         if (auto error = flush())
             return error;
         auto base = chunks_.borrow_ro()->size();
@@ -102,8 +102,7 @@ class ChatMarkerWriter {
         return {};
     }
     ShapeStatus row(ir::Json* raw, std::size_t item, std::span<MarkerPath const> candidates,
-                    ItemSeam const* seam = nullptr,
-                    std::span<ChatMarkerSite const> seam_sites = {}) {
+                    ItemSeam const* seam, std::span<ChatMarkerSite const> seam_sites) {
         if (!seam) {
             normalize_chat_marker_row(raw);
             return append_marker_item(raw, candidates, &pending_, &offsets_);
@@ -146,7 +145,7 @@ class ChatMarkerWriter {
                 if (!it->is_string() || !seam_sites.empty())
                     return invalid_shape_request("chat marker string seam type");
                 text("[{\"type\":\"text\",\"text\":\"");
-                if (auto error = existing(seam->frozen))
+                if (auto error = existing(seam->frozen, {}))
                     return error;
                 auto encoded = dump_wire(&*it);
                 if (std::holds_alternative<Failure>(encoded))
@@ -154,7 +153,7 @@ class ChatMarkerWriter {
                 auto const* value = &std::get<0>(encoded);
                 text(std::string_view(*value).substr(1, value->size() - 2));
                 if (seam->trailing)
-                    if (auto error = existing(std::span(&*seam->trailing, 1)))
+                    if (auto error = existing(std::span(&*seam->trailing, 1), {}))
                         return error;
                 text("\"}");
                 if (std::binary_search(candidates.begin(), candidates.end(),
@@ -310,8 +309,7 @@ class ChatMarkerProjection {
     ChatMarkerProjection(MarkerPolicy policy, StrategyAccess strategy) noexcept
         : index_(policy, transfer::move(strategy)) {}
     void observe(ir::MessageView message, std::optional<MarkerPath> last,
-                 std::optional<MarkerPath> continuity = {},
-                 std::optional<ir::Region> region_override = {}) {
+                 std::optional<MarkerPath> continuity, std::optional<ir::Region> region_override) {
         index_.observe(message, last, continuity, region_override);
     }
     MarkerPolicy policy() const noexcept {

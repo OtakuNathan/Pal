@@ -1,4 +1,6 @@
 #pragma once
+#include "../include/pal_native/stdio_line.hpp"
+#include "pal_native/interop/uv/thread/start.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "read_values.hpp"
 #include "pal_native/thread_affinity.hpp"
@@ -63,8 +65,8 @@ class ReadLane final {
     bool on_consumer() const noexcept {
         return consumer_.here();
     }
-    static void entry(void* raw) noexcept {
-        static_cast<ReadLane*>(raw)->run();
+    static void entry(ReadLane* self) noexcept {
+        self->run();
     }
     void run() noexcept {
         owner_.emplace();
@@ -100,7 +102,8 @@ class ReadLane final {
             if (executor_)
                 executor_->close();
             if (auto error = uv_thread_join(&thread_); error != 0) {
-                std::fprintf(stderr, "native identity FF thread join failed (%d)\n", error);
+                stdio::line(stderr, {"native identity FF thread join failed (",
+                                     std::to_string(error), ")"});
                 std::terminate();
             }
             started_ = false;
@@ -117,7 +120,7 @@ class ReadLane final {
             init_.emplace(status);
             return;
         }
-        if (auto error = uv_thread_create(&thread_, entry, this); error != 0) {
+        if (auto error = interop::start_thread<ReadLane, entry>(&thread_, this); error != 0) {
             init_->system = error;
             return;
         }
@@ -154,7 +157,7 @@ class ReadLane final {
         if (!admission.failure.ok())
             return admission;
         auto ticket = admission.ticket;
-        Task task{[this, ticket, operation]() mutable noexcept {
+        Task task{[this, ticket, operation]() noexcept {
             receipts_.complete(ticket, owner_->apply(operation));
         }};
         if (executor_->try_dispatch_batch(&task, 1) != 1)

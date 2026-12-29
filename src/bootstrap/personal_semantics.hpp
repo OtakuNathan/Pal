@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/sqlite/config/options.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "pal_native/json_values.hpp"
@@ -249,7 +250,7 @@ class Store {
         auto code = sqlite3_open_v2(path_.c_str(), &db, flags, nullptr);
         db_.reset(db);
         if (code != SQLITE_OK || sqlite3_busy_timeout(db, sqlite_busy_ms) != SQLITE_OK ||
-            sqlite3_db_config(db, SQLITE_DBCONFIG_TRUSTED_SCHEMA, 0, nullptr) != SQLITE_OK ||
+            interop::distrust_schema(db) != SQLITE_OK ||
             !exec(
                 "CREATE TABLE IF NOT EXISTS personal_semantic_profile ("
                 "singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision INTEGER NOT NULL, "

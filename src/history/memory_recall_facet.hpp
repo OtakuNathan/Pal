@@ -1,4 +1,6 @@
 #pragma once
+#include "../include/pal_native/completion_port.hpp"
+#include "../include/pal_native/submission_port.hpp"
 #include <optional>
 #include <memory>
 struct uv_loop_s;
@@ -16,15 +18,7 @@ struct FacetReply {
     bool accepted{};
     std::string provider, hits, metadata, diagnostic;
 };
-class Reply {
-  public:
-    virtual void finish(FacetReply) noexcept = 0;
-    virtual ~Reply() = default;
-};
-class Operation {
-  public:
-    // Borrowed only for synchronous libuv registration on the FF worker.
-    virtual void start(uv_loop_s*, Query, std::unique_ptr<Reply>) noexcept = 0;
-    virtual ~Operation() = default;
-};
+using Reply = port::Completion<FacetReply>;
+// The loop is borrowed for synchronous registration on the FF worker.
+using Operation = port::Submission<uv_loop_s*, Query, port::Owner<Reply>>;
 }

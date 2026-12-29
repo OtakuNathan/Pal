@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "generation_import.hpp"
 #include "catalogue_metadata.hpp"
@@ -65,22 +66,22 @@ struct Files {
     Descriptor root, memory, generations, directory, reader, writer;
     std::string path;
     int open(std::string base, std::string id, bool create) {
-        root.reset(
-            Descriptor(::open(base.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
+        root.reset(Descriptor(::pal::native_v1::posix::open_file(
+            base.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
         if (!root.valid())
             return errno;
-        memory.reset(Descriptor(
-            ::openat(root.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
+        memory.reset(Descriptor(::pal::native_v1::posix::open_at(
+            root.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
         if (!memory.valid())
             return errno;
-        generations.reset(Descriptor(::openat(memory.get(), "generations",
-                                              O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
+        generations.reset(Descriptor(::pal::native_v1::posix::open_at(
+            memory.get(), "generations", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
         if (!generations.valid())
             return errno;
         if (create && ::mkdirat(generations.get(), id.c_str(), 0700) && errno != EEXIST)
             return errno;
-        directory.reset(Descriptor(::openat(generations.get(), id.c_str(),
-                                            O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
+        directory.reset(Descriptor(::pal::native_v1::posix::open_at(
+            generations.get(), id.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
         if (!directory.valid())
             return errno;
         path.assign(base + "/memory/generations/" + id + "/memory.sqlite3");
@@ -89,7 +90,7 @@ struct Files {
         return 0;
     }
     int lock(Descriptor* value, char const* name, bool exclusive, bool create) {
-        value->reset(Descriptor(::openat(
+        value->reset(Descriptor(::pal::native_v1::posix::open_at(
             directory.get(), name,
             (create ? O_RDWR | O_CREAT : O_RDONLY) | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600)));
         if (!value->valid())
@@ -115,8 +116,8 @@ struct Files {
             destination.find('\0') != destination.npos)
             return EINVAL;
         auto parent = destination.substr(0, slash);
-        directory.reset(
-            Descriptor(::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
+        directory.reset(Descriptor(::pal::native_v1::posix::open_file(
+            parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
         if (!directory.valid())
             return errno;
         path.assign(transfer::move(destination));
@@ -521,7 +522,7 @@ inline int replay(sqlite3* source, sqlite3* dest, std::uint64_t after, std::uint
 enum class Workspace { file, private_preview };
 inline Receipt run(std::string root, unsigned action, std::string source_id,
                    std::string candidate_id, std::uint64_t after, std::string stamp,
-                   Workspace layout = Workspace::file) {
+                   Workspace layout) {
     using namespace detail;
     struct Transaction {
         Receipt result;
@@ -530,7 +531,7 @@ inline Receipt run(std::string root, unsigned action, std::string source_id,
         sqlite::Database source, candidate;
         bool candidate_commit = false, catalogue_commit = false, candidate_mutation = false,
              catalogue_mutation = false;
-        Receipt finish(Stage stage, int system = 0, int code = 0) {
+        Receipt finish(Stage stage, int system, int code) {
             result.stage = stage;
             result.system = system;
             result.sqlite = code;
@@ -563,6 +564,10 @@ inline Receipt run(std::string root, unsigned action, std::string source_id,
                 result.stage = Stage::cleanup;
             return std::exchange(result, {});
         }
+        Receipt finish(Stage stage, int system) {
+            return finish(transfer::move(stage), system, 0);
+        }
+
     } tx;
     if (root.empty() || root.find('\0') != root.npos || !identifier(source_id) ||
         action > static_cast<unsigned>(Operation::workspace_snapshot))
@@ -653,20 +658,22 @@ inline Receipt run(std::string root, unsigned action, std::string source_id,
             if (code != SQLITE_OK || tx.result.crypto)
                 return tx.finish(Stage::digest, 0, code);
         }
-        return tx.finish(Stage::complete);
+        return tx.finish(Stage::complete, 0, 0);
     }
     if (snapshot) {
         auto name = workspace && !preview ? "source.sqlite3" : "memory.sqlite3";
-        Descriptor file(::openat(tx.candidate_files.directory.get(), name,
-                                 O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
+        Descriptor file(::pal::native_v1::posix::open_at(
+            tx.candidate_files.directory.get(), name,
+            O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
         if (file.valid())
             tx.result.created = true;
         else if (workspace && !preview && errno == EEXIST) {
             // Dreaming can recapture the same private run after a source change.
             // SQLite backup replaces its own committed private database, not
             // the registered generation. An alias to the source is refused.
-            file.reset(Descriptor(::openat(tx.candidate_files.directory.get(), name,
-                                           O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)));
+            file.reset(Descriptor(
+                ::pal::native_v1::posix::open_at(tx.candidate_files.directory.get(), name,
+                                                 O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)));
             if (!file.valid())
                 return tx.finish(Stage::generation, errno);
             struct stat target{}, origin{};
@@ -744,6 +751,12 @@ inline Receipt run(std::string root, unsigned action, std::string source_id,
         return tx.finish(Stage::commit, 0, code);
     tx.result.candidate = Extent::committed;
     tx.candidate_commit = false;
-    return tx.finish(Stage::complete);
+    return tx.finish(Stage::complete, 0, 0);
 }
+inline Receipt run(std::string root, unsigned action, std::string source_id,
+                   std::string candidate_id, std::uint64_t after, std::string stamp) {
+    return run(transfer::move(root), action, transfer::move(source_id),
+               transfer::move(candidate_id), after, transfer::move(stamp), Workspace::file);
+}
+
 }

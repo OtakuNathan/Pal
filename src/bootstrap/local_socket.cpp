@@ -1,3 +1,6 @@
+#include "../include/pal_native/stdio_line.hpp"
+#include "../include/pal_native/interop/posix/open/flags.hpp"
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/drain.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include <utility>
@@ -32,8 +35,8 @@ using Json = ir::Json;
 constexpr std::size_t max_peers = 8, max_wire = 16 * 1024 * 1024, max_preview = 64 * 1024;
 constexpr std::uint64_t write_timeout_ms = 5000;
 bool configure_socket(int fd) noexcept {
-    auto flags = ::fcntl(fd, F_GETFL);
-    if (flags < 0 || ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) || ::fcntl(fd, F_SETFD, FD_CLOEXEC))
+    auto flags = posix::file_flags(fd);
+    if (flags < 0 || !posix::set_flags(fd, flags | O_NONBLOCK) || !posix::close_on_exec(fd))
         return false;
 #ifdef SO_NOSIGPIPE
     int enabled = 1;
@@ -143,7 +146,7 @@ class SocketReplyOutbox {
         }
         return result;
     }
-    void finish(LocalDeliveryCode code, int system = 0) noexcept {
+    void finish(LocalDeliveryCode code, int system) noexcept {
         if (phase_.state() != S::Writing)
             std::terminate();
         auto cleanup = disarm();
@@ -198,7 +201,7 @@ class SocketReplyOutbox {
             return;
         }
         if (offset_ == current_->bytes.size())
-            finish(LocalDeliveryCode::ok);
+            finish(LocalDeliveryCode::ok, 0);
         else
             arm();
     }
@@ -218,13 +221,13 @@ class SocketReplyOutbox {
             return false;
         }
         poll_init_ = true;
-        poll_.data = this;
+        uv_handle_set_data(interop::uv_handle(&poll_), this);
         if (uv_timer_init(loop_, &timer_)) {
             move<E::Fail>();
             return false;
         }
         timer_init_ = true;
-        timer_.data = this;
+        uv_handle_set_data(interop::uv_handle(&timer_), this);
         move<E::Start>();
         return true;
     }
@@ -234,8 +237,7 @@ class SocketReplyOutbox {
     [[nodiscard]] bool pending() const noexcept {
         return phase_.state() == S::Writing || receipt_.has_value() || !terminals_.empty();
     }
-    LocalDeliveryAdmission begin(HumanReplyRoute route, WireBatch bytes,
-                                 LocalDeliveryKind kind = LocalDeliveryKind::terminal) {
+    LocalDeliveryAdmission begin(HumanReplyRoute route, WireBatch bytes, LocalDeliveryKind kind) {
         if (!terminals_.empty())
             return {LocalDeliveryCode::busy, route, 0, kind};
         return start_write(route, transfer::move(bytes), kind);
@@ -259,7 +261,8 @@ class SocketReplyOutbox {
         auto result = uv_timer_start(
             &timer_,
             [](uv_timer_t* handle) {
-                static_cast<SocketReplyOutbox*>(handle->data)->finish(LocalDeliveryCode::timeout);
+                static_cast<SocketReplyOutbox*>(handle->data)
+                    ->finish(LocalDeliveryCode::timeout, 0);
             },
             write_timeout_ms, 0);
         if (result)
@@ -331,7 +334,7 @@ class SocketReplyOutbox {
             current_.reset();
         return receipt;
     }
-    void begin_close(std::function<void()> wake = {}) noexcept {
+    void begin_close(std::function<void()> wake) noexcept {
         if (phase_.state() == S::Closed || phase_.state() == S::Closing)
             return;
         lease::access::make_rw(close_wake_).assign(transfer::move(wake));
@@ -365,7 +368,7 @@ class SocketReplyOutbox {
         return close_ok_;
     }
     bool close() noexcept {
-        begin_close();
+        begin_close({});
         for (;;) {
             if (auto joined = finish_close())
                 return *joined;
@@ -383,8 +386,8 @@ struct ConfigurationRequest {
     std::string id;
     ConfigurationQuery query;
     std::optional<model::cache_configuration::Patch> cache;
-    std::optional<memory::index_refresh::Request> refresh;
-    std::optional<memory::l3_inventory::SwapStatusQuery> swap;
+    std::optional<memory::index_refresh::Request> refresh{};
+    std::optional<memory::l3_inventory::SwapStatusQuery> swap{};
     std::optional<ProviderLifecycleRequest> provider{};
 };
 struct SessionReady {};
@@ -621,7 +624,7 @@ struct Peer {
     std::optional<HumanImmediateControl> deferred_control;
     Peer(uv_loop_t* loop, int source, std::uint64_t id)
         : fd(source), scope(id), ingress(loop, InputFormat::frames), outbox(loop, source) {}
-    void begin_close(std::function<void()> wake = {}) noexcept {
+    void begin_close(std::function<void()> wake) noexcept {
         outbox.begin_close(wake);
         ingress.begin_close(transfer::move(wake));
     }
@@ -645,7 +648,7 @@ struct Peer {
         return closed_;
     }
     [[nodiscard]] bool close() noexcept {
-        begin_close();
+        begin_close({});
         // Only detached/legacy destruction may drive the input loop here.
         bool ok = outbox.close();
         ok = ingress.close() && ok;
@@ -701,21 +704,25 @@ class LocalFramedSocket {
         if (!phase_.dispatch<event>())
             std::terminate();
     }
-    void fail(char const* reason = "socket", int code = 0,
-              std::source_location site = std::source_location::current()) noexcept {
+    void fail(char const* reason, int code, std::source_location site) noexcept {
         if (phase_.state() != S::Failed)
-            std::fprintf(stderr, "native socket failure reason=%s code=%d line=%u\n", reason, code,
-                         static_cast<unsigned>(site.line()));
+            stdio::line(stderr,
+                        {"native socket failure reason=", reason, " code=", std::to_string(code),
+                         " line=", std::to_string(static_cast<unsigned>(site.line()))});
         if (phase_.state() == S::Reading && uv_poll_stop(&poll_))
             std::terminate();
         if (phase_.state() != S::Failed)
             move<E::Fail>();
     }
+    void fail() noexcept {
+        return fail("socket", 0, std::source_location::current());
+    }
+
     void arm() noexcept {
         if (uv_poll_start(&poll_, UV_READABLE, [](uv_poll_t* h, int status, int) {
                 auto* self = static_cast<LocalFramedSocket*>(h->data);
                 if (status < 0) {
-                    self->fail("poll", status);
+                    self->fail("poll", status, std::source_location::current());
                     return;
                 }
                 if (uv_poll_stop(h))
@@ -766,7 +773,7 @@ class LocalFramedSocket {
             } while (fd < 0 && errno == EINTR);
             if (fd < 0) {
                 if (errno != EAGAIN && errno != EWOULDBLOCK) {
-                    fail("accept", errno);
+                    fail("accept", errno, std::source_location::current());
                     return;
                 }
                 move<E::Resume>();
@@ -815,8 +822,11 @@ class LocalFramedSocket {
     }
 
   public:
-    explicit LocalFramedSocket(uv_loop_t* loop, SocketProfile profile, std::uint64_t slot = 0)
+    explicit LocalFramedSocket(uv_loop_t* loop, SocketProfile profile, std::uint64_t slot)
         : loop_(loop), profile_(profile), scope_(slot << human_scope_bits) {}
+    LocalFramedSocket(uv_loop_t* loop, SocketProfile profile)
+        : LocalFramedSocket(loop, transfer::move(profile), 0) {}
+
     ~LocalFramedSocket() {
         if (!close())
             std::fputs("native local socket cleanup failed\n", stderr);
@@ -824,7 +834,7 @@ class LocalFramedSocket {
     [[nodiscard]] bool fresh() const noexcept {
         return phase_.state() == S::Fresh;
     }
-    bool start(std::string root, std::optional<std::string> binding = {}) {
+    bool start(std::string root, std::optional<std::string> binding) {
         if (phase_.state() != S::Fresh || !loop_)
             return false;
         std::error_code ec;
@@ -838,8 +848,8 @@ class LocalFramedSocket {
             return false;
         }
         if (profile_ == SocketProfile::configuration) {
-            persistence::Descriptor base(
-                ::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+            persistence::Descriptor base(::pal::native_v1::posix::open_file(
+                root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
             if (!base.valid()) {
                 fail();
                 return false;
@@ -893,7 +903,7 @@ class LocalFramedSocket {
             return false;
         }
         initialized_ = true;
-        poll_.data = this;
+        uv_handle_set_data(interop::uv_handle(&poll_), this);
         move<E::Start>();
         arm();
         return phase_.state() == S::Reading;
@@ -952,7 +962,7 @@ class LocalFramedSocket {
         return value;
     }
     LocalDeliveryAdmission enqueue(Peer* peer, HumanReplyRoute route, std::string id,
-                                   std::vector<Json> frames, WireBatch joined = {}) {
+                                   std::vector<Json> frames, WireBatch joined) {
         auto packed = encode_batch(profile_, transfer::move(id), transfer::move(frames));
         if (auto* error = std::get_if<LocalDeliveryCode>(&packed))
             return {*error, route};
@@ -963,9 +973,14 @@ class LocalFramedSocket {
             bytes.insert(bytes.begin(), joined.begin(), joined.end());
         }
         if (peer->outbox.available())
-            return peer->outbox.begin(route, transfer::move(bytes));
+            return peer->outbox.begin(route, transfer::move(bytes), LocalDeliveryKind::terminal);
         return peer->outbox.append_terminal(route, transfer::move(bytes));
     }
+    LocalDeliveryAdmission enqueue(Peer* peer, HumanReplyRoute route, std::string id,
+                                   std::vector<Json> frames) {
+        return enqueue(peer, transfer::move(route), transfer::move(id), transfer::move(frames), {});
+    }
+
     bool control_cards() const noexcept {
         return outstanding_ && control_cards_;
     }
@@ -1073,7 +1088,7 @@ class LocalFramedSocket {
     }
     std::optional<LocalImmediateRequest> take_immediate(bool interrupt_allowed, bool side_allowed,
                                                         HumanImmediateResolver resolver,
-                                                        bool group_busy = false) {
+                                                        bool group_busy) {
         if ((!group_busy && !outstanding_ && !side_route_) || immediate_route_)
             return {};
         accept_ready();
@@ -1277,8 +1292,9 @@ class LocalFramedSocket {
                 // share its terminal write and physical receipt, with distinct IDs.
                 joined_ack_.insert(joined_ack_.end(), prefix->ack.begin(), prefix->ack.end());
             } else
-                results.push_back(
-                    peer->outbox.begin({peer->scope, ++request_}, std::exchange(prefix->ack, {})));
+                results.push_back(peer->outbox.begin({peer->scope, ++request_},
+                                                     std::exchange(prefix->ack, {}),
+                                                     LocalDeliveryKind::terminal));
         }
         return results;
     }
@@ -1609,50 +1625,61 @@ std::vector<Json> socket_frames(channel::HumanFrames frames) {
 }
 }
 namespace {
-class SocketHumanTransport final : public HumanPhysicalTransport {
+class SocketHumanTransport final {
+    using Slot = port::Member<HumanPhysicalTransport, SocketHumanTransport>;
+    Slot slot_{this};
     LocalFramedSocket transport_;
 
   public:
+    static port::Owner<HumanPhysicalTransport>
+    publish(std::unique_ptr<SocketHumanTransport> socket) noexcept {
+        return Slot::take<&SocketHumanTransport::slot_>(transfer::move(socket));
+    }
+    std::string auth_fields() noexcept {
+        return {};
+    }
+    bool tool_activity() const noexcept {
+        return false;
+    }
+    std::optional<HumanRouteFacts> task_default() const noexcept {
+        return {};
+    }
+    LocalDeliveryCode maintenance_notice(channel::UserRoute, MaintenanceNoticeDone) noexcept {
+        return LocalDeliveryCode::wrong_route;
+    }
+    LocalDeliveryCode cache_notice(channel::UserRoute, CacheNoticeProjection,
+                                   CacheNoticeDone) noexcept {
+        return LocalDeliveryCode::wrong_route;
+    }
     channel::SocketObservation observe() const {
         return transport_.observe();
     }
     SocketHumanTransport(uv_loop_t* loop, std::size_t index)
         : transport_(loop, SocketProfile::human, index) {}
-    bool start(std::string root, std::optional<std::string> binding) noexcept override {
+    bool start(std::string root, std::optional<std::string> binding) noexcept {
         return transport_.start(transfer::move(root), transfer::move(binding));
     }
-    bool interaction_capable() const noexcept override {
-        return true;
+    ChannelCapabilities capabilities() const noexcept {
+        return transport_.control_cards() ? ChannelCapabilities::interaction | control_cards
+                                          : ChannelCapabilities::interaction;
     }
-    bool control_panel_capable() const noexcept override {
-        return transport_.control_cards();
-    }
-    bool model_menu_capable() const noexcept override {
-        return transport_.control_cards();
-    }
-    bool model_confirmation_capable() const noexcept override {
-        return transport_.control_cards();
-    }
-    bool reset_confirmation_capable() const noexcept override {
-        return transport_.control_cards();
-    }
-    bool ready() const noexcept override {
+    bool ready() const noexcept {
         return transport_.ready();
     }
-    IngressFence fence(bool pause) noexcept override {
+    IngressFence fence(bool pause) noexcept {
         return transport_.fence(pause);
     }
-    bool reserved() const noexcept override {
+    bool reserved() const noexcept {
         return transport_.reserved();
     }
-    std::size_t buffered_messages() const noexcept override {
+    std::size_t buffered_messages() const noexcept {
         return transport_.buffered_messages();
     }
     std::vector<LocalDeliveryAdmission> interject(HumanReplyRoute route, InterjectionAccess port,
-                                                  std::size_t credits) noexcept override {
+                                                  std::size_t credits) noexcept {
         return transport_.interject(route, transfer::move(port), credits);
     }
-    LocalSocketInput take() noexcept override {
+    LocalSocketInput take() noexcept {
         return std::visit(
             [](auto value) -> LocalSocketInput {
                 if constexpr (std::is_same_v<decltype(value), LocalConfigurationMessage>)
@@ -1662,48 +1689,47 @@ class SocketHumanTransport final : public HumanPhysicalTransport {
             },
             transport_.take());
     }
-    std::optional<LocalImmediateRequest>
-    take_immediate(bool interrupt, bool side, HumanImmediateResolver resolver) noexcept override {
+    std::optional<LocalImmediateRequest> take_immediate(bool interrupt, bool side,
+                                                        HumanImmediateResolver resolver) noexcept {
         return transport_.take_immediate(interrupt, side, transfer::move(resolver), true);
     }
     LocalDeliveryAdmission deliver(HumanReplyRoute route, std::string request,
-                                   channel::HumanFrames frames) noexcept override {
+                                   channel::HumanFrames frames) noexcept {
         return transport_.deliver(route, transfer::move(request),
                                   socket_frames(transfer::move(frames)));
     }
     LocalDeliveryAdmission deliver_immediate(HumanReplyRoute route, std::string request,
-                                             channel::HumanFrames frames) noexcept override {
+                                             channel::HumanFrames frames) noexcept {
         return transport_.deliver_immediate(route, transfer::move(request),
                                             socket_frames(transfer::move(frames)));
     }
-    LocalDeliveryAdmission present_attachment(HumanReplyRoute route,
-                                              TaskAttachment file) noexcept override {
+    LocalDeliveryAdmission present_attachment(HumanReplyRoute route, TaskAttachment file) noexcept {
         return transport_.present_attachment(route, transfer::move(file));
     }
-    bool accepts_echo() const noexcept override {
+    bool accepts_echo() const noexcept {
         return true;
     }
-    LocalDeliveryAdmission post_echo(HumanReplyRoute route, Json frame) noexcept override {
+    LocalDeliveryAdmission post_echo(HumanReplyRoute route, Json frame) noexcept {
         return transport_.present_frame(route, transfer::move(frame));
     }
     LocalDeliveryAdmission present_preview(HumanReplyRoute route,
-                                           channel::HumanFrames frames) noexcept override {
+                                           channel::HumanFrames frames) noexcept {
         return transport_.present_preview(route, socket_frames(transfer::move(frames)));
     }
-    std::optional<LocalDeliveryReceipt> take_delivery() noexcept override {
+    std::optional<LocalDeliveryReceipt> take_delivery() noexcept {
         return transport_.take_delivery();
     }
-    bool output_pending() const noexcept override {
+    bool output_pending() const noexcept {
         return transport_.output_pending();
     }
     LocalDeliveryAdmission task_notice(channel::UserRoute route, std::string id,
-                                       TaskContent content) noexcept override {
+                                       TaskContent content) noexcept {
         return transport_.task_notice(transfer::move(route), transfer::move(id),
                                       transfer::move(content));
     }
     std::optional<HumanRouteFacts> route_facts(HumanReplyRoute route, std::string endpoint,
                                                std::string request, std::string session,
-                                               bool remember) noexcept override {
+                                               bool remember) noexcept {
         session += "-" + std::to_string(route.scope);
         if (remember && !transport_.remember_session(route, session))
             return {};
@@ -1714,19 +1740,19 @@ class SocketHumanTransport final : public HumanPhysicalTransport {
                                    .dump(),
                                transfer::move(scope)};
     }
-    void close_wakeup(std::function<void()> wake) noexcept override {
+    void close_wakeup(std::function<void()> wake) noexcept {
         transport_.close_wakeup(transfer::move(wake));
     }
-    bool close_started() const noexcept override {
+    bool close_started() const noexcept {
         return transport_.close_started();
     }
-    void begin_close() noexcept override {
+    void begin_close() noexcept {
         transport_.begin_close();
     }
-    std::optional<bool> finish_close() noexcept override {
+    std::optional<bool> finish_close() noexcept {
         return transport_.finish_close();
     }
-    bool close() noexcept override {
+    bool close() noexcept {
         return transport_.close();
     }
 };
@@ -1741,7 +1767,7 @@ class LocalHumanSocket::Impl {
     using Directory = channel::HubDirectoryAccess;
     struct Slot {
         channel::PhysicalHubMount hub;
-        std::unique_ptr<HumanPhysicalTransport> transport;
+        port::Owner<HumanPhysicalTransport> transport;
         std::optional<lease::access::shared_access<SocketHumanTransport const>> socket_reader;
         struct OutputCredit {
             std::size_t preview = 0, terminal = 0;
@@ -1811,7 +1837,7 @@ class LocalHumanSocket::Impl {
         std::optional<Binding> declaration;
         std::uint64_t route_slot = 0;
         bool isolated = false; // physical generation remains attached for explicit reload
-        Slot(std::unique_ptr<HumanPhysicalTransport> value, std::string channel_kind)
+        Slot(port::Owner<HumanPhysicalTransport> value, std::string channel_kind)
             : transport(transfer::move(value)), kind(transfer::move(channel_kind)) {}
         [[nodiscard]] channel::HubReceipt lifecycle(Directory::ro_type directory) const noexcept {
             return hub.lifecycle(transfer::move(directory));
@@ -1848,10 +1874,11 @@ class LocalHumanSocket::Impl {
             if (!joined)
                 return {};
             if (!*joined || !credits.empty())
-                std::fprintf(
-                    stderr,
-                    "native channel cleanup kind=%s joined=%d credits=%zu output_pending=%d\n",
-                    kind.c_str(), int(*joined), credits.size(), int(transport->output_pending()));
+                stdio::line(stderr,
+                            {"native channel cleanup kind=", kind.c_str(),
+                             " joined=", std::to_string(int(*joined)),
+                             " credits=", std::to_string(credits.size()),
+                             " output_pending=", std::to_string(int(transport->output_pending()))});
             return hub.finish_close(directory, *joined && credits.empty(),
                                     !transport->output_pending() && credits.empty());
         }
@@ -1918,8 +1945,8 @@ class LocalHumanSocket::Impl {
     bool transport_fault_ = false;
     void transport_fault(Slot const* slot, char const* reason) noexcept {
         if (!transport_fault_)
-            std::fprintf(stderr, "native channel fault kind=%s reason=%s credits=%zu\n",
-                         slot->kind.c_str(), reason, slot->credits.size());
+            stdio::line(stderr, {"native channel fault kind=", slot->kind.c_str(), " reason=",
+                                 reason, " credits=", std::to_string(slot->credits.size())});
         transport_fault_ = true;
     }
     bool on_owner() const noexcept {
@@ -1966,7 +1993,7 @@ class LocalHumanSocket::Impl {
     }
     [[nodiscard]] std::optional<LocalHubFailure>
     add(std::string root, channel::HubIdentity identity, std::optional<std::string> binding,
-        std::unique_ptr<HumanPhysicalTransport> transport) {
+        port::Owner<HumanPhysicalTransport> transport) {
         if (!transport)
             return LocalHubFailure{LocalHubStage::transport_setup, C::unavailable};
         auto slot = std::make_unique<Slot>(transfer::move(transport), identity.kind);
@@ -1995,8 +2022,9 @@ class LocalHumanSocket::Impl {
         }
         auto socket = std::make_unique<SocketHumanTransport>(loop_, slots_.size());
         auto reader = lease::access::make_ro(std::as_const(*socket));
-        if (auto error = add(transfer::move(root), transfer::move(identity),
-                             transfer::move(binding), transfer::move(socket)))
+        if (auto error =
+                add(transfer::move(root), transfer::move(identity), transfer::move(binding),
+                    SocketHumanTransport::publish(transfer::move(socket))))
             return error;
         slots_.back()->socket_reader.emplace(transfer::move(reader));
         if (configured)
@@ -2011,8 +2039,8 @@ class LocalHumanSocket::Impl {
     Impl(uv_loop_t* loop, Directory access) : loop_(loop), directory_(transfer::move(access)) {}
     ~Impl() {
         if (auto fault = close())
-            std::fprintf(stderr, "native local channel cleanup refused at stage %u\n",
-                         static_cast<unsigned>(fault->stage));
+            stdio::line(stderr, {"native local channel cleanup refused at stage ",
+                                 std::to_string(static_cast<unsigned>(fault->stage))});
     }
     [[nodiscard]] std::optional<LocalHubFailure>
     start(std::string root, std::optional<channel::LocalSocketDeclaration> configured) {
@@ -2026,11 +2054,12 @@ class LocalHumanSocket::Impl {
     }
     [[nodiscard]] std::optional<LocalHubFailure>
     start_group(std::string root, channel::LocalSocketPlan declarations) {
-        return start_provider_group(transfer::move(root), {transfer::move(declarations), {}, 0});
+        return start_provider_group(transfer::move(root), {transfer::move(declarations), {}, 0},
+                                    {});
     }
     [[nodiscard]] std::optional<LocalHubFailure>
     start_provider_group(std::string root, channel::ConfiguredChannelPlan declarations,
-                         ExternalChannelFactory factory = {}) {
+                         ExternalChannelFactory factory) {
         if (!on_owner())
             return LocalHubFailure{LocalHubStage::discover, C::foreign_owner};
         if (!slots_.empty() || !sinks_.empty())
@@ -2154,17 +2183,15 @@ class LocalHumanSocket::Impl {
                         });
                     if (recovery && slot->transport->fence(true) == IngressFence::ready) {
                         slot->isolated = true;
-                        std::fprintf(
-                            stderr,
-                            "native channel isolated kind=%s reason=receipt_failure; reload provider\n",
-                            slot->kind.c_str());
+                        stdio::line(stderr, {"native channel isolated kind=", slot->kind.c_str(),
+                                             " reason=receipt_failure; reload provider"});
                         continue;
                     }
                     return LocalSocketError::listener_failed;
                 }
-                std::fprintf(stderr, "native channel take failed kind=%s error=%u credits=%zu\n",
-                             slot->kind.c_str(), static_cast<unsigned>(*error),
-                             slot->credits.size());
+                stdio::line(stderr, {"native channel take failed kind=", slot->kind.c_str(),
+                                     " error=", std::to_string(static_cast<unsigned>(*error)),
+                                     " credits=", std::to_string(slot->credits.size())});
                 return *error;
             }
             cursor_ = (index + 1) % slots_.size();
@@ -2242,7 +2269,7 @@ class LocalHumanSocket::Impl {
         }
         return {};
     }
-    void complete_provider(bool attached, std::string error = {}) {
+    void complete_provider(bool attached, std::string error) {
         auto change = std::exchange(changing_, {}).value();
         auto* revision = &revisions_.find(change.id)->second;
         bool changed = change.unloaded || attached;
@@ -2278,7 +2305,7 @@ class LocalHumanSocket::Impl {
     }
     // The prepared reader is retired before its transport on admission failure.
     struct PreparedTransport {
-        std::unique_ptr<HumanPhysicalTransport> transport;
+        port::Owner<HumanPhysicalTransport> transport;
         decltype(Slot::socket_reader) reader;
         std::optional<std::string> binding;
     };
@@ -2287,7 +2314,8 @@ class LocalHumanSocket::Impl {
                 std::get_if<channel::LocalSocketDeclaration>(&slot->declaration->source)) {
             auto socket = std::make_unique<SocketHumanTransport>(loop_, prefix);
             auto reader = lease::access::make_ro(std::as_const(*socket));
-            return {transfer::move(socket), transfer::move(reader), listener->binding};
+            return {SocketHumanTransport::publish(transfer::move(socket)), transfer::move(reader),
+                    listener->binding};
         }
         auto external = std::get<channel::ExternalChannelDeclaration>(slot->declaration->source);
         external.enabled = true;
@@ -2334,7 +2362,7 @@ class LocalHumanSocket::Impl {
             }
         }
         if (change->failure.empty())
-            return complete_provider(true);
+            return complete_provider(true, {});
         withdraw_provider();
         // Allocation or setup may fail before a single libuv handle exists.
         if (close_wake_)
@@ -2370,7 +2398,7 @@ class LocalHumanSocket::Impl {
         else if (change->reconnect)
             mount_provider();
         else
-            complete_provider(false);
+            complete_provider(false, {});
         return !changing_;
     }
     bool refresh_menu(channel::CommandMenu menu) noexcept {
@@ -2680,33 +2708,9 @@ std::optional<std::string> LocalHumanSocket::endpoint(HumanReplyRoute route) con
         return {};
     return slot->hub.endpoint();
 }
-bool LocalHumanSocket::interaction_capable(HumanReplyRoute route) const noexcept {
+ChannelCapabilities LocalHumanSocket::capabilities(HumanReplyRoute route) const noexcept {
     auto* slot = impl_->select(route);
-    return slot && slot->transport->interaction_capable();
-}
-bool LocalHumanSocket::model_confirmation_capable(HumanReplyRoute route) const noexcept {
-    auto* slot = impl_->select(route);
-    return slot && slot->transport->model_confirmation_capable();
-}
-bool LocalHumanSocket::reset_confirmation_capable(HumanReplyRoute route) const noexcept {
-    auto* slot = impl_->select(route);
-    return slot && slot->transport->reset_confirmation_capable();
-}
-bool LocalHumanSocket::control_panel_capable(HumanReplyRoute route) const noexcept {
-    auto* slot = impl_->select(route);
-    return slot && slot->transport->control_panel_capable();
-}
-bool LocalHumanSocket::model_menu_capable(HumanReplyRoute route) const noexcept {
-    auto* slot = impl_->select(route);
-    return slot && slot->transport->model_menu_capable();
-}
-bool LocalHumanSocket::cache_notice_capable(HumanReplyRoute route) const noexcept {
-    auto* slot = impl_->select(route);
-    return slot && slot->transport->cache_notice_capable();
-}
-bool LocalHumanSocket::cache_hot_result_capable(HumanReplyRoute route) const noexcept {
-    auto* slot = impl_->select(route);
-    return slot && slot->transport->cache_hot_result_capable();
+    return slot ? slot->transport->capabilities() : ChannelCapabilities::none;
 }
 std::optional<channel::UserRoute> LocalHumanSocket::user_route(HumanReplyRoute route,
                                                                std::string request,
@@ -3082,7 +3086,7 @@ LocalConfigurationSocket::LocalConfigurationSocket(uv_loop_t* loop)
     : impl_(std::make_unique<LocalFramedSocket>(loop, SocketProfile::configuration)) {}
 LocalConfigurationSocket::~LocalConfigurationSocket() = default;
 bool LocalConfigurationSocket::start(std::string root) {
-    return impl_->start(transfer::move(root));
+    return impl_->start(transfer::move(root), {});
 }
 bool LocalConfigurationSocket::ready() const noexcept {
     return impl_->ready();
