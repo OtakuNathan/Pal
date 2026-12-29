@@ -146,16 +146,17 @@ inline Receipt journal_failure(Stage stage, j::Receipt value, EffectEvidence eff
 }
 inline Receipt journal_failure(Stage stage, j::Receipt value) { return journal_failure(transfer::move(stage), transfer::move(value), {}); }
 
-struct ResumeOperation {
+// The durable bytes and CAS token are one acknowledged journal head.
+// A draft can be modified between writes; never advance the head until
+// the committed record has been decoded successfully.
+struct JournalHead {
+  j::Receipt committed;
+  j::Record draft;
+};
+template <Facet Provider> struct ResumeOperation {
   std::string root;
-  std::unique_ptr<Facet> facet;
-  // The durable bytes and CAS token are one acknowledged journal head.
-  // A draft can be modified between writes; never advance the head until
-  // the committed record has been decoded successfully.
-  struct JournalHead {
-    j::Receipt committed;
-    j::Record draft;
-  } journal;
+  lease::access::exclusive_access<Provider> facet;
+  JournalHead journal;
   bool opened = false;
   EffectEvidence effects{};
   Reply close() {
@@ -365,13 +366,13 @@ struct ResumeOperation {
   }
 };
 }
-inline Receipt run(std::string root, unsigned batch, std::unique_ptr<Facet> facet) {
+template <Facet Provider> inline Receipt run(std::string root, unsigned batch, lease::access::exclusive_access<Provider> facet) {
   using namespace detail;
   if(root.empty() || root.find('\0') != root.npos || !batch || batch > 10000 || !facet) return {Stage::input, {}, "Invalid embedding migration input"};
   auto recovered = j::run(root, j::Operation::recover, {}, {});
   if(recovered.stage != j::Stage::complete) return journal_failure(Stage::recover_journal, transfer::move(recovered));
   auto decoded = j::decode(recovered.record);
   if(!decoded) return {Stage::input, {}, "No embedding migration to resume"};
-  return ResumeOperation{transfer::move(root), transfer::move(facet), {transfer::move(recovered), transfer::move(decoded).value()}}.resume(batch);
+  return ResumeOperation<Provider>{transfer::move(root), transfer::move(facet), {transfer::move(recovered), transfer::move(decoded).value()}}.resume(batch);
 }
 }

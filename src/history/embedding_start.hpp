@@ -29,8 +29,8 @@ inline std::optional<Json> parse_patch(std::string raw, bool allow_empty) {
   if(!value->empty() && !cfg::decode(value->dump())) return {};
   return std::get<Json>(transfer::move(parsed));
 }
-struct Declaration {
-  std::unique_ptr<Facet> facet;
+template <Facet Provider> struct Declaration {
+  lease::access::exclusive_access<Provider> facet;
   Receipt declare(std::string root, Json patch, std::string expected, bool remote_only) {
     auto source = current(root);
     if(!source) return {Stage::observation, {}, "Native current memory generation unavailable"};
@@ -85,10 +85,10 @@ struct Declaration {
     result.effects.declaration = p::Extent::committed;
     return result;
   }
-  Receipt begin(std::string root, Json patch, std::string expected, bool remote_only, unsigned batch) {
-    auto declared = declare(root, transfer::move(patch), transfer::move(expected), remote_only);
+  static Receipt begin(Declaration input, std::string root, Json patch, std::string expected, bool remote_only, unsigned batch) {
+    auto declared = input.declare(root, transfer::move(patch), transfer::move(expected), remote_only);
     if(declared.stage != Stage::complete) return declared;
-    auto result = run(transfer::move(root), batch, std::exchange(facet, {}));
+    auto result = run(transfer::move(root), batch, transfer::move(input).facet);
     result.effects.declaration = declared.effects.declaration;
     return result;
   }
@@ -143,7 +143,7 @@ inline std::variant<LegacyFacts, int> legacy_facts(std::string path) {
   return LegacyFacts{};
 }
 }
-inline Receipt migrate(std::string root, std::string patch_file, unsigned batch, std::unique_ptr<Facet> facet) {
+template <Facet Provider> inline Receipt migrate(std::string root, std::string patch_file, unsigned batch, lease::access::exclusive_access<Provider> facet) {
   if(!facet || !batch || batch > 10000 || root.empty() || root.find('\0') != root.npos) return {Stage::input, {}, "Invalid embedding migration input"};
   auto loaded = detail::read_patch(transfer::move(patch_file));
   if(std::holds_alternative<Receipt>(loaded)) return std::get<Receipt>(transfer::move(loaded));
@@ -156,9 +156,10 @@ inline Receipt migrate(std::string root, std::string patch_file, unsigned batch,
     if(!record || record->state != j::State::Completed)
       return {Stage::input, {}, "Embedding migration is incomplete; keep Pal stopped and run pal memory embedding resume"};
   }
-  return detail::Declaration{transfer::move(facet)}.begin(transfer::move(root), transfer::move(patch).value(), transfer::move(current).token, false, batch);
+  return detail::Declaration<Provider>::begin({transfer::move(facet)}, transfer::move(root), transfer::move(patch).value(), transfer::move(current).token,
+                                              false, batch);
 }
-inline Receipt upgrade(std::string root, std::string legacy_path, bool remote_only, std::unique_ptr<Facet> facet) {
+template <Facet Provider> inline Receipt upgrade(std::string root, std::string legacy_path, bool remote_only, lease::access::exclusive_access<Provider> facet) {
   if(!facet || root.empty() || root.find('\0') != root.npos || legacy_path.empty() || legacy_path.find('\0') != legacy_path.npos)
     return {Stage::input, {}, "Invalid legacy embedding migration input"};
   auto current = j::run(root, j::Operation::recover, {}, {});
@@ -184,6 +185,6 @@ inline Receipt upgrade(std::string root, std::string legacy_path, bool remote_on
     facts.unidentified = std::get<detail::LegacyFacts>(legacy).unidentified;
   }
   if(!facts.unidentified) return {Stage::not_needed};
-  return detail::Declaration{transfer::move(facet)}.begin(transfer::move(root), Json::object(), transfer::move(current).token, remote_only, 4);
+  return detail::Declaration<Provider>::begin({transfer::move(facet)}, transfer::move(root), Json::object(), transfer::move(current).token, remote_only, 4);
 }
 }

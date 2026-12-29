@@ -52,13 +52,6 @@ public:
     return retired;
   }
 };
-class LazyEmbeddingFacet final : public m::Facet {
-  lease::access::exclusive_access<EmbeddingPhysicalOwner> owner_;
-
-public:
-  explicit LazyEmbeddingFacet(lease::access::exclusive_access<EmbeddingPhysicalOwner> owner) : owner_(transfer::move(owner)) {}
-  m::Reply invoke(m::Request request) noexcept override { return owner_->invoke(transfer::move(request)); }
-};
 int emit(std::string output, bool json, int code) {
   output += '\n';
   auto* sink = json || !code ? stdout : stderr;
@@ -127,8 +120,7 @@ int run_embedding_migration(std::string root, std::optional<std::string> patch, 
   auto guard = std::get<RuntimeRootLease>(transfer::move(acquired));
   auto runtime = directory.string();
   EmbeddingPhysicalOwner physical(runtime, {transfer::move(interpreter), {transfer::move(import_root)}});
-  std::unique_ptr<m::Facet> facet = storage::try_owner<LazyEmbeddingFacet>(lease::access::make_rw(physical));
-  if(!facet) return fail(json, "facet_allocation", 0, ENOMEM, guard.close(), 0);
+  auto facet = lease::access::make_rw(physical);
   auto result = patch ? m::migrate(transfer::move(runtime), *transfer::move(patch), batch, transfer::move(facet))
                       : m::run(transfer::move(runtime), batch, transfer::move(facet));
   bool physical_joined = physical.close();

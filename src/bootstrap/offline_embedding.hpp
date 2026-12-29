@@ -76,7 +76,7 @@ struct Candidate {
     return {true, summary["last_embedding_error"].get<std::string>(), {}, {}, summary["refreshed"].get<std::uint64_t>()};
   }
 };
-class Provider final : public m::Facet {
+class Provider final {
   std::string root_;
   ArchiveTokenizer tokenize_;
   std::optional<Candidate> candidate_;
@@ -119,7 +119,7 @@ class Provider final : public m::Facet {
 
 public:
   Provider(std::string root, ArchiveTokenizer tokenize) : root_(transfer::move(root)), tokenize_(transfer::move(tokenize)) {}
-  m::Reply invoke(m::Request request) noexcept override {
+  m::Reply invoke(m::Request request) noexcept {
     using Action = m::Action;
     if(request.action == Action::close) {
       candidate_.reset();
