@@ -275,7 +275,7 @@ inline bool validate_indexed(Json const* value) {
   return true;
 }
 enum class SnapshotReadView { durable, resident_recovery };
-inline Outcome<Json> restore_snapshot(Json value, std::uint64_t sequence, SnapshotReadView view = SnapshotReadView::durable) {
+inline Outcome<Json> restore_snapshot(Json value, std::uint64_t sequence, SnapshotReadView view) {
   if(!sequence || !identity(&value, true)) return {{Code::invalid}};
   value.emplace("sequence", sequence);
   auto* payload = memory_payload(&value);
@@ -309,10 +309,13 @@ inline Outcome<Json> restore_snapshot(Json value, std::uint64_t sequence, Snapsh
   payload->emplace("l1_turns", transfer::move(turns).value);
   return {{}, transfer::move(value)};
 }
+inline Outcome<Json> restore_snapshot(Json value, std::uint64_t sequence) {
+  return restore_snapshot(transfer::move(value), sequence, SnapshotReadView::durable);
+}
 enum class DeltaKind : unsigned { set = 0, erase = 1, append = 2 };
 using Path = std::vector<std::string>;
 enum class DeltaScope { complete, history_shell };
-inline void changes(Json const* old, Json const* current, Path* path, Json* result, DeltaScope scope = DeltaScope::complete) {
+inline void changes(Json const* old, Json const* current, Path* path, Json* result, DeltaScope scope) {
   // The revision cursor owns the diff for this one indexed map. A replacement
   // of any ancestor is still visible to the caller and forces a base record.
   const auto turn_index =
@@ -374,12 +377,13 @@ inline void changes(Json const* old, Json const* current, Path* path, Json* resu
   }
   result->push_back(Json::array({static_cast<unsigned>(DeltaKind::set), *path, *current}));
 }
-inline Json delta(Json const* old, Json const* value, DeltaScope scope = DeltaScope::complete) {
+inline Json delta(Json const* old, Json const* value, DeltaScope scope) {
   Json result = Json::array();
   Path path;
   changes(old, value, &path, &result, scope);
   return result;
 }
+inline Json delta(Json const* old, Json const* value) { return delta(old, value, DeltaScope::complete); }
 inline bool apply(Json* value, Json operations) {
   if(!operations.is_array()) return false;
   for(auto operation = operations.begin(); operation != operations.end(); ++operation) {

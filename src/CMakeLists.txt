@@ -167,7 +167,9 @@ if(PAL_NATIVE_LIMITED_CPP_DIR)
                    OR target STREQUAL "native_identity_projection_driver")
                     continue()
                 endif()
-                set(abi_headers "")
+                # Fixed open/openat overloads only. Callers still select all flags,
+                # paths, modes and ownership under the full business rules.
+                set(abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/interop/posix/open")
                 # Only the private libcurl ABI has access to erased native handles,
                 # variadic option pairs and the tagged CURLMSG_DONE union.
                 if(target STREQUAL "pal_native_http" OR target STREQUAL "native_http_noexcept_driver"

@@ -41,7 +41,7 @@ template <class Buffer> struct Cleansed {
   }
 };
 
-inline Outcome<Bytes> decode(std::string input, std::size_t bound, std::size_t limit = max_plaintext) {
+inline Outcome<Bytes> decode(std::string input, std::size_t bound, std::size_t limit) {
   Cleansed encoded(transfer::move(input));
   if(limit > max_wire_plaintext || bound > limit + prefix_size + block_size + tag_size) return Failure::limit;
   if(encoded.value.empty() || encoded.value.size() % 4) return Failure::malformed;
@@ -67,7 +67,8 @@ inline Outcome<Bytes> decode(std::string input, std::size_t bound, std::size_t l
   value.value.resize(decoded_size);
   return std::exchange(value.value, {});
 }
-inline Outcome<std::string> encode(Bytes value, std::size_t limit = max_plaintext) {
+inline Outcome<Bytes> decode(std::string input, std::size_t bound) { return decode(transfer::move(input), bound, max_plaintext); }
+inline Outcome<std::string> encode(Bytes value, std::size_t limit) {
   if(limit > max_wire_plaintext || value.size() > limit + prefix_size + block_size + tag_size) return Failure::limit;
   std::string text(4 * ((value.size() + 2) / 3) + 1, '\0');
   auto length = EVP_EncodeBlock(interop::octets(text.data()), value.data(), static_cast<int>(value.size()));
@@ -80,6 +81,7 @@ inline Outcome<std::string> encode(Bytes value, std::size_t limit = max_plaintex
   }
   return text;
 }
+inline Outcome<std::string> encode(Bytes value) { return encode(transfer::move(value), max_plaintext); }
 
 class Key {
   std::array<unsigned char, 32> value_{};
@@ -113,7 +115,7 @@ public:
     }
     return Key(transfer::move(value));
   }
-  Outcome<std::string> seal(std::string plaintext, std::uint64_t timestamp, std::size_t limit = max_plaintext) const {
+  Outcome<std::string> seal(std::string plaintext, std::uint64_t timestamp, std::size_t limit) const {
     Cleansed input(transfer::move(plaintext));
     if(limit > max_wire_plaintext || input.value.size() > limit) return Failure::limit;
     Bytes token(prefix_size + input.value.size() + block_size + tag_size);
@@ -133,7 +135,8 @@ public:
     token.resize(authenticated + tag_size);
     return encode(transfer::move(token), limit);
   }
-  Outcome<std::string> open(std::string token, std::size_t limit = max_plaintext) const {
+  Outcome<std::string> seal(std::string plaintext, std::uint64_t timestamp) const { return seal(transfer::move(plaintext), timestamp, max_plaintext); }
+  Outcome<std::string> open(std::string token, std::size_t limit) const {
     if(limit > max_wire_plaintext) return Failure::limit;
     auto decoded = decode(transfer::move(token), limit + prefix_size + block_size + tag_size, limit);
     if(auto* error = std::get_if<Failure>(&decoded)) return *error;
@@ -156,5 +159,6 @@ public:
     if(length > limit) return Failure::limit;
     return std::string(plaintext.value.data(), length);
   }
+  Outcome<std::string> open(std::string token) const { return open(transfer::move(token), max_plaintext); }
 };
 }

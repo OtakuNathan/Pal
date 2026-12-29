@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "values.hpp"
 #include <cerrno>
 #include <dirent.h>
@@ -12,7 +13,9 @@ namespace pal::native_v1::persistence {
 static_assert(sizeof(off_t) >= 8, "resident journal requires 64-bit file offsets");
 constexpr char head_name[] = "resident_state.v2.head";
 constexpr char legacy_base[] = "resident_checkpoint.json", legacy_journal[] = "resident_journal.jsonl";
-inline Failure io_failure(int error = errno, Extent extent = Extent::not_applied) noexcept { return {Code::io, error, extent}; }
+inline Failure io_failure(int error, Extent extent) noexcept { return {Code::io, error, extent}; }
+inline Failure io_failure(int error) noexcept { return io_failure(error, Extent::not_applied); }
+inline Failure io_failure() noexcept { return io_failure(errno); }
 class Descriptor {
   int fd_ = -1;
 
@@ -37,17 +40,17 @@ public:
   }
 };
 inline Outcome<Descriptor> open_child(int parent, char const* name, bool create) {
-  Descriptor child(::openat(parent, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  Descriptor child(posix::open_at(parent, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   if(child.valid()) return {{}, transfer::move(child)};
   if(errno != ENOENT || !create) return errno == ENOENT ? Outcome<Descriptor>{} : Outcome<Descriptor>{io_failure()};
   if(::mkdirat(parent, name, 0700) != 0 && errno != EEXIST) return {io_failure()};
   if(::fsync(parent) != 0) return {io_failure()};
-  Descriptor created(::openat(parent, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  Descriptor created(posix::open_at(parent, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   return created.valid() ? Outcome<Descriptor>{{}, transfer::move(created)} : Outcome<Descriptor>{io_failure()};
 }
 inline Outcome<Descriptor> directory(std::string root, bool write) {
   if(root.empty() || root.find('\0') != std::string::npos) return {{Code::invalid}};
-  Descriptor parent(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  Descriptor parent(posix::open_file(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   if(!parent.valid()) return errno == ENOENT && !write ? Outcome<Descriptor>{} : Outcome<Descriptor>{io_failure()};
   auto data = open_child(parent.get(), "data", write);
   if(!data.failure.ok() || !data.value.valid()) return data;
@@ -73,7 +76,7 @@ inline Outcome<bool> legacy_exists(int directory) {
 }
 inline Outcome<bool> generation_exists(int dir) {
   if(dir < 0) return {{}, false};
-  int duplicate = ::openat(dir, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  int duplicate = posix::open_at(dir, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
   if(duplicate < 0) return {io_failure()};
   auto* stream = ::fdopendir(duplicate);
   if(!stream) {
@@ -133,7 +136,7 @@ inline bool read_bytes(int fd, std::span<std::byte> bytes) noexcept {
 inline bool read_all(int fd, std::span<unsigned char> bytes) noexcept { return read_bytes(fd, std::as_writable_bytes(bytes)); }
 inline Outcome<std::optional<Head>> read_head(int dir, Key const* key) {
   if(dir < 0) return {};
-  Descriptor input(::openat(dir, head_name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+  Descriptor input(posix::open_at(dir, head_name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
   if(!input.valid()) return errno == ENOENT ? Outcome<std::optional<Head>>{} : Outcome<std::optional<Head>>{io_failure()};
   struct stat info{};
   if(::fstat(input.get(), &info) != 0) return {io_failure()};
@@ -183,7 +186,7 @@ struct Loaded {
 };
 inline Outcome<Loaded> replay(int dir, Key const* key, Head head) {
   auto name = log_name(head.generation);
-  Descriptor file(::openat(dir, name.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK));
+  Descriptor file(posix::open_at(dir, name.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK));
   if(!file.valid()) return {io_failure()};
   auto stamp = fingerprint(file.get(), head.extent);
   if(!stamp.failure.ok()) return {stamp.failure};
@@ -228,7 +231,7 @@ template <class Sync = HeadSync> inline Failure publish_head(int dir, Key const*
   auto nonce = random_hash();
   if(!nonce.failure.ok()) return nonce.failure;
   auto name = std::string(".resident_state.v2.head.") + hex(nonce.value) + ".tmp";
-  Descriptor output(::openat(dir, name.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
+  Descriptor output(posix::open_at(dir, name.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
   if(!output.valid()) return io_failure();
   std::optional<Failure> failure;
   if(!write_all(output.get(), encoded.value, 0) || ::fsync(output.get()) != 0) failure.emplace(io_failure());
@@ -258,7 +261,7 @@ template <class Sync = HeadSync> inline Outcome<Published> publish(int dir, Key 
   auto offset = rebase ? 0 : old->extent;
   if(offset > max_extent || packed.value.bytes.size() > max_extent - offset) return {{Code::overflow}};
   auto name = log_name(generation);
-  Descriptor output(::openat(dir, name.c_str(), O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | (rebase ? O_CREAT | O_EXCL : 0), 0600));
+  Descriptor output(posix::open_at(dir, name.c_str(), O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | (rebase ? O_CREAT | O_EXCL : 0), 0600));
   if(!output.valid()) return {io_failure()};
   std::optional<Failure> failure;
   auto before = fingerprint(output.get(), offset);

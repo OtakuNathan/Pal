@@ -225,10 +225,13 @@ inline Outcome<OpenRecord> Key::open_record(Hash generation, std::span<unsigned 
   if(!initialized || EVP_DecryptUpdate(ctx.get(), nullptr, &count, generation.data(), generation.size()) != 1 ||
      EVP_DecryptUpdate(ctx.get(), nullptr, &count, data.data(), record_header_size) != 1)
     return {{Code::unavailable}};
+  // EVP_CTRL_GCM_SET_TAG takes mutable storage. Keep the mapping read-only.
+  std::array<unsigned char, tag_size> tag{};
+  std::memcpy(tag.data(), data.data() + record_header_size + size, tag.size());
   Bytes plain(size);
   if(EVP_DecryptUpdate(ctx.get(), plain.data(), &count, data.data() + record_header_size, static_cast<int>(size)) != 1 || count != static_cast<int>(size) ||
-     EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_TAG, tag_size, const_cast<unsigned char*>(data.data() + record_header_size + size)) != 1 ||
-     EVP_DecryptFinal_ex(ctx.get(), plain.data() + count, &tail) != 1 || tail != 0) {
+     EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_TAG, tag_size, tag.data()) != 1 || EVP_DecryptFinal_ex(ctx.get(), plain.data() + count, &tail) != 1 ||
+     tail != 0) {
     OPENSSL_cleanse(plain.data(), plain.size());
     return {{Code::authentication}};
   }

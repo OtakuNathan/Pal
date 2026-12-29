@@ -159,7 +159,7 @@ inline Outcome<HistoryPatch> prepare_history(Json shell, Json capture, Json cons
     path.push_back(item->first);
     auto old = old_records->find(item->first);
     if(old == old_records->end()) patch.operations.push_back(Json::array({static_cast<unsigned>(DeltaKind::set), transfer::move(path), item->second}));
-    else changes(&*old, &item->second, &path, &patch.operations);
+    else changes(&*old, &item->second, &path, &patch.operations, DeltaScope::complete);
   }
   return {{}, transfer::move(patch)};
 }

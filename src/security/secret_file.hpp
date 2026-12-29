@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "fernet.hpp"
@@ -38,7 +39,8 @@ public:
   SecretKeys(fernet::Key primary, std::optional<fernet::Key> legacy) : primary_(transfer::move(primary)), legacy_(transfer::move(legacy)) {}
   SecretKeys(SecretKeys&&) = default;
   SecretKeys(SecretKeys const&) = delete;
-  static StoreResult<SecretKeys> build(std::string primary, std::optional<std::string> legacy = {}) {
+  static StoreResult<SecretKeys> build(std::string primary) { return build(transfer::move(primary), {}); }
+  static StoreResult<SecretKeys> build(std::string primary, std::optional<std::string> legacy) {
     auto key = fernet::Key::from_encoded(transfer::move(primary));
     if(auto* f = std::get_if<fernet::Failure>(&key)) return crypto_failure(*f);
     std::optional<fernet::Key> old;
@@ -116,7 +118,7 @@ class SecretFileTransaction {
     auto entropy = persistence::random_hash();
     if(!entropy.failure.ok()) return StoreFailure{StoreCode::crypto};
     auto tmp = ".secrets-" + persistence::hex(entropy.value);
-    Descriptor output(::openat(root_.get(), tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
+    Descriptor output(posix::open_at(root_.get(), tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
     if(!output.valid()) return store_io();
     auto cleanup = [dir = root_.get(), name = tmp.c_str()]() { (void)::unlinkat(dir, name, 0); };
     if(::fchmod(output.get(), 0600) != 0 || !persistence::write_text(output.get(), encoded, 0) || ::fsync(output.get()) != 0) {
@@ -148,16 +150,16 @@ public:
   // blocking its model loop or monopolizing a libuv shared worker.
   static StoreResult<SecretFileTransaction> begin(std::string root, KeyAccess keys, std::uint64_t timestamp) {
     if(root.empty() || root.find('\0') != std::string::npos) return StoreFailure{StoreCode::invalid};
-    Descriptor directory(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    Descriptor directory(posix::open_file(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     if(!directory.valid()) return store_io();
-    Descriptor fence(::openat(directory.get(), "secrets.json.lock", O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600));
+    Descriptor fence(posix::open_at(directory.get(), "secrets.json.lock", O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600));
     if(!fence.valid()) return store_io();
     struct stat fence_stat{};
     if(::fstat(fence.get(), &fence_stat) != 0) return store_io();
     if(!S_ISREG(fence_stat.st_mode)) return StoreFailure{StoreCode::corrupt};
     if(::fchmod(fence.get(), 0600) != 0) return store_io();
     if(::flock(fence.get(), LOCK_EX | LOCK_NB) != 0) return errno == EAGAIN || errno == EWOULDBLOCK ? StoreFailure{StoreCode::busy, errno} : store_io();
-    Descriptor input(::openat(directory.get(), "secrets.json", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+    Descriptor input(posix::open_at(directory.get(), "secrets.json", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
     if(!input.valid()) {
       if(errno != ENOENT) return store_io();
       return SecretFileTransaction(transfer::move(directory), transfer::move(fence), {});
