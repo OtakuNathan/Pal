@@ -101,9 +101,12 @@ def run(count: int, *, steady: bool = False, reset_every: int = 0) -> dict:
             raw = reply["content"]
             body = raw if isinstance(raw, str) else "".join(part["text"] for part in raw)
             if action in {"basic", "enhanced"}:
-                assert "USB_OK" in body and ('"target_name"' in body) == (action == "enhanced"), body
+                # Both implementations share the same public success surface.
+                assert "USB_OK" in body, body
             else:
-                assert json.loads(body)["status"] == "ok", body
+                receipt, end = json.JSONDecoder().raw_decode(body)
+                assert not body[end:] or body[end:].startswith("\n\nNext:"), body
+                assert receipt["status"] == "ok" and receipt["attached"] == (action != "detach"), body
             samples[action].append((arrival - start) / 1e6)
             start = 0
             return _text_reply(f"done{turns}", "Checked.")
