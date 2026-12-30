@@ -413,6 +413,22 @@ def _deliver_external_note(root, client, *, file=False, card=False):
             assert text["request_id"].startswith("task-notification:")
             assert done["type"] == "done" and done["request_id"] == text["request_id"]
             _verify_primary(service, workflow_id, text["request_id"], file=file)
+            inbox = next((path for path in (root / "sidecars/.inbox", root / "data") if path.is_dir())) / "background-inbox.sqlite3"
+            deadline = time.monotonic() + 10
+            while True:
+                if inbox.exists():
+                    with sqlite3.connect(inbox) as conn:
+                        if conn.execute("SELECT 1 FROM sqlite_master WHERE name='results'").fetchone() and conn.execute(
+                                "SELECT count(*) FROM results WHERE delivery_status='delivered' AND consumed=0").fetchone()[0] == 1 + int(file):
+                            break
+                assert time.monotonic() < deadline, inbox
+                time.sleep(.04)
+            for index in range(2):
+                peer.sendall(pack_sidecar_message(dict(type="user_message", request_id=f"next-{index}", text="Continue.", attachments=[])))
+                while (reply := read_sidecar_message_sync(stream))["type"] != "llm_done":
+                    assert reply["type"] != "error", reply
+            with sqlite3.connect(inbox) as conn:
+                assert conn.execute("SELECT COUNT(*) FROM results WHERE consumed=0").fetchone()[0] == 0
             return frames
 
 
@@ -709,7 +725,15 @@ def test_installed_resident_owns_declared_manager(scenario):
                     frames = (_deliver_external_note(root, client, file=file, card=scenario == "notify_card") if scenario.startswith("notify") else
                               _send_socket_turn(root / "pal.sock", "Create the research task with an external product."))
                     assert "Submission checked." in "".join(f.get("text") or "" for f in frames), frames
-                    assert len(requests) == (3 if scenario in {"control", "product"} else 2)
+                    if scenario in {"notify", "notify_file"}:
+                        assert len(requests) == 4
+                        for req in requests[2:]:
+                            contents = _message_texts(req)
+                            assert contents.count("Observation complete") == 1
+                            assert contents.count("Attachment delivered: note.md") == int(file)
+                            assert "external-note/" not in contents
+                    else:
+                        assert len(requests) == (3 if scenario in {"control", "product"} else 2)
                     if scenario == "product":
                         assert "external product imported" in _message_texts(requests[2]), _message_texts(requests[2])[-1200:]
                         assert requests[2]["tools"] == requests[0]["tools"]

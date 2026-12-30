@@ -238,6 +238,8 @@ class FacetTaskEvents:
     settle: Callable[[str, int], int | TaskEventPacket]
     select: Callable[[TaskSelection], int] | None = None
     poll: Callable[[bool], int | TaskEventPacket] | None = None
+    # Stable part, public card summary, pre-existing durable result (if any).
+    receipt: Callable[[], tuple[str, str, str]] | None = None
 
 
 @dataclass(frozen=True)

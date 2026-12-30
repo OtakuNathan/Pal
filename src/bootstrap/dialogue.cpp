@@ -1007,7 +1007,18 @@ class DialogueOwner::Impl {
       if(!value) return channel::ToolEcho{channel::EchoCode::stale};
       return transfer::move(value).value();
     }
-    [[nodiscard]] auto interject(Current* turn_, h::InterjectionAppend input, std::optional<h::ContextAppend> observation) {
+    [[nodiscard]] auto interject(Current* turn_, h::InterjectionAppend input, std::optional<h::ContextAppend> observation, std::string handoff) {
+      std::unique_ptr<p::memory_metadata::Owner> ledger;
+      if(!handoff.empty()) {
+        auto before = state_->metadata->read();
+        if(before.code != p::memory_metadata::Code::ok) return h::TableContextPrepared{{h::TableCode::stale, "background ledger unreadable"}};
+        auto ids = std::exchange(before.background_ids,{});
+        if(std::binary_search(ids.begin(), ids.end(), handoff)) return h::TableContextPrepared{};
+        ids.push_back(transfer::move(handoff));
+        lease::access::make_rw(ledger).assign(std::make_unique<p::memory_metadata::Owner>());
+        auto ready = ledger->replace({before.context_epoch,transfer::move(ids),transfer::move(before).receipts,{}});
+        if(ready.code != p::memory_metadata::Code::ok) return h::TableContextPrepared{{h::TableCode::schema, "invalid background ledger"}};
+      }
       auto prepared = observation ? state_->records->prepare_context(turn_->input.turn, transfer::move(observation).value(), false)
                                   : state_->records->prepare_interjection(turn_->input.turn, transfer::move(input), false);
       if(prepared.outcome && prepared.changed) {
@@ -1017,6 +1028,7 @@ class DialogueOwner::Impl {
           if(!aborted) turn_->report.cleanup.emplace(history_fault(aborted));
         }
       }
+      if(ledger && prepared.changed && prepared.outcome) state_->metadata.reset(ledger.release());
       return prepared;
     }
     [[nodiscard]] auto switch_projection(m::HostGenerationPolicyQuery query, DialogueSwitchRequest value) {
@@ -3273,7 +3285,8 @@ public:
             h::IngressText{std::exchange(value->message, {}), std::exchange(value->text, {}), "{}", "user_request"}, std::exchange(value->timestamp, {})});
     }
     bool was_observation = observation.has_value();
-    auto result = memory_->write->interject(&*turn_, transfer::move(input), transfer::move(observation));
+    auto handoff = was_observation ? std::exchange(values.front().handoff,{}) : std::string{};
+    auto result = memory_->write->interject(&*turn_, transfer::move(input), transfer::move(observation), transfer::move(handoff));
     if(!result.outcome) return history_fault(result.outcome);
     if(result.changed) {
       if(was_observation) collect_observation(&turn_->captures, std::exchange(values.front().capture, {}));

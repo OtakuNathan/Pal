@@ -89,13 +89,14 @@ struct AttachmentJob {
 PreparedAttachment execute(AttachmentJob job) noexcept { return attachment_file::prepare(transfer::move(job).file); }
 RouteWriteResult execute(UserRouteWriteJob job) noexcept {
   channel::UserRouteOwner owner(job.root);
+  auto scope = notice_scope(&job.route);
   RouteWriteResult result{owner.save(std::exchange(job.route, {}))};
   if(job.ordinary && result.saved.failure.ok()) {
     // A role workspace cannot receive the resident's background results.
     auto marker = job.root + "/role_pack.json";
     struct stat st{};
     if(::lstat(marker.c_str(), &st) != 0) {
-      if(errno == ENOENT) return {transfer::move(result).saved, background::read(transfer::move(job).root)};
+      if(errno == ENOENT) return {transfer::move(result).saved, background::read(transfer::move(job).root, transfer::move(scope))};
       else result.inbox.status.system = errno;
     }
   }
@@ -107,6 +108,7 @@ struct EventReply {
   std::optional<TaskDecision> decision{};
   execution::ObservationCapture capture{};
   std::string refuse{};
+  background::Pending confirmed{};
 };
 struct EventJob {
   uv_loop_t* loop;
@@ -118,6 +120,8 @@ struct EventJob {
   execution::ObservationCapture discard{};
   std::optional<TaskResponse> received{};
   bool background{};
+  std::optional<background::Confirmed> confirmation{};
+  std::string root{};
   EventReply run() noexcept {
     if(selection) {
       auto decision = received ? received->decision.value_or(TaskDecision::uncertain) : source->select(std::exchange(selection, {}).value());
@@ -153,7 +157,17 @@ struct EventJob {
     return {std::exchange(source, {}), transfer::move(notice), {}, transfer::move(receipt).value().capture};
   }
 };
-EventReply execute(EventJob job) noexcept { return job.run(); }
+EventReply execute(EventJob job) noexcept {
+  auto result = job.run();
+  // The physical channel receipt alone determines delivery. A lost device
+  // settlement must not cause a second send or erase a confirmed delivery.
+  if(job.confirmation) {
+    auto persisted = background::confirm(std::exchange(job.root,{}), std::exchange(job.confirmation,{}).value());
+    result.confirmed.status = persisted.status;
+    lease::access::make_rw(result.confirmed.items).assign(transfer::move(persisted).items);
+  }
+  return result;
+}
 template <class Job, class Result> class ChannelWork final : public flux_foundry::fast_awaitable_base<ChannelWork<Job, Result>, Result, UserRouteWriteError> {
   std::optional<Job> job_;
   std::optional<Result> result_;
@@ -202,8 +216,8 @@ public:
                                                            });
                                                            // Complete before the channel check callback. A close callback runs
                                                            // afterwards and might be the final event before the loop parks.
-                                                           if(owner->job_->snapshot_root.empty() ||
-                                                              (!owner->job_->discard && std::holds_alternative<TaskPoll>(owner->job_->received->read))) {
+                                                           if(!owner->job_->confirmation && (owner->job_->snapshot_root.empty() ||
+                                                              (!owner->job_->discard && std::holds_alternative<TaskPoll>(owner->job_->received->read)))) {
                                                              auto result = execute(std::exchange(owner->job_, {}).value());
 
                                                              owner->resume(async_result_type(flux_foundry::value_tag, transfer::move(result)));
@@ -364,6 +378,7 @@ class LocalResidentTextChannel::Impl {
     bool cache_hot_capable = false;
     OpeningContext opening{};
     std::optional<channel::UserRoute> observation_origin{};
+    std::vector<background::Item> notices{};
   };
   ThreadAffinity owner_{};
   std::unique_ptr<LocalHumanSocket> socket_;
@@ -435,6 +450,7 @@ class LocalResidentTextChannel::Impl {
   struct NoticeCredit {
     HumanReplyRoute route;
     std::string claim;
+    std::optional<background::Confirmed> receipt{};
   };
   std::optional<NoticeCredit> notice_;
   std::optional<TaskNotice> staging_notice_;
@@ -466,7 +482,7 @@ class LocalResidentTextChannel::Impl {
   void send_notice(TaskNotice notice) noexcept {
     auto sent = socket_->task_notice(std::exchange(notice.route, {}), std::exchange(notice.id, {}), std::get<TaskContent>(std::exchange(notice.content, {})));
     if(sent.accepted()) {
-      notice_.emplace(NoticeCredit{sent.route, std::exchange(notice.claim, {})});
+      notice_.emplace(NoticeCredit{sent.route, std::exchange(notice.claim, {}), std::exchange(notice.receipt,{})});
       admission(sent);
     } else {
       staged_review_.reset();
@@ -507,6 +523,18 @@ class LocalResidentTextChannel::Impl {
     if(!result.has_value()) return event_error(result.error().system);
     auto reply = transfer::move(result).value();
     events_.reset(reply.source.release());
+    if(!reply.confirmed.status.ok()) {
+      auto status = reply.confirmed.status;
+      stdio::line(stderr, {"confirmed notification inbox write failed sqlite=",std::to_string(status.sqlite),
+                           " system=",std::to_string(status.system)," cleanup=",std::to_string(status.cleanup)});
+    }
+    if(pending_ && pending_->observation_origin && !pending_->terminal && notice_binding_ &&
+       notice_scope(&*pending_->observation_origin)==notice_scope(&notice_binding_->route)) {
+      for(auto item: transfer::Drain{std::exchange(reply.confirmed.items,{})}) {
+        if(!read_range::any(pending_->notices.cbegin(), pending_->notices.cend(),[key=&item.id](auto const* seen){return seen->id==*key;}))
+          pending_->notices.push_back(transfer::move(item));
+      }
+    }
     if(reply.decision && control_route_) {
       auto code = *reply.decision;
       catalogue_reply(control_route_->route,
@@ -623,7 +651,7 @@ class LocalResidentTextChannel::Impl {
     tool_work(std::exchange(notice->claim, {}), disposition);
   }
   std::string tool_text() const { return std::get<std::string>(std::get<TaskContent>(tool_notice_->content)); }
-  void event_work(std::string claim, TaskDisposition disposition, bool background) noexcept {
+  void event_work(std::string claim, TaskDisposition disposition, bool background, std::optional<background::Confirmed> confirmation) noexcept {
     if(event_job_ || !events_ || notice_ || staging_notice_) return event_error(UV_EPROTO);
     event_deferred_ = false;
     event_job_ = true;
@@ -635,12 +663,16 @@ class LocalResidentTextChannel::Impl {
     if(selection) skill_selection_ = selection->id.starts_with("task_card_skill_");
     EventJob job{loop_, std::exchange(events_, {}), transfer::move(claim), disposition, transfer::move(selection)};
     job.background = background;
+    if(confirmation && disposition==TaskDisposition::accepted) {
+      job.confirmation.emplace(*transfer::move(confirmation));
+      job.root.assign(root_);
+    }
     if(!runner(transfer::move(job))) event_join(flux_foundry::error_t<UserRouteWriteError>{UserRouteWriteError{UV_ENOMEM}});
     else if(event_mailbox_.ready()) wake(); // Synchronous queue refusal needs another loop check.
   }
-  void event_work() noexcept { return event_work({}, TaskDisposition::refused, false); }
+  void event_work() noexcept { return event_work({}, TaskDisposition::refused, false, {}); }
 
-  void event_work(std::string claim, TaskDisposition disposition) noexcept { return event_work(transfer::move(claim), transfer::move(disposition), false); }
+  void event_work(std::string claim, TaskDisposition disposition) noexcept { return event_work(transfer::move(claim), transfer::move(disposition), false, {}); }
 
   void delivery(LocalDeliveryReceipt receipt) noexcept {
     if(notice_ && notice_->route == receipt.route) {
@@ -649,7 +681,7 @@ class LocalResidentTextChannel::Impl {
         publish_binding(credit->route, *transfer::move(binding), true, notice_binding_->route);
       event_work(std::exchange(credit->claim, {}), receipt.code == LocalDeliveryCode::ok                             ? TaskDisposition::accepted
                                                    : (receipt.written || receipt.code == LocalDeliveryCode::cleanup) ? TaskDisposition::uncertain
-                                                                                                                     : TaskDisposition::refused);
+                                                                                                                     : TaskDisposition::refused, false, std::exchange(credit->receipt,{}));
     }
     if(receipt.kind == LocalDeliveryKind::preview || receipt.preview_bytes) {
       // An appended terminal shares one physical batch with its preview.
@@ -1380,7 +1412,7 @@ class LocalResidentTextChannel::Impl {
     auto claim = observation_claim(task ? &*task : nullptr);
     if(!claim && event_deferred_) {
       if(int rc = event_watch_.pause()) return event_error(rc);
-      return event_work({}, TaskDisposition::refused, true);
+      return event_work({}, TaskDisposition::refused, true, {});
     }
     if(!claim) return;
     if(!++sequence_) {
@@ -1719,8 +1751,16 @@ public:
       const auto* source = &tool_notice_->route;
       if(route->endpoint == source->endpoint && route->channel == source->channel && route->scope == source->scope &&
          route->reply_target == source->reply_target) {
-        if(port->observe(tool_text(), tool_capture_)) settle_tool(TaskDisposition::accepted);
+        if(port->observe(tool_text(), tool_capture_, {})) settle_tool(TaskDisposition::accepted);
       }
+    }
+    // Preview only measures. The actual round appends to the checkpoint
+    // ledger and the text together. A declined item remains in the inbox.
+    auto* items = &pending_->notices;
+    for(std::size_t index=0; index<items->size();) {
+      auto const* item = &(*items)[index];
+      if(port->observe(item->text, {}, item->id)) items->erase(items->begin()+static_cast<std::ptrdiff_t>(index));
+      else ++index;
     }
     for(auto receipt : socket_->interject(pending_->route, transfer::move(port))) admission(receipt);
   }

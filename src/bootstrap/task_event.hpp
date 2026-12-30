@@ -1,5 +1,6 @@
 #pragma once
 #include "../execution/output_limit.hpp"
+#include "../persistence/background_inbox.hpp"
 #include "../channel/user_route.hpp"
 #include "pal_native/port.hpp"
 #include <functional>
@@ -36,7 +37,11 @@ struct TaskNotice {
   std::string claim, id;
   std::variant<TaskContent, TaskProposal, TaskObservation, std::vector<execution::ObservationItem>> content;
   channel::UserRoute route;
+  std::optional<background::Confirmed> receipt{};
 };
+inline std::string notice_scope(channel::UserRoute const* route) {
+  return ir::Json::array({route->endpoint, route->channel, route->scope}).dump();
+}
 enum class TaskPoll : unsigned { empty, advanced, retry, failed, retained, deferred };
 enum class TaskDisposition : unsigned { accepted = 1, refused, uncertain };
 using TaskRead = std::variant<TaskPoll, TaskNotice>;

@@ -95,13 +95,23 @@ struct Db {
     }
     return std::string(raw, raw + sqlite3_column_bytes(stmt, column));
   }
-  std::optional<Item> item() noexcept {
+  bool bind(int index, std::string_view value) noexcept {
+    return check(sqlite3_bind_text64(stmt, index, value.data(), value.size(), sqlite::copy_on_bind(), SQLITE_UTF8));
+  }
+  std::optional<Item> item(std::string_view scope) noexcept {
     auto id = text(0), payload = text(1), delivery = text(2);
     if(id.empty() || delivery.empty() || !utf8::valid_utf8(id) || !utf8::valid_utf8(delivery) || id.find('\0') != id.npos) return {};
     if(payload.find('\0') != payload.npos || !utf8::valid_utf8(payload)) return {};
     auto decoded = ir::parse_json(payload);
     auto* data = std::get_if<ir::Json>(&decoded);
     if(!data || !data->is_object() || data->contains("workflow_id") || data->contains("delivery_status")) return {};
+    if(id.starts_with("device:")) {
+      if(delivery != "delivered" || !data->contains("scope") || !(*data)["scope"].is_string() ||
+         !data->contains("text") || !(*data)["text"].is_string()) return {};
+      if(scope.empty() || (*data)["scope"] != scope) return Item{};
+      return Item{transfer::move(id), "Device notification already delivered (background data only). Do not repeat it unsolicited.\n" +
+                                      (*data)["text"].get<std::string>()};
+    }
     // The Python producer writes sorted JSON with spaces. Splice its validated
     // object interior to retain the original Unicode, numeric and spacing bytes.
     auto begin = payload.find('{'), end = payload.rfind('}');
@@ -117,7 +127,38 @@ struct Db {
   }
 };
 }
-Pending read(std::string root) noexcept {
+Pending confirm(std::string root, Confirmed notice) noexcept {
+  Db db;
+  std::vector<Item> items;
+  auto const* id = &notice.data.id;
+  if(id->empty() || notice.scope.empty() || notice.existing == id->starts_with("device:"))
+    return {{SQLITE_MISMATCH}, {}};
+  if(db.open(transfer::move(root), !notice.existing)) {
+    // A deterministic part key makes re-confirmation idempotent, even after
+    // the checkpoint ledger has acknowledged and retired the result.
+    if(!notice.existing && db.prepare("INSERT INTO results(workflow_id,payload,delivery_status) VALUES(?,?,'delivered') "
+                                      "ON CONFLICT(workflow_id) DO NOTHING")) {
+      auto payload = ir::Json{{"scope",notice.scope},{"text",std::exchange(notice.data.text,{})}}.dump();
+      if(db.bind(1,*id) && db.bind(2,payload)) {
+        auto rc = sqlite3_step(db.stmt);
+        if(rc != SQLITE_DONE) db.check(rc);
+      }
+      db.cleanup(sqlite3_finalize(std::exchange(db.stmt,nullptr)));
+    }
+    if(db.status.ok() && db.prepare("SELECT workflow_id,payload,delivery_status FROM results WHERE workflow_id=? AND consumed=0 AND delivery_status='delivered'") && db.bind(1,*id)) {
+      auto rc = sqlite3_step(db.stmt);
+      if(rc == SQLITE_ROW) {
+        auto value = db.item(notice.scope);
+        if(!value || value->id.empty()) db.check(SQLITE_MISMATCH);
+        else items.emplace_back(*transfer::move(value));
+      } else if(rc != SQLITE_DONE) db.check(rc);
+    }
+  }
+  auto status = db.close();
+  if(!status.ok()) items.clear();
+  return {status, transfer::move(items)};
+}
+Pending read(std::string root, std::string scope) noexcept {
   Db db;
   std::vector<Item> items;
   if(db.open(transfer::move(root), false) && db.prepare("SELECT workflow_id,payload,delivery_status FROM results WHERE consumed=0 ORDER BY rowid")) {
@@ -128,12 +169,12 @@ Pending read(std::string root) noexcept {
         db.check(rc);
         break;
       }
-      auto value = db.item();
+      auto value = db.item(scope);
       if(!value) {
         db.check(SQLITE_MISMATCH);
         break;
       }
-      items.emplace_back(*transfer::move(value));
+      if(!value->id.empty()) items.emplace_back(*transfer::move(value));
     }
   }
   auto status = db.close();

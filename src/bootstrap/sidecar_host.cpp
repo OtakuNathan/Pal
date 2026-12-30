@@ -167,6 +167,20 @@ class Directory final {
       return true;
     }
     bool origin = (*contract)["post_events"] == "origin.v1";
+    std::string part_id = "primary", summary, reference;
+    if(!origin && packet.is_array() && packet.size()==8) {
+      auto* trace = &packet.back();
+      if(!trace->is_array() || trace->size()!=3 ||
+         !read_range::all(trace->cbegin(),trace->cend(),[](Json const* field) {
+           auto* text = field->get_ptr<std::string const*>();
+           return text && text->size()<=1024 && text->find('\0')==text->npos;
+         })) return false;
+      part_id.assign((*trace)[0].get<std::string>());
+      summary.assign((*trace)[1].get<std::string>());
+      reference.assign((*trace)[2].get<std::string>());
+      if(part_id.empty() || (!reference.empty() && (id!=installation_.role_provider || reference.starts_with("device:")))) return false;
+      packet.erase(packet.end()-1);
+    }
     auto response = read_event(transfer::move(packet), false, origin ? &origins_[id] : nullptr, true);
     auto* notice = std::get_if<TaskNotice>(&response.read);
     if(!notice) {
@@ -189,6 +203,20 @@ class Directory final {
       auto old = actions_.find(*action);
       if(old != actions_.end() && old->second.attachment != attachment) return false;
       if(old == actions_.end() && actions_.size() >= 1024) return false;
+    }
+    if(!origin && !std::holds_alternative<TaskObservation>(notice->content)) {
+      if(notice->id.size()>1024) return false;
+      bool existing = !reference.empty();
+      if(existing && (!payload || !std::holds_alternative<std::string>(*payload))) return false;
+      if(!existing) {
+        reference.assign("device:" + Json::array({id,notice->id,part_id}).dump());
+        if(payload && std::holds_alternative<std::string>(*payload)) summary.assign(std::get<std::string>(*payload));
+        else if(payload && std::holds_alternative<TaskAttachment>(*payload)) {
+          auto const* file = &std::get<TaskAttachment>(*payload);
+          summary.assign("Attachment delivered: " + file->name + " " + file->sha256);
+        } else if(summary.empty()) summary.assign("Interactive notification delivered.");
+      }
+      notice->receipt.emplace(notice_scope(&notice->route), background::Item{transfer::move(reference), transfer::move(summary)}, existing);
     }
     const bool resolve = card && card->mode == TaskCardMode::resolve;
     auto claim = std::to_string(ticket);

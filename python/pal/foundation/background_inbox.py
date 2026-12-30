@@ -62,7 +62,7 @@ class BackgroundInbox:
             return []
         with closing(self._connect()) as conn:
             return [{"workflow_id": row[0], **json.loads(row[1]), "delivery_status": row[2]}
-                    for row in conn.execute("SELECT workflow_id,payload,delivery_status FROM results WHERE consumed=0 ORDER BY rowid")]
+                    for row in conn.execute("SELECT workflow_id,payload,delivery_status FROM results WHERE consumed=0 AND workflow_id NOT GLOB 'device:*' ORDER BY rowid")]
 
     def acknowledge(self, workflow_ids: Iterable[str]) -> None:
         with closing(self._connect()) as conn, conn:

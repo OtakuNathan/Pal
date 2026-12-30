@@ -101,9 +101,18 @@ class NativeTaskEvents:
         self.reader, self.writer = socket.socketpair()
         self.reader.setblocking(False)
         self.writer.setblocking(False)
-        self.port = FacetTaskEvents(self.reader.fileno(), self.take, self.settle, self.select, self.take)
+        self.port = FacetTaskEvents(self.reader.fileno(), self.take, self.settle, self.select, self.take, self.receipt)
         owner.event_notify = self.notify
         self.notify()  # include backlog already received during attachment
+
+    def receipt(self) -> tuple[str, str, str]:
+        if self.claim is None:
+            raise ValueError("No claimed notification")
+        part, packet = self.claim.parts[0]
+        event = self.claim.event
+        if part == "primary" and _delivers_background_result(event) and isinstance(packet[2], str):
+            return part, "", str(event["workflow_id"])
+        return part, f"Workflow {event.get('workflow_id', '')} · {event['event_kind']}", ""
 
     def notify(self) -> None:
         try:

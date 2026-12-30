@@ -361,6 +361,7 @@ struct DialogueClarification {
   std::string message, text, timestamp;
   bool observation = false;
   execution::ObservationCapture capture{};
+  std::string handoff{};
 };
 struct DialogueClarified {
   bool changed;

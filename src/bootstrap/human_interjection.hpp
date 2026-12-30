@@ -13,7 +13,7 @@ class HumanInterjection {
   using Self = HumanInterjection;
   struct Operations {
     bool (*publish)(Self*, std::vector<std::string>) noexcept;
-    bool (*observe)(Self*, std::string, execution::ObservationCapture) noexcept;
+    bool (*observe)(Self*, std::string, execution::ObservationCapture, std::string) noexcept;
     void (*admitted)(Self*, std::string) noexcept;
   };
   Operations const* const ops_;
@@ -31,7 +31,9 @@ public:
   HumanInterjection(HumanInterjection const&) = delete;
   HumanInterjection& operator=(HumanInterjection const&) = delete;
   bool publish(std::vector<std::string> messages) noexcept { return ops_->publish(this, transfer::move(messages)); }
-  bool observe(std::string body, execution::ObservationCapture capture) noexcept { return ops_->observe(this, transfer::move(body), transfer::move(capture)); }
+  bool observe(std::string body, execution::ObservationCapture capture, std::string id) noexcept {
+    return ops_->observe(this, transfer::move(body), transfer::move(capture), transfer::move(id));
+  }
   void admitted(std::string id) noexcept { return ops_->admitted(this, transfer::move(id)); }
   auto bind_input() { return lease::access::make_rw(*this); }
 };

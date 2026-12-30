@@ -85,7 +85,8 @@ class EventPort:
                 continue
             self.pending = packet[0]
             self.settled = self.loop.create_future()
-            payload = _encode_event(packet)
+            trace = self.tasks.receipt if self.tasks else None
+            payload = _encode_event((*packet, trace()) if trace else packet)
             if not await self.wake.post_event(payload):
                 # Admission was explicitly refused. No terminal ACK was issued.
                 packet = self.port.settle(self.pending, 2)

@@ -18,7 +18,15 @@ struct Acknowledgement {
   Status status;
   std::vector<std::string> ids;
 };
+// Route key stays outside the prompt. An existing handoff references a
+// result already owned by the durable task inbox.
+struct Confirmed {
+  std::string scope;
+  Item data;
+  bool existing{};
+};
+[[nodiscard]] Pending confirm(std::string root, Confirmed notice) noexcept;
 // Worker operations. Receipt identity comes from the column, never the payload.
-[[nodiscard]] Pending read(std::string root) noexcept;
+[[nodiscard]] Pending read(std::string root, std::string scope) noexcept;
 [[nodiscard]] Acknowledgement acknowledge(std::string root, std::vector<std::string> checkpointed) noexcept;
 }

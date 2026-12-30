@@ -93,7 +93,7 @@ class Reviews:
         self.reader, self.writer = socket.socketpair()
         self.reader.setblocking(False)
         self.writer.setblocking(False)
-        self.events = FacetTaskEvents(self.reader.fileno(), self.take, self.settle, self.select)
+        self.events = FacetTaskEvents(self.reader.fileno(), self.take, self.settle, self.select, receipt=self.receipt)
         self.changed = asyncio.Event()
         self.runner = None
         self.retry = None
@@ -270,6 +270,9 @@ class Reviews:
         enqueue("skill_review", text, [buttons[:2], buttons[2:]] if buttons else [])
         self.signal()
 
+    def receipt(self):
+        return self._trace
+
     def take(self):
         try:
             while self.reader.recv(4096):
@@ -283,6 +286,7 @@ class Reviews:
             return 0
         claim, key, card, raw = row
         job = json.loads(raw)
+        self._trace = (claim, f"Skill review {job['name']} · {job['state']}", "")
         return (claim, key, ("open" if job["state"]=="pending" else "resolve", card), *job["route"])
 
     def settle(self, claim: str, disposition: int) -> int:
