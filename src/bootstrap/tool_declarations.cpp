@@ -6,6 +6,7 @@
 #include "../prompt/layout.hpp"
 #include <cctype>
 #include <limits>
+#include <set>
 
 namespace pal::native_v1::bootstrap {
 namespace {
@@ -214,11 +215,15 @@ std::variant<DeclaredTools, std::string> parse_tool_facet_manifest(std::string r
       manifest.manageable.push_back(name->get<std::string>());
     }
   }
-  if(auto slot = doc.find("execution_extension"); slot != doc.end()) {
+  if(doc.contains("execution_extension")) return std::string("obsolete execution slot; update the provider");
+  if(auto groups = doc.find("binding_groups"); groups != doc.end()) {
+    if(!groups->is_array() || groups->size() > 256) return std::string("invalid tool groups");
+    std::set<std::string> covered;
+    for(auto slot = groups->cbegin(); slot != groups->cend(); ++slot) {
     if(!slot->is_object()) return std::string("invalid execution extension");
     for(auto key : {"id", "host", "offered"})
       if(!slot->contains(key) || !(*slot)[key].is_string()) return std::string("invalid execution extension declaration");
-    auto* extension = &manifest.extension.emplace();
+    auto* extension = &manifest.groups.emplace_back();
     extension->id.assign((*slot)["id"].get<std::string>());
     extension->host.assign((*slot)["host"].get<std::string>());
     extension->offered.assign((*slot)["offered"].get<std::string>());
@@ -227,7 +232,10 @@ std::variant<DeclaredTools, std::string> parse_tool_facet_manifest(std::string r
       return std::string("invalid extension surface");
     for(auto row = rows.cbegin(); row != rows.cend(); ++row) {
       if(!row->is_object() || !row->contains("alias") || !(*row)["alias"].is_string()) return std::string("invalid extension direct tool");
-      extension->direct.push_back((*row)["alias"].get<std::string>());
+      auto alias = (*row)["alias"].get<std::string>();
+      if(!covered.insert(alias).second) return std::string("overlapping tool groups");
+      extension->direct.push_back(transfer::move(alias));
+    }
     }
   }
   if(auto probes = doc.find("idle_probes"); probes != doc.end()) {

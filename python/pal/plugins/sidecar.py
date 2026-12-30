@@ -152,6 +152,10 @@ class Plugin:
     async def call(self, data: dict[str, Any], handler: Handler) -> Result:
         return await handler(data["arguments"])
 
+    def delegate_original(self, alias: str, arguments: dict[str, Any]) -> bool:
+        """Request a single use of the unchanged invocation from a granted base provider."""
+        return False
+
     def resolve(self, data: dict):
         return self._tools.get(data["alias"])
 
@@ -256,6 +260,9 @@ class Plugin:
 
             binding = _consent.set(ask if delegated else None)
             try:
+                if self.delegate_original(data["alias"], data["arguments"]):
+                    await reply(method, destination, True, b"original.v1")
+                    return
                 result = await self.call(data, handler)
                 if result.delivery is not None:
                     token = str(serial)

@@ -2,6 +2,7 @@
 #include "tool_facet.hpp"
 #include "plugin_loop.hpp"
 #include <uv.h>
+#include <set>
 namespace pal::native_v1::bootstrap {
 // Generation-local native plugin. Only its immutable declaration participates
 // in publication. Effect and delivery ownership stay with the implementation.
@@ -38,6 +39,8 @@ public:
   }
   void lifecycle(ToolFacetLifecycleKind kind, std::string turn) noexcept { return ops_->lifecycle(this, transfer::move(kind), transfer::move(turn)); }
 };
+// The base provider grants loan of these operations to its replacement.
+std::set<std::string> execution_delegates();
 port::Owner<BuiltinService> make_execution_service(sidecar_host::Loop loop, std::string root) noexcept;
 port::Owner<BuiltinService> make_checklist_service() noexcept;
 }

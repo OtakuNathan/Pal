@@ -51,11 +51,11 @@ struct ToolFacetManifest {
   // Startup facts only. A failed attachment leaves the operator preference
   // enabled and retains its contract for repair via manage_plugin.
   std::vector<std::string> unavailable_on_start{};
-  struct Extension {
+  struct BindingGroup {
     std::string id, host, offered;
     std::vector<std::string> direct;
   };
-  std::optional<Extension> extension{};
+  std::vector<BindingGroup> groups{};
   std::unordered_map<std::string, int> manager_pids{};
   std::unordered_map<std::string, std::vector<std::string>> idle_probes{};
   struct Dormant {

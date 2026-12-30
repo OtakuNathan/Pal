@@ -5,12 +5,17 @@
 #include "physical_language_image.hpp"
 
 namespace pal::native_v1::bootstrap::sidecar_host {
+struct Replacement {
+  std::string base, host, file;
+  std::set<std::string> delegates;
+};
 struct Provider {
   Declaration spec;
   std::string entry;
   std::vector<std::string> dependencies;
   bool builtin{}, enabled{};
   std::function<port::Owner<BuiltinService>(Loop)> create{};
+  std::optional<Replacement> replacement{};
 };
 struct Installation {
   std::string root, site;
@@ -19,10 +24,6 @@ struct Installation {
   std::set<std::string> discovered{};
   std::vector<Grant> links{};
   std::map<std::string, Provider> grants{};
-  struct Override {
-    std::string id, host, file;
-  };
-  std::optional<Override> extension{};
   std::optional<Declaration> model_access{};
   std::string role_provider{};
   Json host_tools = Json::array(), host_guides = Json::array();

@@ -1407,7 +1407,7 @@ def _describe(session: _ToolBindings, *, extension: bool = False, turn_destinati
     if extension:
         host = files("pal.execution").joinpath("native_direct.json").read_bytes()
         offered = files("pal_shell_native").joinpath("native_direct.json").read_bytes() if _OVERRIDE in session.aliases else b""
-        described["execution_extension"] = {"id": "remote", "host": host.decode(), "offered": offered.decode()}
+        described["binding_groups"] = [{"id": "remote", "host": host.decode(), "offered": offered.decode()}]
     if turn_destinations:
         described["turn_destinations"] = True
     if session.bound_deadlines or any(table.review_wake is not None for table in session.controls.values()):

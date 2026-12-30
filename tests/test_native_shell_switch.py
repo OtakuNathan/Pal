@@ -24,7 +24,7 @@ def _frozen_prefix(request):
                       ensure_ascii=False, separators=(",", ":")).encode()
 
 
-@pytest.mark.parametrize("case", ["normal", "busy", "disabled", "authority"])
+@pytest.mark.parametrize("case", ["normal", "busy", "disabled", "authority", "cas"])
 def test_execution_provider_switch(case):
     busy = case == "busy"
     prefix = Path(os.environ["PAL_NATIVE_RELEASE_TEST_PREFIX"])
@@ -66,7 +66,7 @@ def test_execution_provider_switch(case):
     try:
         with tempfile.TemporaryDirectory(dir="/tmp") as directory:
             root = Path(directory)
-            if case == "authority":
+            if case in {"authority", "cas"}:
                 path = root / "target"
                 path.write_text("before-edit\n")
                 read = "read_file", {"file_path": str(path)}
@@ -76,6 +76,13 @@ def test_execution_provider_switch(case):
 
                 actions = [read, manage("detach"), edit("before-edit", "basic-edit"), read,
                            manage("attach"), edit("basic-edit", "enhanced-edit")]
+                if case == "cas":
+                    other = root / "other"
+                    other.write_text("untouched")
+                    write = lambda dest, text: ("write_file", {"file_path": str(dest), "content": text})
+                    actions = [edit("before-edit", "basic-edit"), edit("stale", "forbidden"),
+                               write(other, "forbidden"), read, manage("detach"), write(path, "before-edit"),
+                               read, manage("attach"), write(path, "verified")]
             evidence = os.environ.get("PAL_USB_MEMCHECK") if case == "normal" else None
             with installed_services(root, url, management=True, shell_execution=True, channel_fixture=declare,
                                     memcheck_dir=Path(evidence) if evidence else None) as proc:
@@ -88,6 +95,14 @@ def test_execution_provider_switch(case):
             assert len(replies) == len(actions)
             if case == "authority":
                 assert path.read_text() == "enhanced-edit\n", replies
+            if case == "cas":
+                assert path.read_text() == "verified" and other.read_text() == "untouched", replies
+                assert "NOT_READ" in json.dumps(replies[2])
+                assert "No changes applied" in json.dumps(replies[1])
+                for i in (0, 5, 8):
+                    assert "Done" in json.dumps(replies[i]), replies[i]
+                assert "basic-edit" in json.dumps(replies[3])
+                return
             for reply, (action, args) in zip(replies, actions, strict=True):
                 text = reply if isinstance(reply, str) else "".join(part["text"] for part in reply)
                 if action == "call_tool":

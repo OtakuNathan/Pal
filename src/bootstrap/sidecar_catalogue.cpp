@@ -106,8 +106,9 @@ bool authorized(Json const* row, std::string_view id, bool trusted) noexcept {
       if(!row->contains("deadline") || !text(row, field, 96) || !row->contains("consumes") || !(*row)["consumes"].is_array() ||
          std::ranges::find((*row)["consumes"], value) == (*row)["consumes"].end())
         return false;
-    } else if(field == "execution_surface" && trusted) {
-      if(!value.is_string()) return false;
+    } else if(field == "replaces" && trusted) {
+      if(!value.is_object() || value.size()!=2 || !value.contains("group") || value["group"] != "execution.v1" ||
+         !text(&value,"surface",256) || !row->contains("post_events") || (*row)["post_events"] != "origin.v1") return false;
     } else if(field == "controls") {
       if(!value.is_object() || !value.contains("owner") || value["owner"] != id) return false;
     } else if(trusted && (field == "developer_guides" || field == "deadline" || field == "turn_destinations")) {
@@ -131,7 +132,7 @@ struct LaunchPaths {
     if(desc->contains("controls") && !installed.controls) return "command contribution not granted: " + *id;
     if(third && (desc->contains("reopen_card") || (desc->contains("post_events") && (*desc)["post_events"] != "origin.v1")))
       return "unauthorized device event scope";
-    if(installed.execution_extension != desc->contains("execution_surface")) return "missing or unexpected execution slot";
+    if(installed.execution_extension != desc->contains("replaces")) return "missing or unexpected tool group declaration";
     if(physical && (!desc->contains("continuous") || !(*desc)["tools"].empty())) return "invalid channel contract: " + *id;
     if(!settings.is_object()) return "invalid host grant: " + *id;
     bool workflow_memory = false, scheduled_archive = false;
@@ -348,9 +349,10 @@ Plan recheck(Installation const* state, ToolServiceProviders::Candidate const* o
   }
   if(auto* p = std::get_if<Provider>(&candidate)) {
     auto current = state->grants.find(*id);
+    if(current != state->grants.end() && current->second.replacement) p->replacement.emplace(*current->second.replacement);
     auto const* contract = &p->spec.contract;
     if(!compatible_tools(contract)) return "plugin " + *id + " requires tool_result_api 3";
-    for(auto const* name : {"post_events", "execution_surface", "consumes", "provides", "projection"}) {
+    for(auto const* name : {"post_events", "replaces", "consumes", "provides", "projection"}) {
       auto previous = current != state->grants.end() && current->second.spec.contract.contains(name);
       if(previous != contract->contains(name) || (previous && current->second.spec.contract[name] != (*contract)[name]))
         return "changed service topology: " + *id;
@@ -565,15 +567,15 @@ Inventory discover(std::string root, LanguageRuntimeOptions runtime, ToolFacetMo
        (entry->execution_extension || candidate.spec.contract.contains("post_events")))
       return "plugin " + id + " requires tool_result_api 3";
     if(entry->execution_extension) {
-      if(result.extension || !result.grants.contains("execution")) return "execution extension requires a dedicated host slot";
+      if(!result.grants.contains("execution")) return "missing tool group owner";
       auto host = read_resource(site + "/pal/execution/native_direct.json");
-      auto resource = candidate.spec.contract["execution_surface"].get<std::string>();
+      auto resource = candidate.spec.contract["replaces"]["surface"].get<std::string>();
       auto slash = resource.find('/');
       if(!host || slash == resource.npos || !valid_id(resource.substr(0, slash)) || resource.substr(slash) != "/native_direct.json")
         return "invalid execution extension resource";
       auto file = root + "/plugins/community/" + id + "/" + resource;
       if(!launch::canonical_source(file)) return "invalid execution extension resource path";
-      result.extension.emplace(id, *transfer::move(host), transfer::move(file));
+      candidate.replacement.emplace("execution", *transfer::move(host), transfer::move(file), execution_delegates());
     }
     if(!mount.owned_provider.empty() && mount.owned_provider == candidate.entry)
       result.role_provider.assign(id);
@@ -673,14 +675,20 @@ Compiled compile(Installation const* installation, std::map<std::string, Id> mem
                    {"manageable", Json::array()},
                    {"idle_probes", Json::object()},
                    {"dormant", Json::array()}};
-  bool override = installation->extension && members.contains(installation->extension->id);
-  if(installation->extension) {
-    auto const* slot = &*installation->extension;
-    auto const* tools = &installation->grants.at(slot->id).spec.contract["tools"];
+  std::set<std::string> claimed;
+  std::map<std::string,std::set<std::string>> replaced;
+  for(auto entry = installation->grants.cbegin(); entry != installation->grants.cend(); ++entry) {
+    if(!entry->second.replacement) continue;
+    auto const* slot = &*entry->second.replacement;
+    const bool mounted = members.contains(entry->first);
+    auto const* tools = &entry->second.spec.contract["tools"];
     auto direct = Json::parse(slot->host, nullptr, false);
     if(!direct.is_array() || direct.empty()) return "invalid host execution surface";
     for(auto name = direct.cbegin(); name != direct.cend(); ++name) {
-      if(!name->is_object() || !name->contains("alias")) return "invalid direct tool";
+      if(!name->is_object() || !name->contains("alias") || !(*name)["alias"].is_string()) return "invalid direct tool";
+      auto alias = (*name)["alias"].get<std::string>();
+      if(!claimed.insert(alias).second) return "overlapping tool replacement: " + alias;
+      if(mounted) replaced[slot->base].insert(alias);
       auto row = read_range::first(tools->begin(), tools->end(), [alias = &(*name)["alias"]](Json const* tool) { return (*tool)["alias"] == *alias; });
       if(row == tools->end() || (*row)["mode"] != "direct" || !name->contains("input_schema") || !name->contains("description") ||
          !name->contains("canonical") || (*row)["canonical"] != (*name)["canonical"] || (*row)["description"] != (*name)["description"] ||
@@ -691,11 +699,10 @@ Compiled compile(Installation const* installation, std::map<std::string, Id> mem
     for(auto t = tools->begin(); t != tools->end(); ++t)
       if((*t)["mode"] == "direct") ++declared;
     if(declared != direct.size()) return "Execution provider contract mismatch. Unexpected direct tools.";
-    if(generation == 1 || change == slot->id) {
-      auto offered = override && launch::canonical_source(slot->file) ? read_resource(slot->file) : std::optional<std::string>{};
-      if(override && !offered) return "Missing execution provider surface.";
-      wire_json::put(&document, "execution_extension",
-                     {{"id", slot->id}, {"host", slot->host}, {"offered", offered ? *transfer::move(offered) : std::string{}}});
+    if(generation == 1 || change == entry->first) {
+      auto offered = mounted && launch::canonical_source(slot->file) ? read_resource(slot->file) : std::optional<std::string>{};
+      if(mounted && !offered) return "Missing execution provider surface.";
+      document["binding_groups"].push_back({{"id", entry->first}, {"host", slot->host}, {"offered", offered ? *transfer::move(offered) : std::string{}}});
     }
   }
   std::map<std::string, std::string> owners;
@@ -708,14 +715,13 @@ Compiled compile(Installation const* installation, std::map<std::string, Id> mem
     if(!provider->entry.empty()) document["manageable"].push_back(entry->first);
     bool mounted = members.contains(entry->first);
     Json merged;
-    if(override && entry->first == "execution") {
+    if(auto group = replaced.find(entry->first); group != replaced.end()) {
       wire_json::replace(&merged, provider->spec.contract);
-      auto* tools = &merged["tools"];
-      std::set<std::string> removed;
-      for(auto tool = (*tools).cbegin(); tool != (*tools).cend(); ++tool)
-        if((*tool)["mode"] == "direct") removed.insert((*tool)["alias"].get<std::string>());
-      remove_rows(tools, [](Json const* tool) { return (*tool)["mode"] == "direct"; });
-      remove_rows(&merged["search_rank"][2], [removed = &removed](Json const* row) {
+      auto const* removed = &group->second;
+      remove_rows(&merged["tools"], [removed](Json const* tool) {
+        return (*tool)["mode"] == "direct" && removed->contains(*(*tool)["alias"].get_ptr<std::string const*>());
+      });
+      remove_rows(&merged["search_rank"][2], [removed](Json const* row) {
         return row->is_array() && !row->empty() && (*row)[0].is_string() && removed->contains(*(*row)[0].get_ptr<std::string const*>());
       });
     }
@@ -758,7 +764,7 @@ Compiled compile(Installation const* installation, std::map<std::string, Id> mem
         append_rows(&rank[2], &(*table)["search_rank"][2]);
       }
     }
-    if(installation->extension && entry->first == installation->extension->id && !mounted) continue;
+    if(provider->replacement && !mounted) continue;
     for(auto row : (*table)["tools"]) {
       auto alias = row["alias"].get<std::string>();
       if(row.contains("consent") && row["consent"] != "none") wire_json::put(&document, "turn_destinations", true);

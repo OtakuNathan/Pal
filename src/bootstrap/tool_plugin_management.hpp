@@ -147,10 +147,10 @@ struct NativeToolExecutionHost::Management {
     std::optional<ControlReviewReply> review_reply{};
     std::unique_ptr<Clock, Clock::Close> clock{};
     std::map<std::string, Watch> watches{};
-    ProviderOverride extension{};
+    std::map<std::string, ProviderOverride> groups{};
     // A failed retirement transaction is not consent to switch to
     // the basic provider. Require successful explicit reconciliation.
-    std::optional<std::uint64_t> failed_withdrawal{};
+    std::set<std::string> failed_withdrawals{};
     std::unordered_map<std::string, int> managers{};
     std::unordered_map<std::string, std::vector<std::string>> probes{};
   };
@@ -162,7 +162,8 @@ struct NativeToolExecutionHost::Management {
   std::optional<std::vector<std::string>> manager_routes(std::string id) const;
   bool fenced(std::string_view alias) const {
     if(!state->current) return false;
-    if(state->extension.owns(state->current->id) && state->extension.covers(alias)) return true;
+    auto group = state->groups.find(state->current->target);
+    if(group != state->groups.end() && group->second.covers(alias)) return true;
     if(!state->current->retiring) return false;
     auto it = state->probes.find(state->current->target);
     return it != state->probes.end() && std::ranges::find(it->second, alias) != it->second.end();
@@ -191,7 +192,8 @@ struct NativeToolExecutionHost::Management {
     state->current->error.assign(reason);
     retired(pa::CallbackReceipt{Status::error, transfer::move(reason)});
   }
-  bool lost_override(std::string_view alias) const { return state->failed_withdrawal && state->extension.covers(alias); }
+  bool lost_override(std::string_view alias) const { return read_range::any(state->failed_withdrawals.cbegin(), state->failed_withdrawals.cend(),
+      [this, alias](std::string const* id){ return state->groups.at(*id).covers(alias); }); }
   bool unavailable(std::string_view alias) const {
     for(auto item = state->watches.begin(); item != state->watches.end(); ++item) {
       auto* watch = &item->second;
@@ -684,9 +686,9 @@ struct NativeToolExecutionHost::Management {
   void finish(bool ok) const {
     auto tx = std::exchange(state->current, std::nullopt).value();
     auto* entry = &state->entries.find(tx.id)->second;
-    if(state->extension.owns(tx.id)) {
-      if(ok && !tx.reconciliation_only) state->failed_withdrawal.reset();
-      else if(tx.unloaded && !entry->attached) state->failed_withdrawal.emplace(state->host->generation());
+    if(state->groups.contains(tx.id)) {
+      if(ok && !tx.reconciliation_only) state->failed_withdrawals.erase(tx.id);
+      else if(tx.unloaded && !entry->attached) state->failed_withdrawals.insert(tx.id);
     }
     tx.finish({ok, tx.changed, tx.unloaded, entry->attached, entry->channel_version.empty() ? state->host->generation() : entry->channel_revision,
                std::exchange(tx.error, {}), entry->enabled, tx.write_unknown, tx.reconciliation_only});
@@ -998,8 +1000,8 @@ struct NativeToolExecutionHost::Management {
       tx->error.assign("plugin staging generation mismatch");
       return release(tx->candidate, attach, true);
     }
-    if(state->extension.owns(tx->target)) {
-      auto* offer = candidate->extension ? &candidate->extension.value() : nullptr;
+    if(state->groups.contains(tx->target)) {
+      auto* offer = candidate->groups.size() == 1 ? &candidate->groups.front() : nullptr;
       if(!offer || offer->id != tx->target || attach != !offer->offered.empty() || (attach && !candidate->idle_probes.contains(tx->target)) ||
          (!attach && !tx->idle_confirmed)) {
         tx->error.assign("Missing execution provider declaration or idle proof");
@@ -1007,13 +1009,13 @@ struct NativeToolExecutionHost::Management {
       }
       // The builtin owns no persistent jobs. Its calls and custody have
       // already drained under the owner-loop admission fence.
-      auto ticket = state->extension.prepare(tx->candidate, std::exchange(offer->offered, {}), false);
+      auto ticket = state->groups.at(tx->target).prepare(tx->candidate, std::exchange(offer->offered, {}), false);
       if(!ticket) {
         tx->error.assign("Execution provider contract mismatch. Verify the installed package before retrying.");
         return release(tx->candidate, attach, true);
       }
       tx->switch_ticket.emplace(*ticket);
-    } else if(candidate->extension) {
+    } else if(!candidate->groups.empty()) {
       tx->error.assign("Unrelated execution provider change");
       return release(tx->candidate, attach, true);
     }
@@ -1055,7 +1057,7 @@ struct NativeToolExecutionHost::Management {
         [port = continuation, attach](std::uint64_t old) { port->published(attach, old); });
     if(error) {
       tx->error.assign(transfer::move(error).value().diagnostic);
-      if(tx->switch_ticket && !state->extension.reject(*tx->switch_ticket)) tx->error += "; provider rollback refused";
+      if(tx->switch_ticket && !state->groups.at(tx->target).reject(*tx->switch_ticket)) tx->error += "; provider rollback refused";
       tx->switch_ticket.reset();
       return release(tx->candidate, attach, true);
     }

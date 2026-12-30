@@ -19,7 +19,7 @@ class ProviderOverride final {
 public:
   bool owns(std::string_view id) const noexcept { return slot_ && id_ == id; }
   bool covers(std::string_view alias) const noexcept { return slot_ && std::ranges::find(direct_, alias) != direct_.end(); }
-  bool initialize(ToolFacetManifest::Extension offer, Ticket generation, bool enabled) {
+  bool initialize(ToolFacetManifest::BindingGroup offer, Ticket generation, bool enabled) {
     if(slot_ || offer.id.empty() || offer.direct.empty() || enabled != !offer.offered.empty()) return false;
     auto contract = config::plugin_switch::Surface::read(std::exchange(offer.host, {}));
     if(!std::holds_alternative<config::plugin_switch::Surface>(contract)) return false;

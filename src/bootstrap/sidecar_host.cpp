@@ -260,6 +260,7 @@ class Directory final {
     std::optional<PendingCard> card{};
     bool interrupted{};
     Id origin{};
+    std::optional<ToolFacetInvokeRequest> original{};
   };
   using Call = std::pair<std::string, std::string>;
   std::map<Call, Invocation> calls_;
@@ -604,6 +605,15 @@ class Directory final {
     if(auto* failure = std::get_if<transport::Trouble>(&result); failure && !failure->submitted && !call.empty() && !call.mapped().serial)
       if(call.mapped().origin && origins_.contains(id)) origins_.at(id).values.erase(call.mapped().origin);
     port->release();
+    if(auto* receipt = std::get_if<sidecar::Receipt>(&result); receipt && receipt->accepted && receipt->body == "original.v1") {
+      // Consume the one-shot call, never arguments or an alias supplied by the reply.
+      auto const* grant = &installation_.grants.at(id).replacement;
+      if(!call.empty() && call.mapped().origin && origins_.contains(id)) origins_.at(id).values.erase(call.mapped().origin);
+      if(!*grant || call.empty() || !call.mapped().original || !port->active() || port->attachment()!=call.mapped().attachment ||
+         !generations_.contains(call.mapped().original->generation) || call.mapped().interrupted || !builtin_.contains((*grant)->base))
+        return done->finish(failure(id, "invalid_delegation", "No active grant for this call. Check provider state before retrying.", true));
+      return builtin_.at((*grant)->base)->start(std::exchange(call.mapped().original, {}).value(), transfer::move(done));
+    }
     auto decoded = decode(id, port, transfer::move(result));
     if(auto* invalid = std::get_if<RejectedDelivery>(&decoded)) {
       auto token = std::exchange(invalid->token, {});
@@ -651,6 +661,7 @@ class Directory final {
   }
   void resume(Call key, std::string id, Endpoint endpoint, ToolReplyOwner done, Id serial, Consent answer) noexcept {
     if(!live(&key)) return deny(key, transfer::move(id), transfer::move(done), Consent::cancelled);
+    if(auto it=calls_.find(key); it!=calls_.end()) it->second.original.reset();
     auto payload = Json{{"op", "resume"}, {"serial", serial}, {"decision", decision_text(answer)}}.dump();
     endpoint->request<sidecar::Decision>(transfer::move(payload), std::nullopt,
                                          transport::ResponsePort{ff_static::bind_once(
@@ -755,6 +766,8 @@ class Directory final {
     }
     endpoint->hold();
     auto rule = generation->second.routes.at(input.alias).rule;
+    auto const* grant = &installation_.grants.at(id).replacement;
+    if(*grant && (*grant)->delegates.contains(input.alias) && !input.transform) at->second.original.emplace(transfer::move(input));
     if(!rule.plugin_policy) return authorize(key, transfer::move(id), endpoint, transfer::move(body), transfer::move(rule), transfer::move(reply), true);
     auto request = Json{{"op", "policy"}, {"call", body}}.dump();
     struct PolicyReply {
@@ -1087,12 +1100,6 @@ public:
     if(route == current->second.routes.end() || route->second.rule.canonical != input.canonical || route->second.rule.visibility != input.mode)
       return reply->finish(*invocation_failure("unknown_tool", "plugin", input.alias));
     auto id = route->second.id;
-    if(installation_.extension && installation_.extension->id == id &&
-       (input.alias == "read_file" || input.alias == "write_file" || input.alias == "edit_file")) {
-      auto args = Json::parse(input.arguments_json, nullptr, false);
-      if(args.is_object() && (!args.contains("target") || (args["target"].is_number_integer() && args["target"] == 0)))
-        return builtin_.at("execution")->start(transfer::move(input), transfer::move(reply));
-    }
     if(route->second.rule.restricted() && builtin_.contains(id)) return reply->finish(*invocation_failure("approval_unavailable", id, {}));
     if(auto local = builtin_.find(id); local != builtin_.end()) return local->second->start(transfer::move(input), transfer::move(reply));
     auto port = sessions_.find(id)->second->port();

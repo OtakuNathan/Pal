@@ -464,7 +464,7 @@ public:
       if(auto at = jobs_.find(id); at != jobs_.end() && port) at->second.process.emplace(*transfer::move(port));
       return;
     }
-    if(args.contains("target") && args["target"] != 0)
+    if(args.contains("target") && (!args["target"].is_number_integer() || args["target"] != 0))
       return finish(id, invalid("The built-in file tools only support target=0. Attach pal-shell-native to select another target."));
     if(!args.contains("file_path") || !args["file_path"].is_string()) return finish(id, invalid("file_path must be a nonempty path."));
     auto path = args["file_path"].get<std::string>();
@@ -492,6 +492,7 @@ public:
 }
 }
 namespace pal::native_v1::bootstrap {
+std::set<std::string> execution_delegates() { return {"read_file", "edit_file", "write_file"}; }
 port::Owner<BuiltinService> make_execution_service(sidecar_host::Loop loop, std::string root) noexcept {
   return port::make<BuiltinService, basic_tools::Basic>(transfer::move(loop), transfer::move(root));
 }

@@ -2233,9 +2233,10 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
   if(!controls.empty() && (!publisher || !resolver || merged.manageable.empty()))
     return ToolHostError{ToolHostCode::invalid_manifest, "unbound human control owner"};
   auto granted = std::exchange(options.execution_extensions, {});
-  auto offer = std::exchange(merged.extension, {});
-  if(offer && (std::ranges::find(granted, offer->id) == granted.end() || std::ranges::find(allowed, offer->id) == allowed.end()))
-    return ToolHostError{ToolHostCode::invalid_manifest, "ungranted execution extension"};
+  auto offers = std::exchange(merged.groups, {});
+  for(auto offer = offers.cbegin(); offer != offers.cend(); ++offer)
+    if(std::ranges::find(granted, offer->id) == granted.end() || std::ranges::find(allowed, offer->id) == allowed.end())
+      return ToolHostError{ToolHostCode::invalid_manifest, "ungranted tool group"};
   auto probes = std::exchange(merged.idle_probes, {});
   auto managers = std::exchange(merged.manager_pids, {});
   auto assembled = Impl::assemble(transfer::move(merged), transfer::move(options), false);
@@ -2287,10 +2288,11 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
     }
     if(!host->management_->configure_dependencies()) return ToolHostError{ToolHostCode::invalid_manifest, "invalid installed tool dependency graph"};
     auto* registry = &*host->management_->state;
-    if(offer) {
+    for(auto offer = offers.begin(); offer != offers.end(); ++offer) {
       auto active = registry->entries.find(offer->id);
-      if(active == registry->entries.end() || active->second.attached != probes.contains(offer->id) ||
-         !registry->extension.initialize(transfer::move(offer).value(), host->generation(), active->second.attached))
+      auto [group, fresh] = registry->groups.try_emplace(offer->id);
+      if(!fresh || active == registry->entries.end() || active->second.attached != probes.contains(offer->id) ||
+         !group->second.initialize(std::exchange(*offer, {}), host->generation(), active->second.attached))
         return ToolHostError{ToolHostCode::invalid_manifest, "execution extension admission refused"};
     }
     lease::access::make_rw(registry->probes).assign(transfer::move(probes));
@@ -2535,7 +2537,7 @@ Enqueue NativeToolExecutionHost::submit_binding(ToolBindingWork work, std::funct
   auto state = impl_->facet_owner_->access;
   if(!state->available() || !state->mounted()) return Enqueue::closed;
   if(auto* change = std::get_if<ToolBindingChange>(&work)) {
-    if(change->attach && management_ && management_->state->current && management_->state->extension.owns(management_->state->current->target) &&
+    if(change->attach && management_ && management_->state->current && management_->state->groups.contains(management_->state->current->target) &&
        state->active_invocations())
       return Enqueue::full;
     if(change->base != generation() || change->generation <= generation() || change->provider.empty()) return Enqueue::invalid;
@@ -2738,7 +2740,7 @@ std::optional<ToolHostError> NativeToolExecutionHost::publish_routes(std::uint64
     }
   }
   if(registry && registry->current && registry->current->switch_ticket) {
-    if(!registry->extension.commit(*registry->current->switch_ticket))
+    if(!registry->groups.at(registry->current->target).commit(*registry->current->switch_ticket))
       return ToolHostError{ToolHostCode::surface_error, "execution provider publication refused"};
     registry->current->switch_ticket.reset();
   }
