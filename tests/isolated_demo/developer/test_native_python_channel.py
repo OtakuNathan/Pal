@@ -266,7 +266,10 @@ def test_optional_python_physical_edge(tmp_path, provider, mode, host):
         if memcheck:
             args = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--show-leak-kinds=all",
                     "--errors-for-leak-kinds=definite,indirect,possible", "--track-fds=yes", *args]
-        result = subprocess.run(args, capture_output=True, text=True, env=env, timeout=120 if memcheck else 30)
+        # A deliberately lost receipt must exercise the five-minute physical
+        # delivery watchdog. Give normal teardown its usual independent margin.
+        budget = (300 if mode == "lost-receipt" else 0) + (120 if memcheck else 30)
+        result = subprocess.run(args, capture_output=True, text=True, env=env, timeout=budget)
         if memcheck:
             print(result.stderr)
         messages = [json.loads(line) for line in result.stdout.splitlines()]
