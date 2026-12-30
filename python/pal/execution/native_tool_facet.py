@@ -181,6 +181,8 @@ class FacetToolOutcome:
     captures: tuple[ResultSnapshotRef, ...] = ()
     transform: tuple[str, str] | None = None
     refresh_projection: bool = False
+    meta: str = field(default="", kw_only=True)
+    session_output_chars: int | None = field(default=None, kw_only=True)
     # On failure provide a usable action or model_metadata["recovery"].
     # Neither changes the business output schema or the operation receipt.
     affordances: tuple[ToolAffordance, ...] = field(default=(), kw_only=True)
@@ -516,8 +518,8 @@ def _installed_services(owner: _RootToolSession, modules: set[str]) -> dict[str,
 def _load_provider(entry: str) -> Any:
     module = importlib.import_module(entry)
     version = vars(module).get("PAL_TOOL_FACET_API")
-    if type(version) is not int or version != 2:
-        raise NativeFacetVersionError(f"{entry} requires PAL_TOOL_FACET_API = 2 (found {version!r})")
+    if type(version) is not int or version != 3:
+        raise NativeFacetVersionError(f"{entry} requires PAL_TOOL_FACET_API = 3 (found {version!r})")
     return module
 
 
@@ -780,6 +782,7 @@ def _load_declared_providers(session: _RootToolSession) -> None:
                             contexts=contexts,
                             receipt=receipt,
                             affordances=tuple(raw_out.get("affordances") or ()),
+                            meta=raw_out.get("meta", ""),
                             model_metadata=dict(raw_out.get("model_metadata") or {}),
                         )
 
@@ -1928,12 +1931,14 @@ def _model_affordances(table: _ToolBindings, candidates: tuple[ToolAffordance, .
     return entries
 
 
-def _model_metadata(table: _ToolBindings, outcome: FacetToolOutcome, alias: str) -> str | tuple[str]:
-    if outcome.ok and not outcome.model_metadata and not outcome.affordances:
-        return ""
+def _public_fields(table: _ToolBindings, outcome: FacetToolOutcome, alias: str) -> dict[str, Any]:
+    if outcome.ok and not outcome.model_metadata and not outcome.affordances and not outcome.meta:
+        return {}
     from pal.shared.diagnostics import diagnostic_text, diagnostic_value
 
     authored = outcome.model_metadata
+    if outcome.meta:
+        authored = {**authored, "status_text": outcome.meta}
     result: dict[str, Any] = {}
     if not outcome.ok:
         raw_error = (outcome.structured or {}).get("error")
@@ -1943,7 +1948,7 @@ def _model_metadata(table: _ToolBindings, outcome: FacetToolOutcome, alias: str)
                 value = raw_error.get("code" if key == "code" else "message")
             if isinstance(value, str) and value:
                 result[key] = diagnostic_text(value, limit=None)
-    for key in ("recovery", "delivery_error"):
+    for key in ("recovery", "delivery_error", "status_text"):
         value = authored.get(key)
         if isinstance(value, str) and value:
             result[key] = diagnostic_text(value, limit=None)
@@ -1969,6 +1974,11 @@ def _model_metadata(table: _ToolBindings, outcome: FacetToolOutcome, alias: str)
         result["contract_error"] = "missing_failure_guidance"
         result["recovery"] = missing_recovery(receipt.effect, receipt.retry)
         logging.getLogger(__name__).warning("Tool %s failed without usable recovery guidance", alias)
+    return result
+
+
+def _model_metadata(table: _ToolBindings, outcome: FacetToolOutcome, alias: str) -> str | tuple[str]:
+    result = _public_fields(table, outcome, alias)
     return (json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",", ":")),) if result else ""
 
 
@@ -2097,7 +2107,7 @@ async def _invoke(session: _RootToolSession, table: _ToolBindings, generation: i
         if outcome.transform is not None:
             if (registered.transform is None or resumed is not None or mode != "indirect" or delivery is not None
                     or outcome.receipt or outcome.contexts or outcome.captures or outcome.ok
-                    or outcome.affordances or outcome.model_metadata
+                    or outcome.affordances or outcome.model_metadata or outcome.meta
                     or type(outcome.transform) is not tuple or len(outcome.transform) != 2
                     or not all(type(text) is str and text for text in outcome.transform)):
                 raise ValueError("invalid tool transformation request")

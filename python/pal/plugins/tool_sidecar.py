@@ -227,7 +227,12 @@ class ToolProcess(Plugin):
             watcher.cancel()
 
     def describe(self):
-        return _encode({**json.loads(super().describe()), **self.capabilities})
+        manifest = {**json.loads(super().describe()), **self.capabilities}
+        # The native handshake checks ordered JSON. Keep the ABI marker last.
+        if manifest["tools"] or manifest.get("projection"):
+            manifest.pop("tool_result_api", None)
+            manifest["tool_result_api"] = 3
+        return _encode(manifest)
 
     def authorize(self, data):
         from copy import deepcopy
@@ -283,7 +288,7 @@ class ToolProcess(Plugin):
     def receipt(self, result, alias: str, data: dict) -> Result:
         if result.transform is not None:
             if (alias not in self.transforms or "transform" in data or result.delivery or result.receipt
-                    or result.ok or result.contexts or result.captures):
+                    or result.ok or result.contexts or result.captures or result.meta or result.model_metadata or result.affordances):
                 raise ValueError("Invalid transform")
             return Result("", "none", ok=False, detail={"transform": result.transform})
         if result.receipt:
@@ -294,10 +299,13 @@ class ToolProcess(Plugin):
             kind, effect, retry = "failed", "unknown", "reconcile_first"
         view = self.views.get(data.get("revision"))
         table = self.bindings if not view else SimpleNamespace(tools={**self.bindings.tools, **view[1]})
-        meta = facet._model_metadata(table, result, alias)
+        facts = facet._public_fields(table, result, alias)
+        text = facts.pop("status_text", "")
         details = {"kind": kind, "status": result.status or ("ok" if result.ok else "error"),
                    "stop": result.stop_after_batch, "finalize": result.finalization_required,
                    "stagnation_text": result.stagnation_text, "stagnation_structured": result.stagnation_structured_json}
+        if result.session_output_chars is not None:
+            details["session_output_chars"] = result.session_output_chars
         if self.session.observations and self.event_port is not None:
             details["released_origins"] = self.event_port.drop()
         if result.contexts:
@@ -311,7 +319,7 @@ class ToolProcess(Plugin):
                 raise ValueError("Unbound capture")
             details["captures"] = [[ref.snapshot_id, ref.digest, ref.size_bytes, ref.coverage] for ref in result.captures]
         return Result(result.content, effect, reservation(result.delivery) if result.delivery else None,
-                      result.ok, result.structured, retry, json.loads(meta[0]) if meta else None, details)
+                      result.ok, result.structured, retry, facts or None, details, meta=text)
 
     def resolve(self, data):
         static = super().resolve(data)

@@ -1384,11 +1384,9 @@ def test_independent_installed_dreaming_service(legacy_root):
                     if binary and i == 3:
                         # Resume is a mutation. An unknown run has no effect
                         # and needs a concrete recovery instruction.
-                        message, metadata = text.split("\n\nTool result metadata: ")
-                        assert "run_id does not exist" in message
-                        assert 'manage_memory_dreaming(operation="status")' in message
-                        assert json.loads(metadata) == {"kind": "rejected", "effect": "not_started",
-                                                        "retry": "correct_input", "error_code": "run_not_found"}
+                        assert "run_id does not exist" in text
+                        assert 'manage_memory_dreaming(operation="status")' in text
+                        assert "[run_not_found]" in text and "did not start" in text
                         continue
                     assert text.startswith("Dreaming:\n"), text
                     values[i] = json.loads(text.split("\n", 1)[1])

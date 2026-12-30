@@ -4,6 +4,8 @@
 #include "../include/pal_native/json_write.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include <utility>
+#include <format>
+#include <iterator>
 #include <span>
 #include <pal_native/static_flow.hpp>
 #include <pal_native/bind_once.hpp>
@@ -51,20 +53,38 @@
 #include "../execution/observation_receipt.hpp"
 
 namespace pal::native_v1::execution {
-std::optional<ObservationReceipt> prepare_observation(std::string text, std::string origin, std::string root) {
-  if(prefix_bytes(text, default_inline_chars) == text.size()) return ObservationReceipt{transfer::move(text)};
-  auto receipt = spill_or_clamp(transfer::move(text), default_inline_chars, root);
-  if(!receipt.capture) return std::nullopt;
-  auto preview = std::exchange(receipt.text, {});
-  auto ref = transfer::move(receipt).capture.value();
-  return ObservationReceipt{transfer::move(preview), ir::SnapshotRef{std::exchange(ref.id, {}), std::exchange(ref.path, {}), std::exchange(ref.digest, {}),
-                                                                     ref.size, transfer::move(origin), transfer::move(ref).coverage}};
+std::optional<ObservationReceipt> prepare_observation(std::vector<ObservationItem> items, std::string origin, std::string root) {
+  if(items.empty()) return std::nullopt;
+  ObservationReceipt result;
+  if(items.size() > 1) result.capture.emplace();
+  for(std::size_t i = 0; i < items.size(); ++i) {
+    auto text = std::exchange(items[i].text, {});
+    auto limit = items[i].max_output_chars ? output_limit(items[i].max_output_chars) : default_inline_chars;
+    if(prefix_bytes(text, limit) != text.size()) {
+      auto receipt = spill_or_clamp(std::exchange(text, {}), limit, root);
+      if(!receipt.capture) {
+        if(result.capture) discard_observation(std::exchange(result.capture, {}).value(), root);
+        return std::nullopt;
+      }
+      text.assign(std::exchange(receipt.text, {}));
+      auto ref = transfer::move(receipt).capture.value();
+      if(!result.capture) result.capture.emplace();
+      result.capture->snapshots.push_back(ir::SnapshotRef{std::exchange(ref.id, {}), std::exchange(ref.path, {}), std::exchange(ref.digest, {}), ref.size,
+                                                          items.size() == 1 ? origin : origin + "-" + std::to_string(i), transfer::move(ref).coverage});
+    }
+    if(!items[i].prefix.empty()) text.insert(0, items[i].prefix);
+    if(i == 0) result.text.assign(transfer::move(text));
+    else result.capture->parts.push_back(transfer::move(text));
+  }
+  return result;
 }
-void discard_observation(ir::SnapshotRef ref, std::string root) {
-  auto removed =
-      snapshots::files::remove_snapshot(transfer::move(root), {std::exchange(ref.snapshot_id, {}), std::exchange(ref.path, {}), std::exchange(ref.digest, {}),
-                                                               ref.size_bytes, std::exchange(ref.origin_call_id, {}), transfer::move(ref).coverage});
-  if(!removed.ok()) stdio::line(stderr, {"pal-diag {\"event\":\"observation_snapshot_cleanup_failed\",\"errno\":", std::to_string(removed.system_error), "}"});
+void discard_observation(ObservationExtras extras, std::string root) {
+  for(auto ref : transfer::Drain{std::exchange(extras.snapshots, {})}) {
+    auto removed = snapshots::files::remove_snapshot(root, {std::exchange(ref.snapshot_id, {}), std::exchange(ref.path, {}), std::exchange(ref.digest, {}),
+                                                            ref.size_bytes, std::exchange(ref.origin_call_id, {}), transfer::move(ref).coverage});
+    if(!removed.ok())
+      stdio::line(stderr, {"pal-diag {\"event\":\"observation_snapshot_cleanup_failed\",\"errno\":", std::to_string(removed.system_error), "}"});
+  }
 }
 }
 namespace pal::native_v1::bootstrap {
@@ -377,7 +397,7 @@ std::string hint_signature(execution::AliasEntry const* target, ir::Json const* 
 bool compile_success_hints(ToolFacetManifest const* manifest, std::unordered_map<std::string, std::string>* compiled) {
   std::unordered_map<std::string, std::string> signatures;
   for(auto row = manifest->success_hints.begin(); row != manifest->success_hints.end(); ++row) {
-    ir::Json hints = ir::Json::array();
+    std::string hints;
     for(auto link = row->second.cbegin(); link != row->second.cend(); ++link) {
       if(!signatures.contains(link->name)) {
         auto const* routes = &manifest->dispatch.aliases;
@@ -391,9 +411,11 @@ bool compile_success_hints(ToolFacetManifest const* manifest, std::unordered_map
         if(!contract || !contract->contains("input_schema") || !(*contract)["input_schema"].is_object()) return false;
         signatures.emplace(link->name, hint_signature(&*peer, &(*contract)["input_schema"]));
       }
-      hints.push_back({{"name", link->name}, {"signature", signatures.find(link->name)->second}, {"use_when", link->use_when}});
+      if(hints.empty()) hints.append("\n\nNext:");
+      hints.append("\n").append(signatures.find(link->name)->second).append(" — ").append(link->use_when);
+      if(hints.size() > 16384) return false;
     }
-    if(!hints.empty()) compiled->emplace(row->first, hints.dump());
+    if(!hints.empty()) compiled->emplace(row->first, transfer::move(hints));
   }
   return true;
 }
@@ -440,58 +462,103 @@ std::string_view failure_instruction(ir::Effect effect, execution::Retry retry) 
   return "Check the reported condition first. Retry only once it has cleared.";
 }
 
+std::string_view effect_text(ir::Effect effect) noexcept {
+  using enum ir::Effect;
+  switch(effect) {
+  case not_started:
+    return "The operation did not start.";
+  case not_applied:
+    return "The requested change was not applied.";
+  case applied:
+    return "The operation took effect. Do not repeat applied steps.";
+  case unknown:
+    return "Outcome unconfirmed. Check the affected state before retrying.";
+  case none:
+    return {};
+  }
+  return {};
+}
+template <class... Args> void append_format(std::string* target, std::format_string<Args...> format, Args... args) {
+  std::vformat_to(std::back_inserter(*target), format.get(), std::make_format_args(args...));
+}
+
 void append_model_metadata(ToolCallResult* out, std::string_view metadata_json) {
   const auto receipt = out->receipt;
   const bool failure = !out->result.value.ok && receipt.has_value();
-  if(metadata_json.empty() && !failure) return;
+  if(metadata_json.empty() && !failure && out->meta.empty()) return;
   ir::Json metadata = ir::Json::object();
   if(!metadata_json.empty()) {
     auto decoded = ir::parse_json(metadata_json);
     if(auto* payload = std::get_if<ir::Json>(&decoded); payload && payload->is_object())
       wire_json::replace(&metadata, std::get<ir::Json>(transfer::move(decoded)));
+    else out->meta.assign("[invalid_tool_metadata] Invalid provider guidance.");
   }
-  if(failure) {
-    wire_json::put(&metadata, "kind", receipt->kind == InvocationKind::rejected ? "rejected" : "failed");
-    wire_json::put(&metadata, "effect", effect_label(receipt->effect));
-    if(receipt->retry) wire_json::put(&metadata, "retry", retry_label(*receipt->retry));
+  if(out->failure_advice) {
+    wire_json::put(&metadata, "code", std::exchange(out->failure_advice->code, {}));
+    wire_json::put(&metadata, "recovery", std::exchange(out->failure_advice->instruction, {}));
+    out->failure_advice.reset();
   }
-  // Project public failure prose after clipping, outside the business output budget.
-  if(!out->stagnation_text) out->stagnation_text.emplace(out->result.value.content);
   auto* content = &out->result.value.content;
-  if(failure) {
-    auto append = [content](std::string_view text) {
-      if(!text.empty() && content->find(text) == std::string::npos) {
-        if(!content->empty()) content->push_back('\n');
-        content->append(text);
+  auto* meta = &out->meta;
+  auto line = [meta](std::string_view text) {
+    if(text.empty()) return;
+    if(!meta->empty()) meta->push_back('\n');
+    meta->append(text);
+  };
+  auto field = [doc = &metadata](const char* key) -> std::string {
+    auto i = doc->find(key);
+    return i != doc->end() && i->is_string() ? i->get<std::string>() : std::string{};
+  };
+  auto code = field("code");
+  if(code.empty()) code.assign(field("error_code"));
+  if(!code.empty()) line("[" + code + "]");
+  line(field("status_text"));
+  auto reason = field("error");
+  if(!reason.empty() && reason != *content) line(reason);
+  if(failure) line(effect_text(receipt->effect));
+  if(auto rc = metadata.find("returncode"); rc != metadata.end() && rc->is_number_integer()) line("Exit code: " + rc->dump());
+  line(field("delivery_error"));
+  if(auto d = metadata.find("details"); d != metadata.end() && d->is_object())
+    for(auto [name, item] : d->items())
+      if(!item.is_null()) line(name + ": " + (item.is_string() ? item.get<std::string>() : item.dump()));
+  auto advice = field("recovery");
+  if(!advice.empty() && advice != *content && advice != reason) line(advice);
+  bool action = false;
+  if(auto actions = metadata.find("affordances"); actions != metadata.end() && actions->is_array()) {
+    for(auto i = actions->cbegin(); i != actions->cend(); ++i) {
+      if(!i->is_object() || !i->contains("tool") || !(*i)["tool"].is_string() || !i->contains("arguments") || !(*i)["arguments"].is_object() ||
+         !i->contains("reason") || !(*i)["reason"].is_string())
+        continue;
+      std::string call = (*i)["tool"].get<std::string>() + "(";
+      for(auto [key, value] : (*i)["arguments"].items()) {
+        if(call.back() != '(') call += ", ";
+        append_format(&call, "{}={}", std::string_view(key), value.dump());
       }
-    };
-    bool instructed = false;
-    if(out->failure_advice) {
-      wire_json::put(&metadata, "error_code", std::exchange(out->failure_advice->code, {}));
-      wire_json::put(&metadata, "recovery", std::exchange(out->failure_advice->instruction, {}));
-      out->failure_advice.reset();
+      line(call + ") — " + (*i)["reason"].get<std::string>());
+      action = true;
     }
-    for(auto key : {"error", "recovery"}) {
-      auto item = metadata.find(key);
-      if(item == metadata.end()) continue;
-      if(item->is_string()) {
-        auto const* text = item->get_ptr<std::string const*>();
-        if(text->find_first_not_of(" \r\n\t") != std::string::npos) {
-          append(*text);
-          if(std::string_view(key) == "recovery") instructed = true;
-        }
-      }
-      metadata.erase(item);
-    }
-    auto actions = metadata.find("affordances");
-    if(!instructed && (actions == metadata.end() || !actions->is_array() || actions->empty()))
-      append(failure_instruction(receipt->effect, receipt->retry.value_or(execution::Retry::do_not_retry)));
   }
-  if(metadata.empty()) return;
-  out->result.value.content += "\n\nTool result metadata: " + metadata.dump();
-  if(out->success_hint) out->success_hint->metadata_suffix = true;
+  if(failure) {
+    auto retry = receipt->retry.value_or(execution::Retry::do_not_retry);
+    if(retry == execution::Retry::do_not_retry) line("Do not retry.");
+    else if(receipt->effect != ir::Effect::unknown && receipt->effect != ir::Effect::applied &&
+            (retry == execution::Retry::reconcile_first || (advice.empty() && !action)))
+      line(failure_instruction(receipt->effect, retry));
+  }
+  constexpr size_t meta_limit = 16 * 1024;
+  if(meta->size() > meta_limit || (out->success_hint && out->success_hint->body.size() > meta_limit - meta->size())) {
+    out->success_hint.reset();
+    meta->assign("[tool_meta_limit] Provider guidance exceeded 16 KiB. Inspect the provider before retrying.");
+    if(receipt) line(effect_text(receipt->effect));
+    if(receipt && receipt->retry == execution::Retry::do_not_retry) line("Do not retry.");
+  }
+  if(meta->empty()) return;
+  if(!out->stagnation_text) out->stagnation_text.emplace(*content);
+  out->body_bytes = content->size();
+  if(!content->empty()) content->append("\n\n");
+  content->append(*meta);
+  meta->clear();
 }
-
 std::string snapshot_io_reason(std::string_view operation, int error) {
   return "snapshot " + std::string(operation) + " failed: " + std::error_code(error, std::generic_category()).message();
 }
@@ -523,11 +590,12 @@ ToolCallResult make_error_result(ResultLabel req, std::string code, std::string 
                         code == "unknown_tool" || code == "unknown_alias";
   out.receipt.emplace(InvocationReceipt{rejected ? InvocationKind::rejected : InvocationKind::failed, rejected ? ir::Effect::not_started : effect, directive});
   wire_json::put(&body["error"], "effect", effect_label(out.receipt->effect));
-  out.result.value.content.assign(body.dump());
+  append_format(&out.result.value.content, "[{}] {}", std::string_view(code), std::string_view(detail));
+  if(rejected) out.result.value.content.append(" ").append(effect_text(out.receipt->effect));
   out.result.value.effect.emplace(out.receipt->effect);
   out.result.value.ok = false;
   out.result.value.status.assign("error");
-  out.result.structured_json.emplace(out.result.value.content);
+  out.result.structured_json.emplace(body.dump());
   out.provider_id.assign(transfer::move(provider_id));
   return out;
 }
@@ -1607,7 +1675,15 @@ struct NativeToolExecutionHost::Impl {
     auto route = transform_routes_.find(call->alias);
     if(route != transform_routes_.end() && route->second.canonical == call->canonical && call->mode == "indirect")
       job->transform_policy.emplace(route->second.policy);
+    // Pin the invocation budget before handing ownership to the asynchronous facet.
     job->max_inline_chars = max_inline_chars_;
+    if(call->mode == "direct" && call->alias == "run_shell" && call->canonical == "op_exec_shell") {
+      auto const* args = &job->original.arguments;
+      auto requested = args->find("max_output_chars");
+      job->max_inline_chars = requested != args->end() && requested->is_number_unsigned() && requested->get<std::uint64_t>()
+                                  ? execution::output_limit(requested->get<std::uint64_t>())
+                                  : execution::shell_inline_chars;
+    }
     job->snapshot_root.assign(snapshot_root_);
     if(job->open(loop_, [](uv_async_t* handle) {
          auto* self = static_cast<FacetWorkJob*>(handle->data);
@@ -1617,6 +1693,8 @@ struct NativeToolExecutionHost::Impl {
          auto original = std::exchange(self->original, {});
          auto reply = self->take();
          auto max_chars = self->max_inline_chars;
+         if(reply.session_output_chars && self->input.request.alias == "read_shell_session" && self->input.request.canonical == "op_exec_session_read")
+           max_chars = execution::output_limit(*reply.session_output_chars);
          auto snap_root = std::exchange(self->snapshot_root, {});
          uv_close(interop::uv_handle(handle), FacetWorkJob::retire);
          // A physical invocation may have reserved a delivery even when
@@ -1647,8 +1725,8 @@ struct NativeToolExecutionHost::Impl {
                                     {});
          if(reply.transform) {
            if(!self->transform_policy || self->input.request.transform || reply.delivery_token || reply.receipt || !reply.captures.empty() || reply.ok ||
-              !reply.contexts.empty() || !reply.content.empty() || !reply.structured_json.empty() || !reply.model_metadata_json.empty() ||
-              reply.finalization_required || reply.stop_after_batch) {
+              !reply.contexts.empty() || !reply.content.empty() || !reply.meta.empty() || !reply.structured_json.empty() ||
+              !reply.model_metadata_json.empty() || reply.finalization_required || reply.stop_after_batch) {
              return abort_unpublished({FaultKind::schema, Extent::uncertain, "invalid tool transform"}, {});
            }
            if(!self->admission.state->suspend(std::exchange(self->input.request, {}))) {
@@ -1705,6 +1783,7 @@ struct NativeToolExecutionHost::Impl {
          out.echo_tag.assign(std::exchange(self->echo_tag, {}));
          out.echo_alias.assign(std::exchange(self->input.request.alias, {}));
          lease::access::make_rw(out.contexts).assign(std::exchange(reply.contexts, {}));
+         out.meta.assign(std::exchange(reply.meta, {}));
          budget_receipt(&out, max_chars, snap_root, self->context_purpose);
          if(reply.delivery_token && !reply.delivery_token->empty()) {
            auto custody = self->admission.delivery(std::exchange(*reply.delivery_token, {}), std::exchange(out.commit_delivery, {}),

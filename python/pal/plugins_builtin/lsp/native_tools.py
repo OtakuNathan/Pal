@@ -108,7 +108,7 @@ def _mount(register: FacetRegister, root: Path, *, owner: bool, enabling: bool =
         raise
 
 
-PAL_TOOL_FACET_API = 2
+PAL_TOOL_FACET_API = 3
 
 
 def register_native_tools(register: FacetRegister, runtime_root: Path,

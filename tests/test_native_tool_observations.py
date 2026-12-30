@@ -42,7 +42,7 @@ def test_shell_watched_completion(tmp_path, mode):
             })])
         if mode in ("watch", "unwatch") and len(seen) == 2:
             receipt = str(seen[-1][-1]["content"])
-            sid = int(re.search(r'"session_id"\s*:\s*(\d+)', receipt)[1])
+            sid = int(re.search(r'session_id=(\d+)', receipt)[1])
             if mode == "watch":
                 return _tool_calls_reply("wake", [("second", "call_tool", {
                     "alias": "watch_shell_session", "arguments": {"session_id": sid, "wait_ms": 250},
@@ -73,7 +73,7 @@ def test_shell_watched_completion(tmp_path, mode):
                 assert "Shell wake event" in str(seen[3])
                 assert "Shell completion" not in str(seen[3])
             if mode == "unwatch":
-                assert '"watching":false' in str(seen[-1][-1]).replace(" ", ""), seen[-1][-1]
+                assert "This session is not watched." in str(seen[-1][-1]), seen[-1][-1]
                 return
             if mode == "active":
                 assert all("done" not in str(m["content"]) for m in seen[-1] if m["role"] == "assistant")
@@ -153,7 +153,8 @@ def test_shell_only_reports_unsuccessful_exit_metadata(tmp_path):
             assert len(receipts) == 3
             assert receipts[0] == "Done"
             assert receipts[2] == "stdout:\nout\nstderr:\nwarning"
-            assert '"returncode":7' in receipts[1]
+            assert "[Shell status]" in receipts[1] and "Exit code: 7" in receipts[1]
+            assert "Tool result metadata:" not in receipts[1]
             assert all("read_shell_session" not in receipt for receipt in receipts)
     finally:
         server.shutdown()
@@ -207,8 +208,8 @@ def test_observation_snapshot_survives_restart(tmp_path, active, compact):
     def endpoint(conn):
         if compact:
             # Leave enough room for the closed source plus summary instructions,
-            # but less than the cost of appending the 5,000-character preview.
-            conn.execute("UPDATE llm_endpoints SET context_window=8500")
+            # but less than the cost of appending the 8,192-character preview.
+            conn.execute("UPDATE llm_endpoints SET context_window=9500")
 
     def model(req):
         messages = req["messages"]
@@ -249,10 +250,12 @@ def test_observation_snapshot_survives_restart(tmp_path, active, compact):
             if compact:
                 assert "Shell completion" not in str(summaries[0])
                 assert "Shell started." in str(seen[-1])
-            previews = [str(m["content"]) for m in seen[-1] if "Shell completion" in str(m["content"])]
+            previews = [part["text"] for m in seen[-1] if m["role"] == "user"
+                        for part in ([{"text": m["content"]}] if isinstance(m["content"], str) else m["content"])
+                        if "Shell completion" in part.get("text", "")]
             preview, = previews
             assert "start-ZZZ" in preview and "ZZZ-end" in preview
-            assert preview.count("Z") <= 5000 and len(preview) < 6000 and "read_result_snapshot" in preview
+            assert 7800 < preview.count("Z") <= 8192 and len(preview) < 9000 and "read_result_snapshot" in preview
             if not compact:
                 assert any("done" in str(m["content"]) for m in seen[-1] if m["role"] == "assistant") != active
             time.sleep(0.3)
@@ -335,6 +338,195 @@ def register_native_tools(register, runtime_root, set_approval_policy):
         assert (tmp_path / "sidecars/probe_checklist/aborted").exists()
         snapshots = list((tmp_path / "data/result-snapshots").glob("*.txt"))
         assert [p.read_text() for p in snapshots] == ([text] if extra else [])
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_observation_batch_is_immutable_and_bounded(monkeypatch):
+    from pal.execution.tool_observations import ObservationItem, ToolObservations
+    monkeypatch.setattr("pal.execution.tool_observations._MAX_PACKET_BYTES", 6)
+
+    async def exercise():
+        port = ToolObservations()
+        submit = port.bind(("endpoint", "channel", "scope", "reply"))
+        try:
+            for invalid in ([], ["ok", ""], ["ok", "\0"], ["ok", 3], ["a"] * 65, ["界", "界x"],
+                            [ObservationItem("ok", 0)], [ObservationItem("ok", True)],
+                            [ObservationItem("123", 5, "1234")]):
+                with pytest.raises(ValueError):
+                    await submit(invalid)
+            parts = ["界", "abc"]
+            pending = asyncio.create_task(submit(parts))
+            await asyncio.sleep(0)
+            parts.clear()
+            assert port.queued_bytes == 6
+            packet = port.take()
+            assert packet[2] == ("界", "abc")
+            assert port.settle(packet[0], 2) == 1
+            assert await pending == 2
+            assert port.take() == 0
+        finally:
+            port.close()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.skipif(os.environ.get("PAL_TEST_SHELL_NATIVE") != "1", reason="requires installed native Shell")
+@pytest.mark.parametrize("active", [False, True], ids=["idle", "active"])
+def test_shell_batch_preserves_independent_outputs(tmp_path, active):
+    from pal.memory.persistence.journal import open_resident_journal
+
+    seen, snapshots = [], []
+    woke = threading.Event()
+    outputs = {"A": 7200, "B": 9000, "C": 13000}
+    limits = {"A": 4200, "B": 12000, "C": 10000}
+
+    def model(req):
+        messages = req["messages"]
+        seen.append(messages)
+        if snapshots:
+            if messages[-1]["role"] == "tool":
+                return _text_reply("verified", "done")
+            return _tool_calls_reply("fetch", [
+                (f"read{i}", "read_result_snapshot", {"snapshot_id": sid, "offset": 3200, "limit": 128})
+                for i, sid in enumerate(snapshots)
+            ])
+        if len(seen) == 1:
+            return _tool_calls_reply("start", [
+                (key, "run_shell", {"cmd": f"""sleep .3; python3 -c "print('{key}'*{size})"; sleep 10""",
+                                    "wait_ms": 10, "max_output_chars": limits[key]}) for key, size in outputs.items()
+            ])
+        if len(seen) == 2:
+            ids = [int(re.search(r'session_id=(\d+)', str(m["content"]))[1])
+                   for m in messages if m["role"] == "tool"]
+            return _tool_calls_reply("watch", [
+                (f"watch{sid}", "call_tool", {"name": "watch_shell_session",
+                                              "args": {"session_id": sid, "wait_ms": 950}})
+                for sid in ids
+            ])
+        if active and len(seen) == 3:
+            return _tool_calls_reply("busy", [("busy", "run_shell", {"cmd": "sleep 3", "wait_ms": 4500})])
+        if len(seen) >= 4:
+            woke.set()
+        return _text_reply("answer", "done")
+
+    server, url = _start_model_server(model)
+    try:
+        with installed_services(tmp_path, url, shell_execution=True):
+            frames = _send_socket_turn(tmp_path / "pal.sock", "exercise")
+            assert woke.wait(6), (len(seen), frames[-1])
+            time.sleep(.3)
+            assert len(seen) == 4
+            notice, = [m for m in seen[-1] if "Shell wake event" in str(m["content"])]
+            assert notice["role"] == "user"
+            parts = [p["text"] for p in notice["content"]]
+            assert len(parts) == 3
+            for key, size in outputs.items():
+                part, = [p for p in parts if key * 100 in p]
+                assert part.count("Shell wake event") == 1
+                if size < limits[key]:
+                    assert key * size in part and "snapshot_id=" not in part
+                else:
+                    assert limits[key] - 160 < part.count(key) <= limits[key]
+                    snapshots.append(re.search(r'snapshot_id="([^"]+)"', part)[1])
+            assert len(set(snapshots)) == 2
+        state = open_resident_journal(tmp_path, read_only=True).read()
+        turns = state["modules"]["memory"]["payload"]["l1_turns"]
+        refs = [ref for turn in turns for message in turn["messages"]
+                for ref in message["metadata"].get("result_snapshots", [])]
+        assert {r["snapshot_id"] for r in refs} == set(snapshots)
+        for sid, key in zip(snapshots, "AC"):
+            original = (tmp_path / "data/result-snapshots" / (sid + ".txt")).read_text()
+            assert key * outputs[key] in original
+            assert all(other * 100 not in original for other in outputs if key != other)
+        with installed_services(tmp_path, url, shell_execution=True, restart=True):
+            _send_socket_turn(tmp_path / "pal.sock", "verify")
+            results = [str(m["content"]) for m in seen[-1] if m.get("tool_call_id") in ("read0", "read1")]
+            assert len(results) == 2
+            assert all(key * 100 in result for key, result in zip("AC", results))
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("enhanced", [False, True], ids=["basic", "enhanced"])
+def test_run_shell_character_budget(tmp_path, enhanced):
+    if enhanced and os.environ.get("PAL_TEST_SHELL_NATIVE") != "1":
+        pytest.skip("requires installed native Shell")
+    seen = []
+    marker = tmp_path / "must-not-execute"
+    cases = [(None, 8192), (193, 193), (12000, 12000), (60000, 40000), (1, 1)]
+    invalid = [0, -1, True, 3.5, "100", None]
+
+    def model(req):
+        seen.append(req)
+        if len(seen) == 1:
+            calls = []
+            for index, (requested, limit) in enumerate(cases):
+                args = {"cmd": f"""python3 -c "print('界'*{limit + 100})" """}
+                if requested is not None:
+                    args["max_output_chars"] = requested
+                calls.append((f"cap{index}", "run_shell", args))
+            calls.append(("failcap", "run_shell", {"cmd": "printf failure >&2; exit 7", "max_output_chars": 1}))
+            return _tool_calls_reply("sizes", calls)
+        if len(seen) == 2:
+            return _tool_calls_reply("errors", [
+                (f"bad{i}", "run_shell", {"cmd": f"touch {marker}", "max_output_chars": value})
+                for i, value in enumerate(invalid)
+            ])
+        return _text_reply("answer", "done")
+
+    server, url = _start_model_server(model)
+    try:
+        with installed_services(tmp_path, url, execution=not enhanced, shell_execution=enhanced):
+            frames = _send_socket_turn(tmp_path / "pal.sock", "check caps")
+            assert len(seen) == 3, frames[-1]
+            assert not marker.exists()
+            receipts = {m["tool_call_id"]: "".join(p["text"] for p in m["content"])
+                        for m in seen[-1]["messages"] if m["role"] == "tool"}
+            failure = receipts["failcap"]
+            assert failure.startswith("s\n[spilled snapshot_id="), failure
+            assert "[Shell status]" in failure and "Exit code: 7" in failure
+            assert '"details"' not in failure and '"status_text"' not in failure
+            for i, (_, limit) in enumerate(cases):
+                text = receipts[f"cap{i}"]
+                preview, hint = text.split("\n[spilled snapshot_id=", 1)
+                assert len(preview) == limit
+                sid = hint.split('"')[1]
+                full = (tmp_path / "data/result-snapshots" / (sid + ".txt")).read_text()
+                assert full.count("界") == limit + 100
+            for i in range(len(invalid)):
+                assert "max_output_chars" in receipts[f"bad{i}"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.skipif(os.environ.get("PAL_TEST_SHELL_NATIVE") != "1", reason="requires installed native Shell")
+def test_manual_shell_session_read_inherits_launch_budget(tmp_path):
+    seen = []
+
+    def model(req):
+        seen.append(req["messages"])
+        if len(seen) == 1:
+            return _tool_calls_reply("start", [("start", "run_shell", {
+                "cmd": """sleep .2; python3 -c "print('Q'*11000)"; sleep 5""",
+                "wait_ms": 10, "max_output_chars": 9300,
+            })])
+        if len(seen) == 2:
+            sid = int(re.search(r'session_id=(\d+)', str(seen[-1][-1]["content"]))[1])
+            return _tool_calls_reply("read", [("reading", "call_tool", {
+                "name": "read_shell_session", "args": {"session_id": sid, "wait_ms": 800},
+            })])
+        return _text_reply("answer", "done")
+
+    server, url = _start_model_server(model)
+    try:
+        with installed_services(tmp_path, url, shell_execution=True):
+            _send_socket_turn(tmp_path / "pal.sock", "read")
+            result, = [str(m["content"]) for m in seen[-1] if m.get("tool_call_id") == "reading"]
+            assert 9100 < result.count("Q") <= 9300 and "read_result_snapshot" in result
     finally:
         server.shutdown()
         server.server_close()

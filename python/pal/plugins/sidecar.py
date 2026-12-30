@@ -81,6 +81,8 @@ class Result:
     metadata: dict[str, Any] | None = None
     detail: dict[str, Any] | None = None
 
+    meta: str = ""
+
     def payload(self) -> dict[str, Any]:
         if self.detail is not None and "transform" in self.detail:
             if set(self.detail) != {"transform"} or self.delivery is not None or self.ok:
@@ -89,13 +91,13 @@ class Result:
         if self.effect not in {"none", "not_started", "not_applied", "applied", "unknown"}:
             raise ValueError("undeclared effect")
         if not self.ok and (self.retry not in {"correct_input", "safe", "reconcile_first", "do_not_retry"}
-                            or not self.content.strip()):
+                            or not (self.content.strip() or self.meta.strip())):
             raise ValueError("failure requires a cause, recovery and retry classification")
         if self.ok and (self.retry is not None or self.effect in {"not_started", "unknown"}):
             raise ValueError("success requires a confirmed effect and cannot request a retry")
         if self.effect == "unknown" and self.retry not in {"reconcile_first", "do_not_retry"}:
             raise ValueError("unknown effects cannot be replayed")
-        return {"ok": self.ok, "content": self.content, "effect": self.effect, "retry": self.retry,
+        return {"ok": self.ok, "content": self.content, "meta": self.meta, "effect": self.effect, "retry": self.retry,
                 "structured": self.structured, "metadata": self.metadata, "detail": self.detail}
 
 
@@ -144,7 +146,8 @@ class Plugin:
 
     def describe(self) -> bytes:
         return _encode({"protocol": "pal.sidecar.v1", "provider": self.name,
-                        "tools": [row[0] for row in self._tools.values()], **self.peers.declare()})
+                        "tools": [row[0] for row in self._tools.values()], **self.peers.declare(),
+                        **({"tool_result_api": 3} if self._tools else {})})
 
     async def call(self, data: dict[str, Any], handler: Handler) -> Result:
         return await handler(data["arguments"])

@@ -78,6 +78,29 @@ inline TaskResponse read_event(Json value, bool selection, Origins const* origin
   if(observation) {
     if(!text(&(*content)[1]) || (*content)[1] == "" || (*content)[1].get_ptr<const std::string*>()->size() > 16384) return {};
     notice.content.emplace<TaskObservation>(TaskObservation{take(&(*content)[1])});
+  } else if(origins && content->is_array()) {
+    if(content->empty() || content->size() > 64) return {};
+    std::vector<execution::ObservationItem> items;
+    std::size_t remaining = 16 * 1024 * 1024;
+    for(auto it = content->begin(); it != content->end(); ++it) {
+      execution::ObservationItem item;
+      if(it->is_array()) {
+        if(it->size() != 3 || !text(&(*it)[0]) || !(*it)[1].is_number_unsigned() || !text(&(*it)[2])) return {};
+        auto limit = (*it)[1].get<std::uint64_t>();
+        if(!limit || (*it)[2].get_ptr<const std::string*>()->size() > 16 * 1024) return {};
+        item.text.assign(take(&(*it)[0]));
+        item.max_output_chars = execution::output_limit(limit);
+        item.prefix.assign(take(&(*it)[2]));
+      } else {
+        if(!text(&*it)) return {};
+        item.text.assign(take(&*it));
+      }
+      auto size = item.text.size() + item.prefix.size();
+      if(!size || size > remaining) return {};
+      remaining -= size;
+      items.push_back(transfer::move(item));
+    }
+    notice.content.emplace<std::vector<execution::ObservationItem>>(transfer::move(items));
   } else if(text(content) && *content != "") notice.content.emplace<TaskContent>(take(content));
   else {
     if(origins || !content->is_array() || !read_range::all(content->cbegin(), content->cend(), text)) return {};

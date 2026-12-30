@@ -79,7 +79,7 @@ def _destination(routes: FacetDestinations, channel: str, requested: dict[str, A
     return result
 
 
-PAL_TOOL_FACET_API = 2
+PAL_TOOL_FACET_API = 3
 
 
 def register_service_native_tools(register: FacetRegister, runtime_root: Path,

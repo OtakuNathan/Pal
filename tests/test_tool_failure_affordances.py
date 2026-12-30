@@ -48,13 +48,19 @@ def invoke(runtime, alias, args, *, asynchronous=False):
 
 
 def metadata(result):
-    return json.loads(result.llm_text.rsplit("Tool result metadata: ", 1)[1])
+    from pal.execution.runtime import ExecutionRuntime
+    facts = ExecutionRuntime._invocation_metadata_values(result.invocation_result)
+    if facts.get("error_code"):
+        assert f"[{facts['error_code']}]" in result.llm_text
+    if facts.get("recovery"):
+        assert facts["recovery"] in result.llm_text
+    return facts
 
 
 def failure_text(result):
     assert not result.ok
     assert "recovery" not in metadata(result)
-    return result.llm_text.rsplit("Tool result metadata: ", 1)[0]
+    return result.llm_text
 
 
 def read(runtime, path, **args):

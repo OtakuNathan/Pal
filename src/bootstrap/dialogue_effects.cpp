@@ -274,10 +274,14 @@ class DialogueTextEffects::Impl {
       auto* value = std::get_if<model::budget::Size>(&measured);
       if(!value || model::budget::sum(&size, *value)) invalid = true;
     }
-    bool observe(std::string body, std::optional<ir::SnapshotRef>) noexcept {
+    bool observe(std::string body, execution::ObservationCapture capture) noexcept {
       allowance.observation = body.size();
       ir::Message notice{};
       notice.parts.emplace_back(ir::Text{transfer::move(body)});
+      if(capture) {
+        allowance.observation += capture->bytes();
+        for(auto part : transfer::Drain{std::exchange(capture->parts, {})}) notice.parts.emplace_back(ir::Text{transfer::move(part)});
+      }
       measure(transfer::move(notice));
       return false;
     }
@@ -304,9 +308,9 @@ class DialogueTextEffects::Impl {
     void admitted(std::string id) noexcept { admissions.push_back(transfer::move(id)); }
     RoundInput(lease::access::exclusive_access<DialogueOwner> access, DialogueTicket point, std::string key, InputAllowance limit)
         : owner(transfer::move(access)), ticket(point), prefix(transfer::move(key)), allowance(limit) {}
-    bool observe(std::string body, std::optional<ir::SnapshotRef> capture) noexcept {
+    bool observe(std::string body, execution::ObservationCapture capture) noexcept {
       auto now = dialogue_timestamp();
-      if(!now || body.empty() || body.size() > allowance.observation) return false;
+      if(!now || body.empty() || body.size() + (capture ? capture->bytes() : 0) > allowance.observation) return false;
       auto outcome = owner->clarify(ticket, {{prefix + "observation", transfer::move(body), *now, true, transfer::move(capture)}}, *now);
       if(std::holds_alternative<DialogueFault>(outcome)) {
         evidence.emplace(std::get<DialogueFault>(transfer::move(outcome)));

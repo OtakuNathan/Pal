@@ -153,7 +153,7 @@ def test_native_runtime_uses_native_geometry_and_metadata(runtime, monkeypatch):
     monkeypatch.setattr(PYTHON_OUTPUT_RULES, "metadata", no_fallback)
     result = invoke(runtime, 800, 300)
     assert result.ok and calls == ["spill", "metadata"]
-    assert "Tool result metadata:" in result.llm_text and "owner recovery" in result.llm_text
+    assert "Tool result metadata:" not in result.llm_text and "owner recovery" in result.llm_text
     assert isinstance(result.invocation_result, CompleteResult)
     assert result.invocation_result.effect is EffectOutcome.APPLIED
     assert Path(result.snapshot_refs[0].path).read_text() == body

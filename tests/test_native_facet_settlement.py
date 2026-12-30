@@ -94,12 +94,12 @@ def test_an_external_read_mounts_and_its_result_is_settled_by_the_records_own_ru
         # Recovery text belongs to the failed call. Structured output stays unchanged.
         missed = handlers["miss_thing"]({}, context)
         assert isinstance(missed, FacetToolOutcome) and missed.ok is False and missed.status == "error"
-        assert missed.content == f"no such thing\n{READ_RECOVERY}" and missed.structured == {"reason": "thing_not_found"}
+        assert missed.content == "no such thing" and missed.model_metadata["recovery"] == READ_RECOVERY and missed.structured == {"reason": "thing_not_found"}
         # Preserve both the rejection receipt and the handler's corrective instruction.
         refused = handlers["refuse_thing"]({}, context)
         assert isinstance(refused, FacetToolOutcome) and refused.ok is False and refused.status == "rejected"
         assert refused.receipt.as_tuple(refused.ok) == ("rejected", "not_started", "correct_input")
-        assert refused.content == "bad input\nName the thing by its id." and refused.structured == {"kind": "rejected", "retry": "correct_input"}
+        assert refused.content == "bad input" and refused.model_metadata["recovery"] == "Name the thing by its id." and refused.structured == {"kind": "rejected", "retry": "correct_input"}
         # A tool with no effect needs no receipt and reports none.
         plain = handlers["plain_thing"]({}, context)
         assert isinstance(plain, FacetToolOutcome) and plain.ok is True and plain.content == "plain" and plain.structured == {"note": "no effect at all"}
@@ -253,7 +253,7 @@ def test_handler_error_keeps_owner_effect_retry_and_public_reason(effect, retry)
         assert outcome.receipt.as_tuple(False) == ("failed", effect, retry)
         assert outcome.structured["error"] == {"code": "probe_failed", "effect": effect, "retry": retry}
         assert outcome.structured["details"]["error"]["reason"] == "offline"
-        assert "Probe unavailable" in outcome.content and "Inspect its state." in outcome.content
+        assert "Probe unavailable" in outcome.content and "Inspect its state." == outcome.model_metadata["recovery"] and "Inspect its state." not in outcome.content
         assert "private exception chain" not in str(outcome)
     finally:
         if session.close:

@@ -6,7 +6,7 @@ protocol and lifecycle:
 
 - ``observer``: community ``raii.v1`` observer bundles (events + optional
   ``emotion:emotion`` renderer).
-- ``tool``: community ``PAL_TOOL_FACET_API = 2`` tool provider modules
+- ``tool``: community ``PAL_TOOL_FACET_API = 3`` tool provider modules
   (tool descriptors, invocation, and delivery custody).
 """
 from __future__ import annotations
@@ -89,7 +89,7 @@ def _serialize_outcome(outcome: Any, deliveries: dict[str, Any]) -> dict[str, An
     ]
     return {
         "ok": bool(outcome.ok),
-        "content": str(outcome.content),
+        "content": str(outcome.content), "meta": outcome.meta,
         "structured": outcome.structured,
         "status": str(outcome.status),
         "provider_id": str(outcome.provider_id),
@@ -140,9 +140,9 @@ async def _run_tool_worker(args: argparse.Namespace, reader: asyncio.StreamReade
         try:
             mod = importlib.import_module(module_name)
             version = getattr(mod, "PAL_TOOL_FACET_API", None)
-            if type(version) is not int or version != 2:
+            if type(version) is not int or version != 3:
                 raise facet.NativeFacetVersionError(
-                    f"{module_name} requires PAL_TOOL_FACET_API = 2 (found {version!r})"
+                    f"{module_name} requires PAL_TOOL_FACET_API = 3 (found {version!r})"
                 )
             fn = getattr(mod, "register_native_tools", None)
             if not callable(fn):

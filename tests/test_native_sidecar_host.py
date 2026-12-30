@@ -235,7 +235,7 @@ def test_installed_builtin_services(tmp_path, scenario):
             assert items[1] == "Done" and "external edit" in items[2], items
             assert path.read_text() == "after\nexternal edit\n"
         if scenario == "shell":
-            assert items[0] == "stdout:\nfirst\nstderr:\nwarning" and "exit_code: 7" in items[1], items
+            assert items[0] == "stdout:\nfirst\nstderr:\nwarning" and "Exit code: 7" in items[1], items
             assert "timed out" in items[2] and all("never" not in item for item in items[3:6]), items
             assert items[-1] == "Done", items
     finally:
@@ -453,9 +453,9 @@ service.run()
         assert replies[0].startswith("healthy-") and replies[0] == replies[-1]
         for index, field, rule in ((1, "title", "required"), (2, "title", "type string"), (3, "extra", "additionalProperties")):
             assert f"$.row.{field}" in replies[index] and rule in replies[index]
-            assert "correct_input" in replies[index] and "man_tool" in replies[index]
-        assert "plugin_schema_unavailable" in replies[4] and "not_started" in replies[4]
-        assert "correct_input" not in replies[4] and "reload" in replies[4]
+            assert "Correct the indicated fields" in replies[index] and "did not start" in replies[index] and "man_tool" in replies[index]
+        assert "plugin_schema_unavailable" in replies[4] and "did not start" in replies[4]
+        assert "Correct the indicated fields" not in replies[4] and "reload" in replies[4]
         assert "SECRET-" not in str(replies)
     finally:
         server.shutdown()

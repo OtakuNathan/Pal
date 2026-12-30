@@ -109,8 +109,6 @@ def test_first_committed_success_delivers_unbound_hint_only_once(make_store, mon
         assert hint is not None and hint.alias == "start_work"
         assert runtime.registry_generation.success_hint_for_alias("start_work") is hint
         assert runtime.registry_generation.success_hint_for_alias("missing") is None
-        monkeypatch.setattr("pal.execution.tool_registry.render_structured_for_llm",
-                            lambda *_a, **_k: pytest.fail("hint rendered after registry compilation"))
         turn_id = "hint-turn"
         runtime.begin_tool_result_turn(turn_id=turn_id, scope_key="hint-scope", input_id="input")
         memory.begin_l1_turn(turn_id, user_text="start")
@@ -127,10 +125,8 @@ def test_first_committed_success_delivers_unbound_hint_only_once(make_store, mon
                 asyncio.run(core.turn_executor._append_l1_tool_result_async(SimpleNamespace(turn_id=turn_id), call, result))
             content = memory.active_l1_turn(turn_id).messages[-1].parts[0].content
             if i == 1:
-                body, meta = content.split("\n\nTool result metadata: ")
-                assert body == "body" and json.loads(meta) == {"next_tool_hints": json.loads(hint.body)}
-                assert json.loads(meta)["next_tool_hints"] == [{"name": "continue_work", "signature": 'call_tool(name="continue_work", args={path: string, limit?: integer})',
-                                              "use_when": "Continue after start"}]
+                assert content == "body" + hint.body
+                assert hint.body == '\n\nNext:\ncall_tool(name="continue_work", args={path: string, limit?: integer}) — Continue after start'
             else:
                 assert content == "body"
             assert memory.has_successful_tool("start_work") is succeeded
@@ -150,7 +146,7 @@ def test_native_hinted_publication_joins_alias_ledger_and_rollback(native_module
     memory = MemoryService(l1_store=InMemoryL1Store(store))
     table = store._records
     hint = ToolSuccessHint("starter", '[{"name":"next","signature":"next()","use_when":"继续"}]')
-    suffix = '\n\nTool result metadata: {"next_tool_hints":' + hint.body + '}'
+    suffix = hint.body
 
     def pending(identity, call_id):
         return L1TurnIR(identity, (

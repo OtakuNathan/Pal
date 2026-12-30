@@ -21,19 +21,19 @@ def provider(tmp_path, monkeypatch):
     assert facet.close_tool_facet(str(tmp_path)) == 0
 
 
-@pytest.mark.parametrize("version", [None, 1, True, "2", 3])
+@pytest.mark.parametrize("version", [None, 1, True, "3", 2])
 def test_incompatible_handler_never_reaches_registration(provider, version, caplog):
     plugin, root = provider
     if version is not None:
         plugin.PAL_TOOL_FACET_API = version
     plugin.register_native_tools = lambda *_: pytest.fail("registered an incompatible provider")
     assert facet.open_tool_facet(root) == 1
-    assert "PAL_TOOL_FACET_API = 2" in caplog.text
+    assert "PAL_TOOL_FACET_API = 3" in caplog.text
 
 
 def test_pending_handler_yields_and_delivery_runs_on_original_loop(provider):
     plugin, root = provider
-    plugin.PAL_TOOL_FACET_API = 2
+    plugin.PAL_TOOL_FACET_API = 3
     started = threading.Event()
     complete = threading.Event()
     release = asyncio.Event()
@@ -106,7 +106,7 @@ def test_pending_handler_yields_and_delivery_runs_on_original_loop(provider):
 @pytest.mark.parametrize("outcome", ["ok", "refused", "exception"])
 def test_submission_is_not_a_commit_receipt(provider, outcome):
     plugin, root = provider
-    plugin.PAL_TOOL_FACET_API = 2
+    plugin.PAL_TOOL_FACET_API = 3
     entered = threading.Event()
     release = asyncio.Event()
     done = threading.Event()
@@ -150,7 +150,7 @@ def test_submission_is_not_a_commit_receipt(provider, outcome):
 
 def test_release_keeps_registration_fenced_until_async_cleanup_finishes(provider):
     plugin, root = provider
-    plugin.PAL_TOOL_FACET_API = 2
+    plugin.PAL_TOOL_FACET_API = 3
     entered = threading.Event()
     done = threading.Event()
     release = asyncio.Event()
@@ -189,10 +189,10 @@ def test_release_keeps_registration_fenced_until_async_cleanup_finishes(provider
 
 def test_unpublished_registration_rolls_back_on_its_own_loop(provider, tmp_path, monkeypatch):
     plugin, root = provider
-    plugin.PAL_TOOL_FACET_API = 2
+    plugin.PAL_TOOL_FACET_API = 3
     other = str(tmp_path / "other")
     broken = ModuleType("fixture_broken_provider")
-    broken.PAL_TOOL_FACET_API = 2
+    broken.PAL_TOOL_FACET_API = 3
     monkeypatch.setitem(sys.modules, broken.__name__, broken)
     config = tmp_path / "config/native_tool_providers.json"
     config.write_text(json.dumps({"modules": [plugin.__name__, broken.__name__]}))
@@ -233,7 +233,7 @@ def test_unpublished_registration_rolls_back_on_its_own_loop(provider, tmp_path,
 
 def test_ordinary_close_keeps_root_claimed_until_loop_exits(provider, monkeypatch):
     plugin, root = provider
-    plugin.PAL_TOOL_FACET_API = 2
+    plugin.PAL_TOOL_FACET_API = 3
     entering_close = threading.Event()
     release_close = threading.Event()
 

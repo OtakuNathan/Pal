@@ -52,7 +52,7 @@ def test_typed_failure_delivers_error_and_details_once(runtime, rejected, direct
     assert "corrective detail" not in result.llm_text
     assert result.structured["details"]["diagnostic"] == "corrective detail"
     assert "hidden" not in result.llm_text
-    assert result.llm_text.count("Tool result metadata:") == 1
+    assert result.llm_text.count("Tool result metadata:") == 0
 
 
 @pytest.mark.parametrize("rejected", [False, True])

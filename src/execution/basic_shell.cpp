@@ -40,14 +40,15 @@ ToolFacetInvokeReply finish(Json request, local::Result result) {
     display.assign(code.empty() || stderr_text.empty() ? stdout_text : stderr_text);
     if(display.empty()) display.assign("command exited with code " + status);
   }
-  std::string body;
+  std::string body, summary;
   if(!code.empty()) {
-    body.assign("exit_code: " + status);
-    if(display != stdout_text && display != stderr_text) body += "\n" + display;
+    summary.assign("[Shell status] Exit code: " + status);
+    if(result.signalled) summary += ". Signal: SIGKILL";
+    if(result.error || result.out.error || result.err.error || result.expired || result.cancelled) summary += "\n" + display;
   }
   if(!stdout_text.empty()) body += (body.empty() ? "stdout:\n" : "\nstdout:\n") + stdout_text;
   if(!stderr_text.empty()) body += (body.empty() ? "stderr:\n" : "\nstderr:\n") + stderr_text;
-  if(body.empty()) body.assign("Done");
+  if(body.empty() && code.empty()) body.assign("Done");
   Json facts = {{"target", 0},
                 {"cmd", request["cmd"]},
                 {"cwd", request["cwd"]},
@@ -65,11 +66,10 @@ ToolFacetInvokeReply finish(Json request, local::Result result) {
                 {"termination_signal", result.signalled ? "SIGKILL" : ""},
                 {"descendants_terminated", result.signalled}};
   if(code.empty()) return receipt(transfer::move(body), transfer::move(facts), applied);
-  auto failed = reject(code, transfer::move(body), "Inspect the exit status, stdout, stderr and affected state before repeating any operation.",
+  auto failed = reject(code, transfer::move(summary), "Inspect the exit status, stdout, stderr and affected state before repeating any operation.",
                        result.started ? unknown : not_started, result.started ? Retry::reconcile_first : Retry::safe, transfer::move(facts));
-  auto meta = Json::parse(failed.model_metadata_json, nullptr, false);
-  if(result.status) wire_json::put(&meta, "returncode", *result.status);
-  failed.model_metadata_json.assign(meta.dump());
+  failed.meta.assign(std::exchange(failed.content, {}));
+  failed.content.assign(transfer::move(body));
   return failed;
 }
 // The libuv timer owns this operation until its close callback. LocalProcess
@@ -160,7 +160,7 @@ std::optional<CancelPort> run_shell(Loop loop, Json args, Done done) noexcept {
     complete(invalid(transfer::move(text)));
     return {};
   };
-  auto extra = unexpected(&args, {"cmd", "target", "stdin", "cwd", "tty", "wait_ms", "timeout_ms", "sudo"});
+  auto extra = unexpected(&args, {"cmd", "target", "stdin", "cwd", "tty", "wait_ms", "timeout_ms", "sudo", "max_output_chars"});
   if(!extra.empty()) return refuse(transfer::move(done), transfer::move(extra));
   if(!args.contains("cmd") || !args["cmd"].is_string()) return refuse(transfer::move(done), "cmd is required and must be a string.");
   auto cmd = text::strip(args["cmd"].get<std::string>());
@@ -170,6 +170,8 @@ std::optional<CancelPort> run_shell(Loop loop, Json args, Done done) noexcept {
   for(auto key : {"sudo", "tty"})
     if(args.contains(key) && args[key] != false)
       return refuse(transfer::move(done), "The built-in shell only supports " + std::string(key) + "=false. Use the enhanced provider for this capability.");
+  if(!number(&args, "max_output_chars", 1, std::numeric_limits<Id>::max()))
+    return refuse(transfer::move(done), "max_output_chars must be a positive integer. Omit it for 8192 characters.");
   if(args.contains("timeout_ms") && args["timeout_ms"].is_null()) args.erase("timeout_ms");
   if(!number(&args, "timeout_ms", 1, 600000)) return refuse(transfer::move(done), "timeout_ms must be an integer between 1 and 600000.");
   if(args.contains("wait_ms") && !args["wait_ms"].is_null() && !number(&args, "wait_ms", 0, 300000))

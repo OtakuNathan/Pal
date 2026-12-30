@@ -27,7 +27,6 @@ from pal.execution.tool_facade import (
     compile_tool_description,
     model_validation_schema,
 )
-from pal.shared.result_rendering import render_structured_for_llm
 from pal.shared.tool_protocol import ToolSuccessHint
 from pal.shared.capability_forest import BindingAdmissionPort, BoundCapabilityAction, MountedSubtreeHandle, SINGLETON_TARGET
 
@@ -69,10 +68,11 @@ class CompiledToolRecord:
 
     def __post_init__(self) -> None:
         if self.next_tool_signatures:
-            body = render_structured_for_llm([
-                {"name": hint.name, "signature": hint.signature, "use_when": hint.use_when}
-                for hint in self.next_tool_signatures
-            ])
+            body = "\n\nNext:" + "".join(
+                f"\n{hint.signature} — {hint.use_when}" for hint in self.next_tool_signatures
+            )
+            if len(body.encode()) > 16384:
+                raise ValueError(f"{self.alias}: tool_meta_limit")
             object.__setattr__(self, "success_hint", ToolSuccessHint(self.alias, body))
 
     @property

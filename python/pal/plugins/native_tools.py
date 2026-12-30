@@ -29,7 +29,7 @@ def _resident_only(args: dict[str, Any], context: dict[str, Any]) -> FacetToolOu
     raise RuntimeError("Plugin management requires the resident lifecycle owner")
 
 
-PAL_TOOL_FACET_API = 2
+PAL_TOOL_FACET_API = 3
 
 
 def register_native_tools(

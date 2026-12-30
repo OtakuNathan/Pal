@@ -641,8 +641,16 @@ its reference ownership before releasing pending delivery references.
 
 With the default `context_purpose="tool_output"`, Execution budgets the
 result body followed by each declared context in
-publication order. They share 5,000 Unicode code points by default. A spill stores
-the complete individual body, adds a safe head/tail preview and a
+publication order. They share 5,000 Unicode code points by default.
+For both Shell providers, `run_shell.max_output_chars` selects a positive
+integer budget for the combined output preview. Omission selects 8,192.
+Values above 40,000 are clamped. Execution pins the limit on the pending
+call before dispatch. The enhanced provider retains it for session reads
+and asynchronous notifications. This never limits process output capture.
+A provider can put a public plain-text status in `FacetToolOutcome.meta`.
+Execution appends it after clipping the body and before any action suggestions.
+Keep output and private state out of this field. Effect and retry stay on the receipt.
+A spill stores the complete individual body, adds a safe head/tail preview and a
 `read_result_snapshot` hint, and binds the reference to the parent tool
 receipt. Delivery metadata and recovery guidance stay outside this budget.
 Snapshot reads page the original by byte offset without recursive spills.
@@ -658,8 +666,16 @@ partial manual. Successful contexts enter history as user messages after
 the batch and still count toward the model context window. Asynchronous
 observations always use the output budget.
 
-Tool observation producers submit the original text to their origin-bound
-port. The transport accepts up to 16 MiB per packet and 64 MiB queued.
+Tool observation producers submit one original string or a list of 1–64
+nonempty strings to the same origin-bound port. A list has one delivery
+claim and produces one user message with ordered text parts. Each part
+gets a separate preview and, on overflow, its own full snapshot.
+Plain strings keep the default 5,000 characters. Shell notifications use
+`ObservationItem(text, max_output_chars, prefix)` for each session.
+The prefix carries delivery guidance (up to 4,096 UTF-8 bytes) outside
+the body budget. Preflight counts every prefix and preview. A capture failure refuses the
+whole packet and discards any snapshots staged for earlier parts.
+The transport accepts up to 16 MiB of UTF-8 per packet and 64 MiB queued.
 The execution receipt runs on the event worker before either active-turn
 insertion or a background opening. Both routes record the reference in
 message metadata for checkpoint recovery and retirement. Only the preview
@@ -849,3 +865,11 @@ The finite model covers join, ordering, receipt eligibility, drain and barrier
 safety. Runtime tests separately check classification, duplicate receipts,
 all eight-slot permutations and invalidation of stale snapshots. Neither
 check establishes independence of arbitrary plugin code.
+
+## Model receipts
+
+Tool result API 3 separates budgeted content from public control text.
+Execution validates actions against the mounted generation and compiles
+stable follow-ups. History appends eligible hints using the retained success
+index. Snapshot recovery, echo and delivery accounting use their own typed
+data. See [the receipt contract](../../docs/pal_result_guidance_contract.md).

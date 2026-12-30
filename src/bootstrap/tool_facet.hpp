@@ -124,7 +124,9 @@ struct ToolFacetInvokeReply {
   std::optional<ToolTransform> transform{};
   std::string refresh_provider{};
   std::string model_metadata_json{}; // Rendered after applying the inline body budget.
+  std::string meta{};
   bool offer_success_hints = true;
+  std::optional<std::size_t> session_output_chars{};
 };
 
 struct DiscoveredService {

@@ -160,6 +160,10 @@ ExecutionFileCapabilitiesFileCapabilityMixinStateOutput = _strict_model(
     },
 )
 
+SHELL_OUTPUT_DEFAULT = 8192
+SHELL_OUTPUT_CAP = 40000
+
+
 # Shell input contract matching the pal-shell-native run_shell declaration.
 class ShellCommandInput(StrictToolModel):
     model_config = ConfigDict(strict=True, extra="forbid", json_schema_extra={"allOf": [{
@@ -168,6 +172,12 @@ class ShellCommandInput(StrictToolModel):
     }]})
 
     cmd: str = Field(min_length=1)
+    max_output_chars: int = Field(
+        default=SHELL_OUTPUT_DEFAULT, gt=0, strict=True,
+        description="Combined output preview in Unicode characters (default 8192, capped at 40000). "
+                    "Use less for targeted searches or more for detailed logs. Sessions inherit this budget. "
+                    "Read truncated output with read_result_snapshot.",
+    )
     stdin: str | None = Field(
         default=None,
         description="Optional literal UTF-8 standard input, followed by EOF. No newline is added. Omit or null means no supplied input. Requires tty=false; use this for scripts instead of a heredoc.",

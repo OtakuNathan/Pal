@@ -1249,7 +1249,9 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertEqual(result.status, "invalid_arguments")
         self.assertIn("name", result.llm_text)
-        self.assertIn('"retry":"correct_input"', result.llm_text)
+        self.assertEqual(result.invocation_result.retry.value, "correct_input")
+        self.assertIn("[invalid_arguments]", result.llm_text)
+        self.assertIn("did not start", result.llm_text)
 
     def test_successful_introspection_llm_text_contains_key_structured_content(self) -> None:
         core = build_core()

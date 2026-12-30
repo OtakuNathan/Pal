@@ -29,7 +29,7 @@ registration="service.v1"
     monkeypatch.setattr(facet, "files", lambda _: tmp_path / "package")
     calls = []
     provider = SimpleNamespace(
-        PAL_TOOL_FACET_API=2, register_service_native_tools=lambda *_: calls.append("service"),
+        PAL_TOOL_FACET_API=3, register_service_native_tools=lambda *_: calls.append("service"),
         register_native_tools=lambda *_: calls.append("ordinary"),
     )
     monkeypatch.setattr(facet, "importlib", SimpleNamespace(import_module=lambda _: provider))
@@ -67,7 +67,7 @@ def test_runtime_manifest_cannot_upgrade_ordinary_provider(tmp_path, monkeypatch
     runtime.parent.mkdir(parents=True)
     runtime.write_text('[native_tools]\nregistration="service.v1"\n')
     calls = []
-    provider = SimpleNamespace(PAL_TOOL_FACET_API=2, register_native_tools=lambda *_: calls.append("ordinary"))
+    provider = SimpleNamespace(PAL_TOOL_FACET_API=3, register_native_tools=lambda *_: calls.append("ordinary"))
     monkeypatch.setattr(facet, "importlib", SimpleNamespace(import_module=lambda _: provider))
     try:
         assert facet.open_installed_tool_facet(str(tmp_path), "", (("checklist", "1.0.0"),)) == 0
@@ -107,7 +107,7 @@ temperature={temperature}
         register(facet.FacetToolDescriptor("other", "op_other", "Other", {}, is_parallel_safe=False, mode="indirect"), lambda *_: None)
         return lambda: closed.append(root)
 
-    provider = SimpleNamespace(PAL_TOOL_FACET_API=2, register_service_native_tools=mount)
+    provider = SimpleNamespace(PAL_TOOL_FACET_API=3, register_service_native_tools=mount)
     monkeypatch.setattr(facet, "importlib", SimpleNamespace(import_module=lambda _: provider))
     root = str(tmp_path)
     try:
@@ -150,7 +150,7 @@ def test_generations_keep_registration_until_last_release(tmp_path, monkeypatch,
                 if failure == "close" and marker == "sample-1" and history.count(("close", marker)) == 1:
                     raise OSError("private cleanup details")
             return close
-        return SimpleNamespace(PAL_TOOL_FACET_API=2, register_native_tools=register)
+        return SimpleNamespace(PAL_TOOL_FACET_API=3, register_native_tools=register)
 
     providers = {entry: provider("sample"), second: provider("second")}
     monkeypatch.setattr(facet, "importlib", SimpleNamespace(import_module=providers.__getitem__))
@@ -219,7 +219,7 @@ lifecycle_protocol="raii.v1"
     source = package / "native_tools.py"
     helper = package / "private.py"
     source.write_text('''from pal.execution.native_tool_facet import FacetToolDescriptor, FacetToolOutcome
-PAL_TOOL_FACET_API = 2
+PAL_TOOL_FACET_API = 3
 
 def register_native_tools(add, root, policy):
     from .private import marker

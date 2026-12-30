@@ -2305,7 +2305,10 @@ class ExecutionRuntime(ExecutionRuntimePort):
                 advice = "\n" + hint
         if not metadata:
             return advice
-        return advice + f"\n\nTool result metadata: {render_structured_for_llm(metadata)}"
+        from pal.execution.receipt_text import render_tail
+        return render_tail(metadata, advice, captured=any(
+            ref.coverage == "complete failure diagnostic" for ref in result.snapshot_refs
+        ))
 
     @classmethod
     def _render_invocation_for_llm(cls, result: ToolInvocationResult, *,

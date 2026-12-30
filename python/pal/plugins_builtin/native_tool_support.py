@@ -156,8 +156,6 @@ def _settle(record: CompiledToolRecord, generation: ToolRegistryGeneration, resu
             raise RuntimeError("invalid owner failure result plan")
         if not text.strip():
             text = str(result.text or "")
-        if hint and hint not in text:
-            text = f"{text}\n{hint}"
         rejected = plan.route is ResultRoute.REJECTED
         return _Settled(False, "rejected" if rejected else "error", text, structured,
                         FacetReceipt("rejected" if rejected else "failed", plan.effect, plan.failure_retry),
@@ -302,8 +300,6 @@ def _facet_handler(
             status = "rejected"
         if hint:
             structured["recovery"] = hint
-            if hint not in text:
-                text = f"{text}\n{hint}"
         structured["error"] = {
             "code": exc.error_code, "retry": retry.value, "effect": receipt.effect.value,
         }

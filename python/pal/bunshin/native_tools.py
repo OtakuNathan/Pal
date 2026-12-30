@@ -109,6 +109,7 @@ def _outcome_from_result(result: ToolExecutionResult) -> FacetToolOutcome:
     receipt = None
     metadata: dict[str, Any] = {}
     if invocation is not None:
+        content = invocation.llm_text
         receipt = FacetReceipt(invocation.kind, invocation.effect, None if invocation.kind == "complete" else invocation.retry)
         if invocation.recovery_hint:
             metadata["recovery"] = invocation.recovery_hint
@@ -186,7 +187,7 @@ def _role_outcome(name: str, result: Any) -> FacetToolOutcome:
     return _outcome_from_result(result)
 
 
-PAL_TOOL_FACET_API = 2
+PAL_TOOL_FACET_API = 3
 
 
 def register_native_tools(

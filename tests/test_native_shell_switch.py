@@ -94,7 +94,9 @@ def test_execution_provider_switch(case):
                     if busy:
                         assert "busy" in text.lower(), text
                     else:
-                        receipt = json.loads(text)
+                        receipt, end = json.JSONDecoder().raw_decode(text)
+                        remainder = text[end:]
+                        assert not remainder or remainder.startswith("\n\nNext:"), text
                         assert receipt["status"] == "ok", (args, text)
                         assert receipt["attached"] == (args["arguments"]["operation"] not in {"detach", "disable"})
                 elif action == "read_file":
@@ -102,13 +104,11 @@ def test_execution_provider_switch(case):
                 elif action == "edit_file":
                     assert text == "Done", text
                 elif "wait_ms" in args:
-                    assert '"status":"running"' in text, text
-                    metadata = json.loads(text.rsplit("Tool result metadata: ", 1)[1])
-                    hint, = metadata["affordances"]
-                    assert hint["tool"] == "call_tool"
-                    assert hint["arguments"]["name"] == "read_shell_session"
-                    assert hint["arguments"]["args"]["session_id"] == metadata["details"]["shell"]["session_id"]
-                    assert "next_tool_hints" not in metadata
+                    assert "[Shell status]" in text and "Status: running" in text, text
+                    session_id = int(text.split("session_id=", 1)[1].split(".", 1)[0])
+                    assert 'call_tool(' in text and 'name="read_shell_session"' in text
+                    assert f'"session_id":{session_id}' in text
+                    assert "Tool result metadata:" not in text and '"details"' not in text
                 else:
                     word = args["cmd"].split()[-1]
                     assert word in text, text

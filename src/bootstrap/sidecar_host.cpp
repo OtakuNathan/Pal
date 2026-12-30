@@ -335,6 +335,12 @@ class Directory final {
           return bindings;
         });
       dependencies(&id, &p->dependencies);
+      if(!p->create && !p->spec.scoped_manifest && (!p->spec.contract.at("tools").empty() || p->spec.contract.contains("projection")) &&
+         (!p->spec.contract.contains("tool_result_api") || p->spec.contract.at("tool_result_api") != 3)) {
+        unavailable_.insert(id);
+        stdio::line(stderr, {"plugin ", id.c_str(), " requires tool_result_api 3, left detached for repair"});
+        continue;
+      }
       if(p->enabled) members.emplace(id, 1);
       if(p->spec.contract.contains("observations")) observing_.insert(id);
     }

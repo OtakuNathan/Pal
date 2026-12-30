@@ -359,8 +359,6 @@ struct ContextAppend {
 // publication. It is not tool output and does not grant tool authority.
 struct ToolSuccessHint {
   std::string alias, body;
-  // Only the execution renderer can attest a real, nonempty metadata object.
-  bool metadata_suffix = false;
 };
 struct ToolResultPublicationInput {
   ir::AuthoredToolResult result;
@@ -5142,18 +5140,8 @@ private:
       if(!alias || alias->empty() || *alias != hint->alias || hint->body.empty() || !ir::valid_utf8(hint->body))
         return {{TableCode::schema, "invalid success hint or paired invocation alias"}};
       if(result.ok && !current_->successes.contains(*alias)) {
-        // Never search untrusted stdout for a marker. Only extend the object
-        // appended by Execution. A repeated success leaves it byte-identical.
-        if(hint->metadata_suffix && (result.content.empty() || result.content.back() != '}')) return {{TableCode::schema, "invalid tool metadata suffix"}};
-        const std::string_view separator = hint->metadata_suffix ? ",\"next_tool_hints\":" : "\n\nTool result metadata: {\"next_tool_hints\":";
-        const auto base = result.content.size() - static_cast<std::size_t>(hint->metadata_suffix);
-        const auto remaining = result.content.max_size() - base;
-        if(separator.size() >= remaining || hint->body.size() >= remaining - separator.size()) return {{TableCode::limit, "tool result hint extent overflow"}};
-        result.content.reserve(base + separator.size() + hint->body.size() + 1);
-        result.content.resize(base);
-        result.content.append(separator);
+        if(hint->body.size() > result.content.max_size() - result.content.size()) return {{TableCode::limit, "tool result hint extent overflow"}};
         result.content.append(hint->body);
-        result.content.push_back('}');
       }
     }
     // Preserve the exact visible predecessor and share its message leaves.

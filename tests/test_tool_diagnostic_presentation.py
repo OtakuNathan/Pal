@@ -17,6 +17,8 @@ from pal.shared.tool_protocol import (
 )
 from tests.test_result_guidance_budget import _core, _mount_boom
 
+from tests.test_tool_failure_affordances import metadata as receipt_facts
+
 
 @pytest.mark.parametrize("asynchronous", [False, True])
 @pytest.mark.parametrize("wrapped", [False, True])
@@ -62,7 +64,7 @@ def test_public_error_receipts_survive_delivery(source, wrapped, asynchronous):
         invocation = result.invocation_result
         if source == "delivery":
             assert invocation.output_error == message
-            metadata = json.loads(result.llm_text.rsplit("Tool result metadata: ", 1)[1])
+            metadata = receipt_facts(result)
             assert metadata["delivery_error"] == message
             assert metadata["effect"] == "applied"
         else:
@@ -110,7 +112,7 @@ def test_success_delivery_errors_remain_visible_outside_output_budget(monkeypatc
             budget=ToolCallBudget(max_output_chars=budget_chars, preview_chars=1))
         assert result.ok
         assert calls == ["executed"]
-        metadata = json.loads(result.llm_text.rsplit("Tool result metadata: ", 1)[1])
+        metadata = receipt_facts(result)
         assert metadata["effect"] == "applied"
         assert "secondary delivery failed" in metadata["delivery_error"]
         assert "PRIVATE_CANARY" not in result.llm_text

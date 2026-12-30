@@ -1,4 +1,5 @@
 #pragma once
+#include "../execution/output_limit.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "sidecar_session.hpp"
 #include "tool_failure.hpp"
@@ -106,10 +107,14 @@ inline Decoded decode(std::string id, Endpoint endpoint, transport::Response res
   out.provider_id.assign(id);
   out.ok = value["ok"].get<bool>();
   out.status.assign(out.ok ? "ok" : "error");
+  if(auto meta = value.find("meta"); meta != value.end()) {
+    if(!meta->is_string()) return malformed(transfer::move(reservation));
+    out.meta.assign(std::exchange(*meta->get_ptr<std::string*>(), {}));
+  }
   auto effect = effect_of(&value["effect"]);
   auto retry = retry_of(&value["retry"]);
   if(!effect || (out.ok && (!value["retry"].is_null() || *effect == ir::Effect::not_started || *effect == ir::Effect::unknown)) ||
-     (!out.ok && (!retry || value["content"].get_ref<std::string const&>().empty() ||
+     (!out.ok && (!retry || (out.meta.empty() && value["content"].get_ref<std::string const&>().empty()) ||
                   (*effect == ir::Effect::unknown && (*retry == execution::Retry::safe || *retry == execution::Retry::correct_input)))))
     return malformed(transfer::move(reservation));
   out.receipt.emplace(InvocationReceipt{
@@ -131,6 +136,10 @@ inline Decoded decode(std::string id, Endpoint endpoint, transport::Response res
     if((*d)["kind"] == "rejected" && !out.ok && *effect == ir::Effect::not_started) out.receipt->kind = InvocationKind::rejected;
     else if((*d)["kind"] == "failed" && !out.ok) out.receipt->kind = InvocationKind::failed;
     else if((*d)["kind"] != "complete" || !out.ok) return malformed(transfer::move(reservation));
+    if(auto chars = d->find("session_output_chars"); chars != d->end()) {
+      if(!chars->is_number_unsigned() || chars->get<std::uint64_t>() == 0) return malformed(transfer::move(reservation));
+      out.session_output_chars.emplace(execution::output_limit(chars->get<std::uint64_t>()));
+    }
     out.finalization_required = (*d)["finalize"].get<bool>();
     out.stop_after_batch = (*d)["stop"].get<bool>();
     for(auto key : {"stagnation_text", "stagnation_structured"}) {

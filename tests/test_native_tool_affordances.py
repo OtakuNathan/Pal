@@ -17,7 +17,7 @@ from tests import native_facet_calls as fixture_calls
 
 def _publish(tmp_path, monkeypatch, mount):
     module = ModuleType("fixture_native_affordances")
-    module.PAL_TOOL_FACET_API = 2
+    module.PAL_TOOL_FACET_API = 3
     module.register_native_tools = mount
     monkeypatch.setitem(sys.modules, module.__name__, module)
     (tmp_path / "config").mkdir()
@@ -252,9 +252,9 @@ def test_missing_shell_session_gives_inline_recovery_to_next_model_request(tmp_p
             body, = [str(m["content"]) for m in seen[1] if m["role"] == "tool"]
             assert "invalid_session" in body, body
             assert body.count("do not replay the command") == 1, body
-            text, metadata = body.split("Tool result metadata:")
-            assert "do not replay the command" in text and "not_started" in metadata
-            assert "missing_failure_guidance" not in body and '"recovery":' not in metadata
+            assert "do not replay the command" in body and "did not start" in body
+            assert "Tool result metadata:" not in body
+            assert "missing_failure_guidance" not in body and '"recovery":' not in body
     finally:
         server.shutdown()
         server.server_close()
@@ -320,16 +320,14 @@ def test_progressive_hint_in_next_model_request(tmp_path):
             _send_socket_turn(tmp_path / "pal.sock", "exercise")
             assert len(seen) == 5
             rejected, first, repeat, finished = [m["content"][0]["text"] for m in seen[-1] if m["role"] == "tool"]
-            assert "next_tool_hints" not in rejected and "not_started" in rejected
-            body, meta = first.split("\n\nTool result metadata: ")
+            assert "Next:" not in rejected and "did not start" in rejected
+            body, meta = first.split("\n\nNext:")
             assert "Checklist upserted" in body
-            hints = json.loads(meta)["next_tool_hints"]
-            assert hints[0]["name"] == "complete_checklist_step"
-            assert hints[0]["signature"] == "complete_checklist_step(step: string)"
-            assert hints[0]["use_when"] and "private step" not in meta
-            assert hints[1]["signature"] == 'call_tool(name="read_checklist", args={})'
-            assert "next_tool_hints" not in repeat
-            assert "completed and closed" in finished and "next_tool_hints" not in finished
+            assert "complete_checklist_step(step: string) — " in meta
+            assert 'call_tool(name="read_checklist", args={}) — ' in meta
+            assert "private step" not in meta
+            assert "Next:" not in repeat
+            assert "completed and closed" in finished and "Next:" not in finished
     finally:
         server.shutdown()
         server.server_close()

@@ -53,7 +53,10 @@ class Observer(Plugin):
 
     def describe(self) -> bytes:
         source = self.inspector.describe() if self.inspector else super().describe()
-        return _encode({**json.loads(source), **self.peers.declare(), "observations": True})
+        manifest = {**json.loads(source), **self.peers.declare(), "observations": True}
+        if "tool_result_api" in manifest:
+            manifest["tool_result_api"] = manifest.pop("tool_result_api")
+        return _encode(manifest)
 
     def resolve(self, data):
         return self.inspector.resolve(data) if self.inspector else super().resolve(data)

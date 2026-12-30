@@ -207,7 +207,7 @@ def _with_reader(handler, reader, fields):
     return resolve
 
 
-PAL_TOOL_FACET_API = 2
+PAL_TOOL_FACET_API = 3
 
 
 def register_service_native_tools(register: FacetRegister, runtime_root: Path,

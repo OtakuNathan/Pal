@@ -5145,5 +5145,6 @@
       ]
     ]
   ],
-  "continuous": true
+  "continuous": true,
+  "tool_result_api": 3
 }
