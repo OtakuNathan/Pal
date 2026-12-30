@@ -453,6 +453,10 @@ class Directory final {
     for(auto it = installation_.grants.cbegin(); it != installation_.grants.cend(); ++it) {
       auto id = it->first;
       auto const* p = &it->second;
+      if(p->physical) {
+        if(p->enabled) members.emplace(id, 1);
+        continue;
+      }
       if(p->create) {
         if(p->enabled) builtin_.emplace(id, p->create(loop_));
       } else sessions_.emplace(id, std::make_unique<Session>(loop_, p->spec, [self = access_, id]() { self->owner_->revoke(&id); }));
@@ -813,6 +817,7 @@ class Directory final {
     auto attaching = publication.snapshot.installed.contains(changed);
     if(!generations_.emplace(publication.manifest.generation, std::exchange(publication.snapshot, {})).second)
       return reply->finish(std::string("duplicate tool generation"));
+    if(installation_.grants.at(changed).physical) return reply->finish(transfer::move(publication).manifest);
     if(attaching) {
       if(std::ranges::find(mounted_, changed) == mounted_.end()) mounted_.push_back(changed);
       if(installation_.grants.at(changed).spec.contract.contains("observations")) observing_.insert(changed);
@@ -829,7 +834,8 @@ class Directory final {
   }
   Compiled projected(Members members, Id revision) const noexcept { return compile(&installation_, transfer::move(members), revision, &views_); }
   void change(ToolBindingChange request, BindReply reply) noexcept {
-    auto id = provider(request.provider);
+    auto channel = request.provider.starts_with("channel:");
+    auto id = channel ? request.provider.substr(8) : provider(request.provider);
     auto current = generations_.find(request.base);
     constexpr std::string_view prefix = "pal.plugins_builtin.", suffix = ".native_tools";
     auto fresh = id.empty() && request.attach && request.discovered && request.provider.starts_with(prefix) && request.provider.ends_with(suffix) &&
@@ -838,6 +844,13 @@ class Directory final {
     if(id.empty() || current == generations_.end() || request.generation <= request.base || generations_.contains(request.generation))
       return reply->finish(std::string("unknown plugin or stale generation"));
     auto members = current->second.installed;
+    if(channel) {
+      auto p = installation_.grants.find(id);
+      if(p == installation_.grants.end() || !p->second.physical) return reply->finish(std::string("missing channel tool grant"));
+      if(request.attach) members.insert_or_assign(id, request.generation);
+      else members.erase(id);
+      return publish(projected(transfer::move(members), request.generation), transfer::move(reply), id);
+    }
 
     if(request.attach && !members.contains(id) && (fresh || !installation_.grants.at(id).create)) {
       auto entry = std::ranges::find(installation_.candidates, id, &ToolServiceProviders::Candidate::id);
@@ -926,7 +939,7 @@ class Directory final {
         if(current) discard_view(id, rev);
         else views_.erase({id, rev});
       }
-      if(current) continue;
+      if(current || installation_.grants.at(id).physical) continue;
       if(builtin_.erase(id)) continue;
       links_.revoke(id);
       sessions_.find(id)->second->retire(Notify{ff_static::bind_once(
@@ -993,6 +1006,12 @@ public:
     }
     auto entry = sessions_.find(call.key);
     if(call.launch) {
+      if(call.key.starts_with("channel:")) {
+        auto p = installation_.grants.find(call.launch->id);
+        // An open stream cannot silently acquire a different set of tools.
+        auto declared = p != installation_.grants.end() && p->second.physical;
+        if(declared ? p->second.spec.contract != call.launch->contract : !call.launch->contract.at("tools").empty()) return done({});
+      }
       if(entry == sessions_.end()) {
         if(!call.launch->policy.idle_timeout_seconds || (call.launch->policy.residency != launch::Residency::resident && call.method != sidecar::Tokenize::id))
           return done({});
@@ -1042,6 +1061,7 @@ public:
       auto data = Json::parse(call.message, nullptr, false);
       if(data.is_object() && data.contains("ticket") && data.contains("op")) {
         auto ticket = data["ticket"].get<std::string>();
+        if(data["op"] == "fence" && data.value("pause", false) && port->in_use()) return done("1");
         if(data["op"] == "open") display.emplace(call.key, ticket, data["endpoint"].get<std::string>(), data["kind"].get<std::string>(), port->attachment());
         if(data["op"] == "close") {
           remove_presenters(call.key, ticket);
@@ -1112,6 +1132,22 @@ public:
   void prepare_links(std::string name, Members const* members, Notify done) noexcept {
     links_.prepare(transfer::move(name), &installation_.links, members, &sessions_, transfer::move(done));
   }
+  // Several endpoint tickets can name one device. Never pick an arbitrary
+  // process while two generations are visible or accept an ACK on its successor.
+  auto tool_session(std::string id) {
+    auto direct = sessions_.find(id);
+    if(direct != sessions_.end()) return direct;
+    auto grant = installation_.grants.find(id);
+    if(grant == installation_.grants.end() || !grant->second.physical) return sessions_.end();
+    std::optional<decltype(direct)> match;
+    for(auto it = presenters_.cbegin(); it != presenters_.cend(); ++it) {
+      auto pos = sessions_.find(it->second.session);
+      if(pos == sessions_.end() || !pos->second->active() || pos->second->identity() != id || pos->second->attachment() != it->second.attachment) continue;
+      if(match && *match != pos) return sessions_.end();
+      match.emplace(pos);
+    }
+    return match.value_or(sessions_.end());
+  }
   void invoke(ToolFacetInvokeRequest input, ToolReplyOwner reply) noexcept {
     auto current = generations_.find(input.generation);
     if(current == generations_.end()) return reply->finish(failure("plugin", "stale_generation", "Use the current tool catalogue.", false));
@@ -1121,7 +1157,10 @@ public:
     auto id = route->second.id;
     if(route->second.rule.restricted() && builtin_.contains(id)) return reply->finish(*invocation_failure("approval_unavailable", id, {}));
     if(auto local = builtin_.find(id); local != builtin_.end()) return local->second->start(transfer::move(input), transfer::move(reply));
-    auto port = sessions_.find(id)->second->port();
+    auto session = tool_session(id);
+    if(session == sessions_.end()) return reply->finish(failure(id, "provider_unavailable", "Check the channel attachment before retrying.", false));
+    auto port = session->second->port();
+    if(installation_.grants.at(id).physical) return submit(transfer::move(id), port, transfer::move(input), transfer::move(reply));
     if(port->unavailable())
       return reply->finish(failure(id, "provider_unavailable", "Plugin attachment unavailable. Check recovery status before retrying.", false));
     port->activate(Notify{ff_static::bind_once(
@@ -1265,7 +1304,7 @@ public:
       if(entry == builtin_.end()) return reply->finish(-1);
       return entry->second->settle(key.substr(next + 1), action, transfer::move(reply));
     }
-    auto record = sessions_.find(key.substr(0, sep));
+    auto record = tool_session(key.substr(0, sep));
     if(record == sessions_.end()) return settled(transfer::move(key), action, transfer::move(reply), false);
     auto port = record->second->port();
     auto token = key.substr(next + 1);

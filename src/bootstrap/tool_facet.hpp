@@ -50,7 +50,7 @@ struct ToolFacetManifest {
   std::vector<std::string> manageable{};
   // Startup facts only. A failed attachment leaves the operator preference
   // enabled and retains its contract for repair via manage_plugin.
-  std::vector<std::string> unavailable_on_start{};
+  std::vector<std::string> unavailable_on_start{}, composite_channels{};
   struct BindingGroup {
     std::string id, host, offered;
     std::vector<std::string> direct;

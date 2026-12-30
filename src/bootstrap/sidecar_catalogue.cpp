@@ -1,6 +1,7 @@
 #include "../include/pal_native/interop/posix/open/flags.hpp"
 #include "../include/pal_native/interop/posix/open/file.hpp"
 #include "pal_native/read_range.hpp"
+#include "pal_native/stdio_line.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "sidecar_catalogue.hpp"
@@ -128,12 +129,21 @@ struct LaunchPaths {
     auto desc = read_object(directory + "/sidecar.json");
     if(desc && (desc->contains("tasks") || desc->contains("tool_observations")))
       return "obsolete pull event contract, upgrade plugin before attachment: " + *id;
-    if(!desc || !authorized(&*desc, *id, !third || installed.execution_extension)) return "missing or invalid pal.sidecar.v1 declaration: " + *id;
+    if(!desc || !authorized(&*desc, *id, !physical && (!third || installed.execution_extension)))
+      return "missing or invalid pal.sidecar.v1 declaration: " + *id;
     if(desc->contains("controls") && !installed.controls) return "command contribution not granted: " + *id;
     if(third && desc->contains("post_events") && (*desc)["post_events"] != "origin.v1") return "unauthorized device event scope";
     if(installed.execution_extension != desc->contains("replaces")) return "missing or unexpected tool group declaration";
-    if(physical && (!desc->contains("continuous") || !(*desc)["tools"].empty())) return "invalid channel contract: " + *id;
     if(!settings.is_object()) return "invalid host grant: " + *id;
+    if(physical) {
+      auto permit = settings.find("tools");
+      if(permit != settings.end() && !permit->is_boolean()) return "invalid channel tool grant: " + *id;
+      bool offers = !(*desc)["tools"].empty();
+      if(!desc->contains("continuous") || desc->contains("projection") || desc->contains("post_events") ||
+         offers != (permit != settings.end() && permit->get<bool>()) || (offers && !compatible_tools(&*desc)))
+        return "invalid channel interface grant: " + *id;
+      settings.erase("tools");
+    }
     bool workflow_memory = false, scheduled_archive = false;
     bool workflows = !physical && !third && desc->contains("provides") &&
                      std::ranges::find((*desc)["provides"], Json("workflows.background.v1")) != (*desc)["provides"].end();
@@ -584,6 +594,26 @@ Inventory discover(std::string root, LanguageRuntimeOptions runtime, ToolFacetMo
     if(entry->workflow_store) result.role_provider.assign(id);
     result.grants.emplace(id, transfer::move(candidate));
   }
+  // A channel contributes a catalogue only under a second, explicit host grant.
+  // Its existing physical owner retains sole custody of the process and streams.
+  if(auto channels = config->find("channels"); channels != config->end()) {
+    if(!channels->is_object()) return "invalid channel grants";
+    for(auto row = channels->cbegin(); row != channels->cend(); ++row) {
+      if(!row->contains("tools") || (*row)["tools"] != true) continue;
+      auto it = mount.channels.find(row.key());
+      if(it == mount.channels.end()) continue;
+      if(it->second.origin != ChannelOrigin::external || result.grants.contains(it->first)) return "occupied composite identity";
+      auto value = paths.prepare({it->first, it->second.version, it->second.enabled}, *row, true);
+      if(auto* error = std::get_if<std::string>(&value)) {
+        stdio::line(stderr, {"channel tool catalogue refused: ", error->c_str()});
+        continue;
+      }
+      auto p = std::get<Provider>(transfer::move(value));
+      p.entry.clear();
+      p.physical = true;
+      result.grants.emplace(it->first, transfer::move(p));
+    }
+  }
   if(config->contains("role_models")) {
     if(result.role_provider.empty()) return "model grant requires a role provider";
     auto selection = (*config)["role_models"];
@@ -798,6 +828,8 @@ Compiled compile(Installation const* installation, std::map<std::string, Id> mem
   auto parsed = parse_tool_facet_manifest(document.dump());
   if(std::holds_alternative<std::string>(parsed)) return std::get<std::string>(transfer::move(parsed));
   auto result = std::get<DeclaredTools>(transfer::move(parsed));
+  for(auto it = installation->grants.cbegin(); it != installation->grants.cend(); ++it)
+    if(it->second.physical) result.manifest.composite_channels.push_back(it->first);
   auto* catalogue = &result.manifest.catalog;
   catalogue->vocabulary.insert(installation->vocabulary.begin(), installation->vocabulary.end());
   auto* declared_tools = &document["tools"];

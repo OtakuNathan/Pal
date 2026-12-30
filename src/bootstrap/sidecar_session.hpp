@@ -78,6 +78,7 @@ class Session final {
     Id attachment() const noexcept { return slot_->attachment(); }
     std::size_t pending_requests() const noexcept { return slot_->pending_requests(); }
     bool active() const noexcept { return slot_->active(); }
+    bool in_use() const noexcept { return slot_->holds_ || !slot_->deliveries_.empty(); }
     void protocol_error(Id attachment) const noexcept {
       if(slot_->attachment() != attachment || !active()) return;
       slot_->trace("invalid event response", UV_EPROTO);
@@ -258,7 +259,8 @@ class Session final {
     if(!std::holds_alternative<plugin_child::Launch>(plan)) return broken(UV_EPERM);
     if(auto rc = owner_->submit(
            [this](uv_loop_t* loop, transport::Socket host) noexcept {
-             return channel_.bind(loop, transfer::move(host), attachment_, (spec_.contract.contains("consumes") || spec_.contract.contains("post_events")) ? demand_ : transport::Demand{});
+             return channel_.bind(loop, transfer::move(host), attachment_,
+                                  (spec_.contract.contains("consumes") || spec_.contract.contains("post_events")) ? demand_ : transport::Demand{});
            },
            sockets.host.take()))
       return broken(rc);
@@ -293,8 +295,7 @@ class Session final {
 
 public:
   Session(Loop owner, Declaration spec, std::function<void()> revoke)
-      : owner_(transfer::move(owner)), spec_(transfer::move(spec)), revoke_(transfer::move(revoke)) {
-  }
+      : owner_(transfer::move(owner)), spec_(transfer::move(spec)), revoke_(transfer::move(revoke)) {}
   Session(Loop owner, Declaration spec) : Session(transfer::move(owner), transfer::move(spec), {}) {}
 
   bool replace(Declaration spec) noexcept {

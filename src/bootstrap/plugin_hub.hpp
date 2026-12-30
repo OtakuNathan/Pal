@@ -96,7 +96,8 @@ public:
                                                                  [available = &available](std::string const* id) { return available->contains(*id); });
       if(candidate->enabled) available.insert(candidate->id);
     }
-    return {role_provider_.empty() ? std::string{} : "pal.plugins_builtin." + role_provider_ + ".native_tools", std::exchange(tool_services_, {})};
+    return {role_provider_.empty() ? std::string{} : "pal.plugins_builtin." + role_provider_ + ".native_tools", std::exchange(tool_services_, {}),
+            tool_options->channel_plugins.providers};
   }
   port::Owner<ReviewSourceOperation> review_source(LanguagePortFactory* ports, std::string root) const noexcept {
     return !role_provider_.empty() ? ports->create_workflow_review_source(transfer::move(root)) : nullptr;

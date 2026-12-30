@@ -150,7 +150,7 @@ struct NativeToolExecutionHost::Management {
     std::map<std::string, ProviderOverride> groups{};
     // A failed retirement transaction is not consent to switch to
     // the basic provider. Require successful explicit reconciliation.
-    std::set<std::string> failed_withdrawals{};
+    std::set<std::string> failed_withdrawals{}, composites{};
     std::unordered_map<std::string, int> managers{};
     std::unordered_map<std::string, std::vector<std::string>> probes{};
   };
@@ -192,8 +192,10 @@ struct NativeToolExecutionHost::Management {
     state->current->error.assign(reason);
     retired(pa::CallbackReceipt{Status::error, transfer::move(reason)});
   }
-  bool lost_override(std::string_view alias) const { return read_range::any(state->failed_withdrawals.cbegin(), state->failed_withdrawals.cend(),
-      [this, alias](std::string const* id){ return state->groups.at(*id).covers(alias); }); }
+  bool lost_override(std::string_view alias) const {
+    return read_range::any(state->failed_withdrawals.cbegin(), state->failed_withdrawals.cend(),
+                           [this, alias](std::string const* id) { return state->groups.at(*id).covers(alias); });
+  }
   bool unavailable(std::string_view alias) const {
     for(auto item = state->watches.begin(); item != state->watches.end(); ++item) {
       auto* watch = &item->second;
@@ -881,6 +883,24 @@ struct NativeToolExecutionHost::Management {
       }
     }
   }
+  void channel_table(std::uint64_t base, bool ok, ToolBindingOutcome outcome) const {
+    auto* tx = &*state->current;
+    auto* table = std::get_if<ToolFacetManifest>(&outcome);
+    if(!table || table->generation != tx->candidate || !table->groups.empty() || state->host->generation() != base) {
+      if(table) release_view(tx->id, tx->candidate);
+      auto* reason = std::get_if<std::string>(&outcome);
+      tx->error += reason ? *reason : "channel tool catalogue generation mismatch";
+      return child_done(Status::error);
+    }
+    auto error = state->host->publish_routes(base, std::get<ToolFacetManifest>(transfer::move(outcome)),
+                                             [owner = continuation, id = tx->id](std::uint64_t old) { owner->release_view(id, old); });
+    if(error) {
+      release_view(tx->id, tx->candidate);
+      tx->error += error->diagnostic;
+      return child_done(Status::error);
+    }
+    child_done(ok ? Status::ok : Status::error);
+  }
   void channel_changed(ToolPluginReceipt receipt) const {
     auto* tx = &*state->current;
     auto* entry = &state->entries.find(tx->id)->second;
@@ -891,7 +911,22 @@ struct NativeToolExecutionHost::Management {
     tx->changed |= receipt.changed;
     tx->unloaded |= receipt.logical_unload_committed;
     tx->error.assign(std::exchange(receipt.diagnostic, {}));
-    child_done(receipt.ok ? Status::ok : Status::error);
+    if(!receipt.generation || !state->composites.contains(tx->id) || !(receipt.changed || receipt.logical_unload_committed || receipt.ok))
+      return child_done(receipt.ok ? Status::ok : Status::error);
+    // One lifecycle action owns both interfaces. The physical receipt is
+    // authoritative even if publishing its catalogue subsequently fails.
+    auto base = state->host->generation();
+    state->issued = std::max(state->issued, base);
+    if(state->issued == std::numeric_limits<std::uint64_t>::max()) {
+      tx->error += "plugin generation exhausted";
+      return child_done(Status::error);
+    }
+    tx->target.assign(tx->id);
+    tx->candidate = ++state->issued;
+    auto code = state->host->submit_binding(
+        ToolBindingChange{base, tx->candidate, "channel:" + tx->id, entry->attached},
+        [owner = continuation, base, ok = receipt.ok](ToolBindingOutcome outcome) { owner->channel_table(base, ok, transfer::move(outcome)); });
+    if(code != Enqueue::queued) channel_table(base, false, std::string("channel tool catalogue not submitted"));
   }
   void channel_action(ToolPluginAction action) const {
     state->ports.channels.change(state->current->id, action,
@@ -995,8 +1030,7 @@ struct NativeToolExecutionHost::Management {
       return staged(attach, Status::error);
     }
     auto* candidate = std::get_if<ToolFacetManifest>(&result);
-    if(!candidate || candidate->generation != tx->candidate ||
-       state->host->generation() != base) {
+    if(!candidate || candidate->generation != tx->candidate || state->host->generation() != base) {
       tx->error.assign("plugin staging generation mismatch");
       return release(tx->candidate, attach, true);
     }
@@ -1052,9 +1086,8 @@ struct NativeToolExecutionHost::Management {
       tx->error.assign(entry->cleanup_error);
       return finish(tx->error.empty());
     }
-    auto error = state->host->publish_routes(
-        state->host->generation(), std::exchange(tx->staged, std::nullopt).value(),
-        [port = continuation, attach](std::uint64_t old) { port->published(attach, old); });
+    auto error = state->host->publish_routes(state->host->generation(), std::exchange(tx->staged, std::nullopt).value(),
+                                             [port = continuation, attach](std::uint64_t old) { port->published(attach, old); });
     if(error) {
       tx->error.assign(transfer::move(error).value().diagnostic);
       if(tx->switch_ticket && !state->groups.at(tx->target).reject(*tx->switch_ticket)) tx->error += "; provider rollback refused";

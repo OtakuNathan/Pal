@@ -3,6 +3,7 @@
 #include "queued_human_transport.hpp"
 #include "review_provider.hpp"
 #include "tool_facet.hpp"
+#include "plugin_change.hpp"
 #include "text_exchange.hpp"
 #include "../history/embedding_facet.hpp"
 #include <lease/lease.hpp>
@@ -33,6 +34,7 @@ struct ToolServiceProviders {
 struct ToolFacetMount {
   std::string owned_provider;
   ToolServiceProviders services{};
+  std::map<std::string, ChannelProvider> channels{};
 };
 class LanguagePortFactory {
   using Self = LanguagePortFactory;

@@ -967,3 +967,65 @@ def test_native_channel_auth_rotation(plugin_inspector):
         assert "channel_auth_unconfirmed" in result and "reconcile_first" in result
         assert record("first")["token"] == "offline-bad"
         assert "stop second" not in (root / "trace").read_text()
+
+
+def test_channel_and_tools_share_one_physical_attachment(plugin_inspector):
+    """Two endpoints, one process, one management action and attachment-bound custody."""
+    import os
+    import subprocess
+
+    root, url, invoke, requests = plugin_inspector
+    prefix = Path(os.environ["PAL_NATIVE_RELEASE_TEST_PREFIX"])
+
+    def composite(root, db):
+        _providers(root, db)
+        folder = root / "channel/providers/fixture-provider"
+        script = folder / "channel_host.py"
+        script.write_text('''from pathlib import Path
+import os
+from pal.channel.sidecar import Channel
+from pal.plugins.sidecar import Result
+
+app = Channel("fixture-provider", Path(__file__).parent)
+@app.tool(alias="channel_pid", canonical="fixture.channel_pid", domain="fixture", module_id="fixture",
+          description="Read the physical channel process id.", use_when="Check the channel.",
+          do_not_use_when="Changing state.", is_parallel_safe=False,
+          input_schema={"type":"object","properties":{},"additionalProperties":False})
+async def pid(args):
+    return Result("device-" + str(os.getpid()), "none")
+
+app.run()
+''')
+        contract = subprocess.check_output(
+            [prefix / "bin/python", "-B", script, "--describe"], cwd=folder,
+            env={"PYTHONPATH": str(prefix / "lib/pal-native"), "PAL_PLUGIN_STATE": str(root)}, timeout=15)
+        (folder / "sidecar.json").write_bytes(contract)
+        entry = folder / "native_physical.py"
+        entry.write_text(entry.read_text().replace(
+            'self.trace("start")',
+            'self.trace("start")\n        (self.root / self.binding.endpoint).write_text("device-" + str(__import__("os").getpid()))'))
+
+    plan = {"protocol": "pal.sidecar.v1", "providers": {"checklist": {}}, "management": True,
+            "channels": {"fixture-provider": {"tools": True}}}
+    with installed_services(root, url, "checklist", management=True, channel_fixture=composite, host_plan=plan) as resident:
+        def device():
+            value = (root / "first").read_text()
+            assert (root / "second").read_text() == value
+            assert invoke("channel_pid") == value
+            return value
+
+        def manage(action):
+            response = invoke("manage_plugin", name="fixture-provider", operation=action)
+            assert '"status":"ok"' in response, response
+            assert resident.poll() is None
+
+        first = device()
+        manage("reload")
+        second = device()
+        assert first != second
+        manage("detach")
+        missing = invoke("channel_pid")
+        assert "device-" not in missing and "provider_unavailable" not in missing, missing
+        manage("attach")
+        assert device() != second
+        assert all(row["tools"] == requests[0]["tools"] for row in requests)

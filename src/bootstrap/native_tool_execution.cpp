@@ -2219,6 +2219,7 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
   for(auto id = merged.manageable.cbegin(); id != merged.manageable.cend(); ++id)
     if(std::ranges::find(allowed, *id) == allowed.end()) return ToolHostError{ToolHostCode::invalid_manifest, "unbound plugin management target"};
   auto unavailable = std::exchange(merged.unavailable_on_start, {});
+  auto composites = std::exchange(merged.composite_channels, {});
   auto disabled = std::exchange(options.disabled_tool_plugins, {});
   auto defaults = std::exchange(options.default_disabled_tool_plugins, {});
   auto dependencies = std::exchange(options.tool_dependencies, {});
@@ -2288,6 +2289,7 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
     }
     if(!host->management_->configure_dependencies()) return ToolHostError{ToolHostCode::invalid_manifest, "invalid installed tool dependency graph"};
     auto* registry = &*host->management_->state;
+    registry->composites.insert(composites.begin(), composites.end());
     for(auto offer = offers.begin(); offer != offers.end(); ++offer) {
       auto active = registry->entries.find(offer->id);
       // A failed boot handshake cannot silently expose the basic provider.
