@@ -98,7 +98,7 @@ def build(root: Path, *, describe: bool = False) -> ToolProcess:
     else:
         attachment.reads = ManagerReads(parent, attachment.peers)
     attachment.peers.required.update(SERVICES.values())
-    attachment.capabilities["tasks"] = True
+    attachment.capabilities["post_events"] = "notice.v1"
 
     async def scheduled(_peer, body):
         action, value = json.loads(body)

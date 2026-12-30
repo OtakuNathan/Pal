@@ -10,13 +10,12 @@
 
 namespace pal::native_v1::bootstrap {
 // One installed roster per resident. Declarations authorize discovery only.
-// Task-backed review becomes available after the event owner publishes.
+// Review requests resolve against the currently published role provider.
 class PluginHub final {
   ToolServiceProviders tool_services_;
   std::vector<std::string> default_disabled_tool_plugins_;
   std::optional<bool> dreaming_enabled_;
-  std::string task_owner_;
-  bool task_attached_{};
+  std::string role_provider_;
 
 public:
   PluginHub() = default;
@@ -42,7 +41,7 @@ public:
       }
       if(!row->removal_pending && m->source == config::plugins::Source::first_party && m->id == "bunshin" && m->module == "bunshin" && m->version == "0.1.0" &&
          m->requires_plugins.empty() && m->requires_ports == std::vector<std::string>{"core:control"} && m->channel_types.empty() && !m->native_memory) {
-        task_owner_.assign(m->id);
+        role_provider_.assign(m->id);
         tool_services_.candidates.push_back({m->id, m->version, row->enabled, {}, true});
         continue;
       }
@@ -84,12 +83,10 @@ public:
                                                                  [available = &available](std::string const* id) { return available->contains(*id); });
       if(candidate->enabled) available.insert(candidate->id);
     }
-    return {task_owner_.empty() ? std::string{} : "pal.plugins_builtin." + task_owner_ + ".native_tools", std::exchange(tool_services_, {})};
+    return {role_provider_.empty() ? std::string{} : "pal.plugins_builtin." + role_provider_ + ".native_tools", std::exchange(tool_services_, {})};
   }
-  std::string task_owner() const { return task_owner_; }
-  void task_published(bool attached) noexcept { task_attached_ = attached; }
   port::Owner<ReviewSourceOperation> review_source(LanguagePortFactory* ports, std::string root) const noexcept {
-    return task_attached_ && !task_owner_.empty() ? ports->create_bunshin_review_source(transfer::move(root)) : nullptr;
+    return !role_provider_.empty() ? ports->create_bunshin_review_source(transfer::move(root)) : nullptr;
   }
 };
 }

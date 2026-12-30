@@ -157,10 +157,13 @@ class ToolProcess(Plugin):
             self.capabilities["deadline"] = sorted(s.deadline.writes) if s.deadline else []
         for key, enabled in {
             "continuous": continuous or s.observations or s.events or s.deadline or s.review_wake,
-            "tool_observations": s.observations, "tasks": s.events, "artifacts": s.artifacts, "projection": s.projection,
+            "artifacts": s.artifacts, "projection": s.projection,
         }.items():
             if enabled:
                 self.capabilities[key] = True
+
+        if self.event_port is not None:
+            self.capabilities["post_events"] = "origin.v1" if s.observations else "notice.v1"
 
     async def _publication(self, _consumer: str, request: bytes) -> bytes:
         if not 1 <= len(request) <= 20 or not request.isdigit():
@@ -258,8 +261,8 @@ class ToolProcess(Plugin):
             ctx["request_approval"] = request_approval
         if alias in self.transforms and "transform" in data:
             ctx["transform"] = (data["transform"]["ok"], data["transform"]["text"])
-        if "worker_mounted" in data:
-            ctx["worker_mounted"] = data["worker_mounted"]
+        if "peers" in data:
+            ctx["available_services"] = frozenset(data["peers"])
         if alias in self.destinations and "destinations" in data:
             origin, routes = data["destinations"]
             ctx["turn_destinations"] = (tuple(origin), tuple(tuple(r) for r in routes))
@@ -364,13 +367,13 @@ class ToolProcess(Plugin):
         return payload
 
     def idle(self):
-        return not self.session.probe_idle or self.session.probe_idle() is True
+        return (self.event_port is None or self.event_port.idle()) and (not self.session.probe_idle or self.session.probe_idle() is True)
 
     async def operate(self, method: int, body: bytes) -> bytes | None:
         if method == rpc.Configure and self.event_port is not None:
             config = json.loads(body)
             if config["op"] == "events":
-                self.event_port.connect(self.peers.descriptor(config["link"]))
+                self.event_port.connect(self.peers)
                 return b""
         if method == rpc.Task and self.event_port is not None:
             return self.event_port.dispatch(json.loads(body))

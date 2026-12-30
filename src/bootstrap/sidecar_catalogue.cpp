@@ -84,7 +84,12 @@ bool authorized(Json const* row, std::string_view id, bool trusted) noexcept {
   for(auto [field, value] : row->items()) {
     if(field == "tool_result_api" && value.is_number_unsigned()) continue;
     if(field == "tools" || field == "protocol" || field == "provider") continue;
-    if(field == "continuous" || field == "observations" || field == "tool_observations" || field == "tasks" || field == "projection" || field == "artifacts") {
+    if(field == "reopen_card" && trusted && row->contains("post_events") && text(row, field, 128)) continue;
+    if(field == "post_events") {
+      if(value != "origin.v1" && (!trusted || value != "notice.v1")) return false;
+      continue;
+    }
+    if(field == "continuous" || field == "observations" || field == "projection" || field == "artifacts") {
       if(value != true) return false;
     } else if(field == "search_rank") {
       if(!value.is_array() || value.size() != 3 || !value[2].is_array()) return false;
@@ -120,13 +125,17 @@ struct LaunchPaths {
     auto directory = physical ? root + "/channel/providers/" + *id : third ? root + "/plugins/community/" + *id : site + "/pal/plugins_builtin/" + *id;
     if(!launch::canonical_source(directory)) return "invalid plugin code root: " + *id;
     auto desc = read_object(directory + "/sidecar.json");
+    if(desc && (desc->contains("tasks") || desc->contains("tool_observations")))
+      return "obsolete pull event contract, upgrade plugin before attachment: " + *id;
     if(!desc || !authorized(&*desc, *id, !third || installed.execution_extension)) return "missing or invalid pal.sidecar.v1 declaration: " + *id;
     if(desc->contains("controls") && !installed.controls) return "command contribution not granted: " + *id;
+    if(third && (desc->contains("reopen_card") || (desc->contains("post_events") && (*desc)["post_events"] != "origin.v1")))
+      return "unauthorized device event scope";
     if(installed.execution_extension != desc->contains("execution_surface")) return "missing or unexpected execution slot";
     if(physical && (!desc->contains("continuous") || !(*desc)["tools"].empty())) return "invalid channel contract: " + *id;
     if(!settings.is_object()) return "invalid host grant: " + *id;
     bool workflow_memory = false, scheduled_archive = false;
-    if(!physical && !third && *id != "skill" && desc->contains("tasks")) {
+    if(!physical && !third && desc->contains("provides") && std::ranges::find((*desc)["provides"], Json("workflows.background.v1")) != (*desc)["provides"].end()) {
       for(auto key : {"workflow_memory", "scheduled_archive"}) {
         auto field = settings.find(key);
         if(field == settings.end()) continue;
@@ -160,7 +169,7 @@ struct LaunchPaths {
       native = *field == "native";
       settings.erase(field);
     }
-    bool continuous = desc->contains("continuous") || desc->contains("observations") || desc->contains("tasks") || desc->contains("deadline");
+    bool continuous = desc->contains("continuous") || desc->contains("observations") || desc->contains("post_events") || desc->contains("deadline");
     std::string path = "/usr/bin:/bin";
     if(auto dirs = settings.find("executable_directories"); dirs != settings.end()) {
       if(!dirs->is_array() || dirs->size() > 16) return "invalid executable directory list";
@@ -207,7 +216,7 @@ struct LaunchPaths {
     if(!sandbox) cmd.environment.assign({"PATH=" + path, "HOME=" + store, "PAL_PLUGIN_STATE=" + store, "LC_ALL=C.UTF-8"});
     // Only the admitted task owner gets the durable result exchange. It
     // cannot read the rest of the resident's data directory through this mount.
-    if(!physical && !third && *id != "skill" && desc->contains("tasks")) {
+    if(!physical && !third && desc->contains("provides") && std::ranges::find((*desc)["provides"], Json("workflows.background.v1")) != (*desc)["provides"].end()) {
       auto inbox = root + "/sidecars/.inbox";
       if(!private_folder(inbox)) return "background receipt directory unavailable";
       struct stat previous{};
@@ -266,7 +275,7 @@ struct LaunchPaths {
     spec.on_request.merge(deferred);
     // Only this installed owner has the Manager's 600 s durable drain.
     // Upgrade the deadline after the transport confirms Shutdown.
-    if(!physical && !third && *id != "skill" && spec.contract.contains("tasks")) spec.shutdown_timeout = 605000;
+    if(!physical && !third && spec.contract.contains("provides") && std::ranges::find(spec.contract["provides"], Json("workflows.background.v1")) != spec.contract["provides"].end()) spec.shutdown_timeout = 605000;
     return Provider{transfer::move(spec), (third ? "pal.community." : "pal.plugins_builtin.") + *id + ".native_tools",
                     std::exchange(installed.dependencies, {}), !third, installed.enabled};
   }
@@ -331,7 +340,7 @@ Plan recheck(Installation const* state, ToolServiceProviders::Candidate const* o
     if(!row || row->version != owner->version) return "installed service version mismatch: " + *id;
   }
   auto candidate = LaunchPaths{state->root, state->site, state->runtime.python_executable}.prepare(*owner, (*config)["providers"][*id], false);
-  if(*id == state->tasks && state->model_access && std::holds_alternative<Provider>(candidate)) {
+  if(*id == state->role_provider && state->model_access && std::holds_alternative<Provider>(candidate)) {
     auto* spec = &std::get<Provider>(candidate).spec;
     auto models = state->root + "/sidecars/.models";
     if(spec->policy.sandbox == launch::Sandbox::platform) spec->grants.mounts.push_back({models, "/pal/models"});
@@ -341,7 +350,7 @@ Plan recheck(Installation const* state, ToolServiceProviders::Candidate const* o
     auto current = state->grants.find(*id);
     auto const* contract = &p->spec.contract;
     if(!compatible_tools(contract)) return "plugin " + *id + " requires tool_result_api 3";
-    for(auto const* name : {"tasks", "tool_observations", "execution_surface", "consumes", "provides", "projection"}) {
+    for(auto const* name : {"post_events", "execution_surface", "consumes", "provides", "projection"}) {
       auto previous = current != state->grants.end() && current->second.spec.contract.contains(name);
       if(previous != contract->contains(name) || (previous && current->second.spec.contract[name] != (*contract)[name]))
         return "changed service topology: " + *id;
@@ -553,7 +562,7 @@ Inventory discover(std::string root, LanguageRuntimeOptions runtime, ToolFacetMo
     if(std::holds_alternative<std::string>(value)) return std::get<std::string>(transfer::move(value));
     auto candidate = std::get<Provider>(transfer::move(value));
     if(!compatible_tools(&candidate.spec.contract) &&
-       (entry->execution_extension || candidate.spec.contract.contains("tasks") || candidate.spec.contract.contains("tool_observations")))
+       (entry->execution_extension || candidate.spec.contract.contains("post_events")))
       return "plugin " + id + " requires tool_result_api 3";
     if(entry->execution_extension) {
       if(result.extension || !result.grants.contains("execution")) return "execution extension requires a dedicated host slot";
@@ -566,18 +575,12 @@ Inventory discover(std::string root, LanguageRuntimeOptions runtime, ToolFacetMo
       if(!launch::canonical_source(file)) return "invalid execution extension resource path";
       result.extension.emplace(id, *transfer::move(host), transfer::move(file));
     }
-    if(candidate.spec.contract.contains("tool_observations")) {
-      if(!entry->execution_extension || !result.observations.empty()) return "unexpected observation source";
-      result.observations.assign(id);
-    }
-    if(candidate.spec.contract.contains("tasks") && candidate.entry != "pal.plugins_builtin.skill.native_tools") {
-      if(mount.owned_provider != candidate.entry || !result.tasks.empty()) return "task owner not admitted";
-      result.tasks.assign(id);
-    }
+    if(!mount.owned_provider.empty() && mount.owned_provider == candidate.entry)
+      result.role_provider.assign(id);
     result.grants.emplace(id, transfer::move(candidate));
   }
   if(config->contains("role_models")) {
-    if(result.tasks.empty()) return "model grant requires a task owner";
+    if(result.role_provider.empty()) return "model grant requires a role provider";
     auto selection = (*config)["role_models"];
     if(!model_rows(root, selection)) return "role model selection unavailable";
     auto models = root + "/sidecars/.models";
@@ -585,7 +588,7 @@ Inventory discover(std::string root, LanguageRuntimeOptions runtime, ToolFacetMo
     if((::mkdir(models.c_str(), 0700) && errno != EEXIST) || !launch::canonical_source(models) || ::lstat(models.c_str(), &dir) || !S_ISDIR(dir.st_mode) ||
        dir.st_uid != ::geteuid() || (dir.st_mode & 0077))
       return "unsafe role catalogue directory";
-    auto* task = &result.grants.at(result.tasks).spec;
+    auto* task = &result.grants.at(result.role_provider).spec;
     if(task->policy.sandbox == launch::Sandbox::platform) task->grants.mounts.push_back({models, "/pal/models"});
     else task->command.environment.push_back("PAL_TASK_MODELS=" + models);
     auto lib = fs::path(runtime.python_executable).parent_path().parent_path().string() + "/lib/pal-native";

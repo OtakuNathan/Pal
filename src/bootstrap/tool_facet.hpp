@@ -157,11 +157,7 @@ using ToolBindingWork = std::variant<ToolBindingChange, ToolBindingRelease, Tool
 struct ToolBindingReleased {
   std::uint64_t generation;
 };
-struct TaskBinding {
-  ToolFacetManifest manifest;
-  port::Owner<TaskEventSource> source;
-};
-using ToolBindingOutcome = std::variant<ToolFacetManifest, ToolBindingReleased, std::string, TaskBinding, ToolBindingIdle>;
+using ToolBindingOutcome = std::variant<ToolFacetManifest, ToolBindingReleased, std::string, ToolBindingIdle>;
 
 // One completion per admitted invocation. Dropping the capability without
 // a receipt reports an uncertain transport failure to the original job.

@@ -24,7 +24,7 @@ struct Installation {
   };
   std::optional<Override> extension{};
   std::optional<Declaration> model_access{};
-  std::string tasks{}, observations{};
+  std::string role_provider{};
   Json host_tools = Json::array(), host_guides = Json::array();
   Json host_rank{};
   std::map<std::string, std::string> vocabulary{};

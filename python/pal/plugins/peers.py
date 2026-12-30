@@ -102,6 +102,10 @@ class Peers:
         self._writer = writer
         self._loop = asyncio.get_running_loop()
 
+    def disconnect(self) -> None:
+        if self._writer is not None:
+            self._writer.close()
+
     async def post_event(self, payload: bytes) -> bool:
         """One reverse transfer per attachment. Admission precedes business settlement."""
         writer = self._writer

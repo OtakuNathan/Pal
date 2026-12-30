@@ -319,9 +319,15 @@ def test_reload_rebinds_notifications_and_refuses_withdrawal_with_open_card(edit
     from tests.native_service_fixture import installed_services
 
     requests = []
+    triage = []
     operations = iter(("reload", None, "start", None, "detach", None, "reload", None))
 
     def respond(req):
+        # Restarting the manager can surface a workflow with no live role.
+        # This private observation must not consume a scripted user step.
+        if "<bunshin_triage_event>" in _message_texts({"messages": req["messages"][-1:]}):
+            triage.append(req)
+            return _text_reply("triaged", "Triage received.")
         requests.append(req)
         n = len(requests)
         op = next(operations)
@@ -375,6 +381,7 @@ def test_reload_rebinds_notifications_and_refuses_withdrawal_with_open_card(edit
                     assert '"status":"ok"' in receipt, receipt
                     assert client.health_sync()["manager_pid"] != second
                     assert all(req["tools"] == requests[0]["tools"] for req in requests)
+            assert len(triage) <= 1
     finally:
         server.shutdown()
         server.server_close()

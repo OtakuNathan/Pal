@@ -3544,6 +3544,6 @@
     "rebind_bunshin_task_delivery"
   ],
   "continuous": true,
-  "tasks": true,
+  "post_events": "notice.v1",
   "tool_result_api": 3
 }

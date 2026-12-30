@@ -311,13 +311,6 @@ class CommonTextService final {
     if(detached_modules_) value.detached.emplace(detached_modules_());
     return value;
   }
-  int change_events(lease::access::shared_access<LocalResidentTextChannel const> channel, port::Owner<TaskEventSource> source) noexcept {
-    if(review_slot_.busy()) return UV_EBUSY;
-    bool attached = bool(source);
-    int rc = channel->change_events(transfer::move(source));
-    if(!rc) plugins_.task_published(attached);
-    return rc;
-  }
   failure_observation::Owner failure_reports_;
   DialogueTextEffects effects_;
   ServicePort service_port_{lease::access::make_rw(*this)};
@@ -2094,20 +2087,6 @@ public:
           }
         }
         auto mount = plugins_.prepare(&tool_options);
-        if(!mount.owned_provider.empty()) {
-          struct EventSink final {
-            ServicePort::Route app;
-            lease::access::shared_access<LocalResidentTextChannel const> channel;
-            EventSink(decltype(app) owner, decltype(channel) target) : app(transfer::move(owner)), channel(transfer::move(target)) {}
-            int invoke(port::Owner<TaskEventSource> source) noexcept { return app->call<&CommonTextService::change_events>(channel, transfer::move(source)); }
-          };
-          tool_options.task_events.plugin.assign(plugins_.task_owner());
-          lease::access::make_rw(tool_options.task_events.sink).assign(port::create<TaskEventSink, EventSink>(callback_, target));
-          if(!tool_options.task_events.sink) {
-            report({{"event", "error"}, {"stage", "native_event_sink_allocation"}});
-            return false;
-          }
-        }
         auto scope = ports->create_tool_facet(root_, transfer::move(mount));
         if(!scope.facet || !scope.retirement) {
           report({{"event", "error"}, {"stage", "native_tool_facet_open"}});
@@ -2386,7 +2365,6 @@ public:
         report({{"event", "error"}, {"stage", "native_event_source_start"}, {"system", rc}});
         return false;
       }
-      plugins_.task_published(true);
     }
     if(service_requested_ && !arm_service(1)) return false;
     if(!report({{"event", "ready"},

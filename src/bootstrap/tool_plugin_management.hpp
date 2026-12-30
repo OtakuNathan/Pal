@@ -75,7 +75,6 @@ struct NativeToolExecutionHost::Management {
     std::optional<pr::Step> retiring{};
 
     std::optional<ToolFacetManifest> staged{};
-    std::optional<port::Owner<TaskEventSource>> events{};
     std::uint64_t candidate{};
     std::optional<std::uint64_t> switch_ticket{};
     bool idle_confirmed = false;
@@ -118,7 +117,6 @@ struct NativeToolExecutionHost::Management {
     };
   };
   struct Ports {
-    TaskEventPort task_events{};
     ChannelPluginPort channels{};
     PublishPluginCommands publish_controls{};
     ResolvePluginAction resolve_action{};
@@ -210,7 +208,6 @@ struct NativeToolExecutionHost::Management {
     lease::access::make_rw(state->clock).assign(transfer::move(pending));
     return true;
   }
-  int change_events(port::Owner<TaskEventSource> source) const noexcept { return state->ports.task_events.sink->invoke(transfer::move(source)); }
   void after_deadline_write() const noexcept;
   bool current_generation(std::uint64_t id) const noexcept { return state->host->generation() == id; }
   Enqueue submit_control(PluginControlInput input, std::string text, PluginControlDone done) const noexcept {
@@ -973,7 +970,6 @@ struct NativeToolExecutionHost::Management {
   }
   void stage(bool attach) const {
     auto* tx = &*state->current;
-    tx->events.reset();
     auto base = state->host->generation();
     state->issued = std::max(state->issued, base);
     if(state->issued == std::numeric_limits<std::uint64_t>::max()) {
@@ -997,12 +993,7 @@ struct NativeToolExecutionHost::Management {
       return staged(attach, Status::error);
     }
     auto* candidate = std::get_if<ToolFacetManifest>(&result);
-    auto* binding = std::get_if<TaskBinding>(&result);
-    if(binding && state->ports.task_events.plugin == tx->target && state->ports.task_events.sink && bool(binding->source) == attach) {
-      candidate = &binding->manifest;
-      tx->events.emplace(std::exchange(binding->source, {}));
-    }
-    if(!candidate || (state->ports.task_events.plugin == tx->target && !tx->events) || candidate->generation != tx->candidate ||
+    if(!candidate || candidate->generation != tx->candidate ||
        state->host->generation() != base) {
       tx->error.assign("plugin staging generation mismatch");
       return release(tx->candidate, attach, true);
@@ -1026,8 +1017,7 @@ struct NativeToolExecutionHost::Management {
       tx->error.assign("Unrelated execution provider change");
       return release(tx->candidate, attach, true);
     }
-    if(binding) tx->staged.emplace(std::get<TaskBinding>(transfer::move(result)).manifest);
-    else tx->staged.emplace(std::get<ToolFacetManifest>(transfer::move(result)));
+    tx->staged.emplace(std::get<ToolFacetManifest>(transfer::move(result)));
     if(attach) return publish(true);
     staged(false, Status::ok);
   }
@@ -1062,7 +1052,7 @@ struct NativeToolExecutionHost::Management {
     }
     auto error = state->host->publish_routes(
         state->host->generation(), std::exchange(tx->staged, std::nullopt).value(),
-        [port = continuation, attach](std::uint64_t old) { port->published(attach, old); }, std::exchange(tx->events, {}));
+        [port = continuation, attach](std::uint64_t old) { port->published(attach, old); });
     if(error) {
       tx->error.assign(transfer::move(error).value().diagnostic);
       if(tx->switch_ticket && !state->extension.reject(*tx->switch_ticket)) tx->error += "; provider rollback refused";

@@ -14,7 +14,7 @@ def build(root: Path) -> ToolProcess:
     plugin = ToolProcess("skill", root, partial(register_service_native_tools, bind=owners.append),
                          destinations=("prepare_skill_candidate", "inspect_skill_state"))
     plugin.peers.required.add("workflows.background.v1")
-    plugin.event_port.marker = b"S"
+    plugin.capabilities["reopen_card"] = "task_card_skill_list"
     plugin.event_port.started = lambda: owners[0].start(plugin.peers)
 
     async def inject(_peer: str, data: bytes) -> bytes:

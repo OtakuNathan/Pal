@@ -645,11 +645,11 @@ def test_task_device_failure_is_local_and_recovery_can_be_stopped(payload):
     if marker.exists():
         print("recovery handshake started", file=sys.stderr, flush=True)
         time.sleep(20)
-    plugin.event_port.started = lambda: asyncio.get_running_loop().call_later(.25, plugin.event_port.wake.send, b"S")
-    def dispatch(job):
+    async def inject():
+        await asyncio.sleep(.25)
         marker.touch()
-        return b"\\x01" + {payload!r}
-    plugin.event_port.dispatch = dispatch
+        await plugin.peers.post_event({payload!r})
+    plugin.event_port.started = lambda: asyncio.create_task(inject())
     return plugin
 """))
 
@@ -661,3 +661,52 @@ def test_task_device_failure_is_local_and_recovery_can_be_stopped(payload):
             assert proc.poll() is None
             assert _send_socket_turn(root / "pal.sock", "/status")[-1]["type"] == "done"
         assert ("invalid event response" in "".join(diagnostics)) == (payload != b"3")
+
+
+def test_two_devices_settle_identical_private_claims_independently():
+    """Both devices own 'first'. A settlement must go to the issuing attachment."""
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        root = Path(tmp)
+        names = ("producer_one", "producer_two")
+
+        def fixture(directory):
+            for name in names:
+                here = directory / name
+                here.mkdir()
+                manifest = (directory / "skill/plugin.toml").read_text().replace("skill", name)
+                (here / "plugin.toml").write_text(manifest)
+                declaration = {"protocol": "pal.sidecar.v1", "provider": name, "tools": [],
+                               "post_events": "notice.v1", "continuous": True}
+                (here / "sidecar.json").write_text(json.dumps(declaration))
+                (here / "sidecar.py").write_text(f"""
+import asyncio, json
+from pathlib import Path
+from pal.plugins.sidecar import Plugin, rpc
+class Producer(Plugin):
+    def describe(self):
+        return json.dumps({declaration!r}, separators=(",", ":")).encode()
+    async def publish(self):
+        body = ["first", self.name, self.name, "missing", "socket", "missing", self.name]
+        assert await self.peers.post_event(json.dumps(body).encode())
+    async def operate(self, method, body):
+        if method == rpc.Configure:
+            asyncio.get_running_loop().call_later(.25, lambda: asyncio.create_task(self.publish()))
+            return b""
+        if method == rpc.Task:
+            with (Path({str(root)!r}) / self.name).open("a") as out:
+                print(body.decode(), file=out)
+            return b"1"
+        return await super().operate(method, body)
+Producer({name!r}).run()
+""")
+
+        with installed_services(root, "http://127.0.0.1:1", *names, package_fixture=fixture) as proc:
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline and not all((root / name).exists() for name in names):
+                assert proc.poll() is None
+                time.sleep(.05)
+            assert _send_socket_turn(root / "pal.sock", "/status")[-1]["type"] == "done"
+        for name in names:
+            assert [json.loads(line) for line in (root / name).read_text().splitlines()] == [
+                {"op": "settle", "claim": "first", "disposition": 2}
+            ]

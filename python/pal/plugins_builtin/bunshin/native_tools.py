@@ -272,6 +272,8 @@ def register_owned_native_tools(
             finally:
                 events.close()
 
-    return FacetToolSession(close=close, search_records=session.search_records, events=events.port, manager_pid=owner.process.pid if owner.process is not None else None,
+    return FacetToolSession(close=close, search_records=session.search_records, events=events.port,
+                            probe_idle=lambda: not (events.claim or events.cards or events.pending_ack or events.uncertain),
+                            manager_pid=owner.process.pid if owner.process is not None else None,
                        manager_exit=manager_exit(owner.process),
                             deadline_port=(BACKGROUND_WORKFLOWS, _SchedulePort(owner)))

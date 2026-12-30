@@ -2211,7 +2211,6 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
   auto reviews = std::exchange(options.control_reviews, {});
   auto allowed = std::exchange(options.installed_tool_plugins, {});
   auto community_versions = std::exchange(options.community_versions, {});
-  auto task_events = std::exchange(options.task_events, {});
   auto channels = std::exchange(options.channel_plugins, {});
   auto description = options.describe();
   if(std::holds_alternative<std::string>(description)) return ToolHostError{ToolHostCode::facet_error, std::get<std::string>(transfer::move(description))};
@@ -2266,7 +2265,7 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
     for(auto item = channels.providers.cbegin(); item != channels.providers.cend(); ++item)
       if(item->second.version.empty() || !channels.change || item->first.empty() || std::ranges::find(installed, item->first) != installed.end())
         return ToolHostError{ToolHostCode::invalid_manifest, "ambiguous channel management target"};
-    auto endpoints = Management::Ports{transfer::move(task_events), transfer::move(channels), transfer::move(publisher), transfer::move(resolver),
+    auto endpoints = Management::Ports{transfer::move(channels), transfer::move(publisher), transfer::move(resolver),
                                        transfer::move(captures),    transfer::move(text),     transfer::move(reviews)};
     auto management = storage::try_owner<Management>(lease::access::make_rw(*host), host->generation(), transfer::move(endpoints));
     if(!management || !management->state) return ToolHostError{ToolHostCode::invalid_manifest, "plugin management allocation failed"};
@@ -2665,8 +2664,7 @@ std::uint64_t NativeToolExecutionHost::parallel_generation(ReadToolCall call) co
 std::uint64_t NativeToolExecutionHost::generation() const noexcept { return impl_->generation_; }
 
 std::optional<ToolHostError> NativeToolExecutionHost::publish_routes(std::uint64_t expected, ToolFacetManifest candidate,
-                                                                     std::function<void(std::uint64_t)> retired,
-                                                                     std::optional<port::Owner<TaskEventSource>> events) noexcept {
+                                                                     std::function<void(std::uint64_t)> retired) noexcept {
   if(!impl_->owner_.here() || !retired || !impl_->facet_owner_->facet || impl_->facet_owner_->calls.closing() || expected != generation() ||
      candidate.generation <= expected)
     return ToolHostError{ToolHostCode::invalid_manifest, "stale or unavailable tool registry"};
@@ -2707,26 +2705,8 @@ std::optional<ToolHostError> NativeToolExecutionHost::publish_routes(std::uint64
   // enter this loop before the matching dispatch table is installed.
   auto* registry = management_ ? management_->state.get() : nullptr;
   if(registry && (registry->control_done || registry->review_pending)) return ToolHostError{ToolHostCode::invalid_manifest, "plugin callback active"};
-  if(events && (!registry || !registry->current || registry->current->target != registry->ports.task_events.plugin ||
-                registry->current->candidate != next->generation_ || !registry->ports.task_events.sink))
-    return ToolHostError{ToolHostCode::invalid_manifest, "unbound task event publication"};
   if(registry && !managers.empty() && !registry->clock && !management_->supervise(impl_->loop_))
     return ToolHostError{ToolHostCode::invalid_manifest, "manager watch unavailable"};
-  // publish_controls invokes the barrier synchronously. All copies
-  // observe the same single-use event change and its receipt.
-  struct EventChange {
-    std::optional<port::Owner<TaskEventSource>> source;
-    int error{};
-    LoopCommands<EventChange> commands{lease::access::make_rw(*this)};
-    auto barrier(std::optional<lease::access::shared_access<Management const>> port) {
-      return [pending = commands.port(), port] { return !port || pending->call<&EventChange::commit>(*port); };
-    }
-    bool commit(lease::access::shared_access<Management const> port) noexcept {
-      if(source) error = port->change_events(std::exchange(source, std::nullopt).value());
-      return error == 0;
-    }
-  } change{transfer::move(events)};
-  auto commit_events = change.barrier(management_ ? std::optional{management_->continuation} : std::nullopt);
   if(!controls.empty() || (registry && !registry->controls.empty())) {
     if(!registry || !registry->current || !registry->ports.publish_controls || !registry->ports.resolve_action ||
        registry->current->candidate != next->generation_)
@@ -2751,15 +2731,12 @@ std::optional<ToolHostError> NativeToolExecutionHost::publish_routes(std::uint64
     if(prior != registry->controls.end()) update.previous_mount = prior->second.mount;
     if(update.previous_mount || update.binding_generation) {
       auto review_slot = management_->review_slot(update.owner, update.actions);
-      auto receipt = registry->ports.publish_controls(transfer::move(update), commit_events);
-      if(receipt.code != execution::GateCode::ok && !change.error) return ToolHostError{ToolHostCode::facet_error, "plugin command publication refused"};
-      if(!change.error) {
-        if(receipt.mount) registry->controls.emplace(id, Management::State::Grant{receipt.mount, next->generation_, review_slot});
-        else registry->controls.erase(id);
-      }
-    } else commit_events();
-  } else commit_events();
-  if(change.error) return ToolHostError{ToolHostCode::facet_error, std::string("task event publication refused: ") + uv_strerror(change.error)};
+      auto receipt = registry->ports.publish_controls(transfer::move(update), [] { return true; });
+      if(receipt.code != execution::GateCode::ok) return ToolHostError{ToolHostCode::facet_error, "plugin command publication refused"};
+      if(receipt.mount) registry->controls.emplace(id, Management::State::Grant{receipt.mount, next->generation_, review_slot});
+      else registry->controls.erase(id);
+    }
+  }
   if(registry && registry->current && registry->current->switch_ticket) {
     if(!registry->extension.commit(*registry->current->switch_ticket))
       return ToolHostError{ToolHostCode::surface_error, "execution provider publication refused"};

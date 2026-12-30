@@ -46,7 +46,7 @@ class Directory final {
   std::map<std::string, std::string> overflow_;
   std::string snapshot_;
   Projections views_;
-  Origins origins_;
+  std::map<std::string, Origins> origins_;
   std::map<std::string, std::pair<std::string, Id>> loans_;
   port::Owner<TaskEventSource> initial_events_, initial_observations_;
   std::map<Id, unsigned> acquisitions_;
@@ -77,6 +77,11 @@ class Directory final {
     sessions_.at(id)->listener([self = access_, id](sidecar::Request req) {
       auto source = self->owner_->sessions_.find(id);
       if(source == self->owner_->sessions_.end() || !source->second->active() || source->second->attachment() != req.attachment) return;
+      if(req.method == sidecar::PostEvent::id) {
+        bool accepted = self->owner_->admit(id, req.attachment, std::exchange(req.body, {}));
+        if(source->second->active()) source->second->receipt(req.serial, accepted);
+        return;
+      }
       auto count = ++self->owner_->acquisitions_[req.attachment];
       auto done = [self, id, attachment = req.attachment, ticket = req.serial](int rc) { self->owner_->acquired(&id, attachment, ticket, rc); };
       if(count > 8) return done(UV_EBUSY);
@@ -110,48 +115,143 @@ class Directory final {
                                     transfer::move(key))});
     });
   }
+  // Only the Directory loop touches loans and fragments. The descriptors
+  // exposed to consumers never refer to a plugin process.
+  struct Producer {
+    std::string name;
+    Id attachment;
+  };
+  struct Loan {
+    Producer owner;
+    std::string token;
+  };
+  std::map<std::string, Loan> loans_by_claim_;
+  std::map<std::string, std::string> fragments_;
+  std::size_t fragment_bytes_{};
+  using CardKey = std::tuple<std::string, std::string, std::string, std::string>;
+  std::map<CardKey, Producer> actions_;
+  EventInbox deliveries_, inputs_;
+
+  void forget_fragments(std::string const* id) {
+    auto unfinished = fragments_.extract(*id);
+    if(!unfinished.empty()) fragment_bytes_ -= unfinished.mapped().size();
+  }
   void revoke(std::string const* id) {
     links_.revoke(*id);
-    if(!id->empty() && installation_.observations == *id) origins_.values.clear();
+    origins_.erase(*id);
+    forget_fragments(id);
+    for(auto at = actions_.begin(); at != actions_.end();) {
+      if(at->second.name == *id) actions_.erase(at++);
+      else ++at;
+    }
   }
-  TaskResponse event_response(Json item, bool selection, std::string_view id, bool background) const {
-    return read_event(transfer::move(item), selection, id == installation_.observations ? &origins_ : nullptr, background);
+  bool admit(std::string id, Id attachment, std::string part) {
+    auto grant = installation_.grants.find(id);
+    if(grant == installation_.grants.end()) return false;
+    auto const* contract = &grant->second.spec.contract;
+    if(!contract->contains("post_events") || part.empty() || (part.front() != 0 && part.front() != 1) ||
+       (!part.front() && part.size() != 524289)) return false;
+    auto* buffer = &fragments_[id];
+    auto size = part.size() - 1;
+    if(size > 32 * 1024 * 1024 - buffer->size() || size > 64 * 1024 * 1024 - fragment_bytes_) {
+      forget_fragments(&id);
+      return false;
+    }
+    buffer->append(part.data()+1, size);
+    fragment_bytes_ += size;
+    if(!part.front()) return true;
+    auto packet = Json::parse(*buffer, nullptr, false);
+    forget_fragments(&id);
+    if(packet.is_number_unsigned() && packet == static_cast<unsigned>(TaskPoll::failed)) {
+      stdio::line(stderr, {"plugin task event unconfirmed: ", id});
+      return true;
+    }
+    bool origin = (*contract)["post_events"] == "origin.v1";
+    auto response = read_event(transfer::move(packet), false, origin ? &origins_[id] : nullptr, true);
+    auto* notice = std::get_if<TaskNotice>(&response.read);
+    if(!notice) {
+      std::fputs("plugin task event unconfirmed\n", stderr);
+      sessions_.at(id)->port()->protocol_error(attachment);
+      return false;
+    }
+    if(loans_by_claim_.size() >= 64 || read_range::any(loans_by_claim_.cbegin(), loans_by_claim_.cend(),
+        [attachment](auto const* row){return row->second.owner.attachment == attachment;})) return false;
+    if(std::holds_alternative<TaskProposal>(notice->content) && id != installation_.role_provider) return false;
+    auto ticket = loop_->issue();
+    if(!ticket) return false;
+    std::optional<CardKey> action;
+    auto* payload = std::get_if<TaskContent>(&notice->content);
+    auto* card = payload ? std::get_if<TaskCard>(payload) : nullptr;
+    if(card) {
+      auto view = Json::parse(card->projection, nullptr, false);
+      if(!view.is_object() || !view.contains("interaction_id") || !view["interaction_id"].is_string()) return false;
+      action.emplace(view["interaction_id"].get<std::string>(),notice->route.endpoint,notice->route.channel,notice->route.scope);
+      auto old = actions_.find(*action);
+      if(old != actions_.end() && old->second.attachment != attachment) return false;
+      if(old == actions_.end() && actions_.size() >= 1024) return false;
+    }
+    const bool resolve = card && card->mode == TaskCardMode::resolve;
+    auto claim = std::to_string(ticket);
+    auto token = std::exchange(notice->claim, claim);
+    if(!(origin ? inputs_ : deliveries_).offer(std::exchange(*notice, {}))) return false;
+    if(action) {
+      if(resolve) actions_.erase(*action);
+      else actions_.emplace(*action, Producer{id, attachment});
+    }
+    loans_by_claim_.emplace(claim, Loan{{transfer::move(id), attachment}, transfer::move(token)});
+    return true;
   }
-  bool skill_events() const noexcept {
-    auto item = installation_.grants.find("skill");
-    return item != installation_.grants.end() && item->second.entry == "pal.plugins_builtin.skill.native_tools" && item->second.spec.contract.contains("tasks");
-  }
-  port::Owner<TaskEventSource> source(std::string id) noexcept {
-    auto it = sessions_.find(id);
-    if(it == sessions_.end() || it->second->notification() < 0) return {};
-    int fd = posix::duplicate_cloexec(it->second->notification(), 3);
-    if(fd < 0) return {};
-    auto request = [self = access_, id, reviews = skill_events() && id != installation_.observations](bool review, TaskQuery job, TaskResponsePort done) {
-      return self->post<&Directory::query>(review && reviews ? std::string("skill") : id, transfer::move(job), transfer::move(done));
+  port::Owner<TaskEventSource> source(bool input) noexcept {
+    auto pair = transport::open_pair(SOCK_DGRAM);
+    if(!std::holds_alternative<transport::Pair>(pair)) return {};
+    auto sockets = std::get<transport::Pair>(transfer::move(pair));
+    (input ? inputs_ : deliveries_).wake.reset(sockets.child.take());
+    auto request = [self = access_, input](TaskQuery job, TaskResponsePort done) {
+      return self->post<&Directory::query>(input, transfer::move(job), transfer::move(done));
     };
-    return port::make<TaskEventSource, EventSource>(transport::Socket(fd), transfer::move(request));
+    auto pulse = sockets.host.take();
+    return port::make<TaskEventSource, EventSource>(transfer::move(pulse), transfer::move(request));
   }
-  void query(std::string id, TaskQuery job, TaskResponsePort done) noexcept {
-    auto entry = sessions_.find(id);
-    if(entry == sessions_.end() || !entry->second->active()) return done({});
+  void query(bool input, TaskQuery job, TaskResponsePort done) noexcept {
+    std::optional<Producer> target;
+    if(job.selection) {
+      auto* pick = &*job.selection;
+      auto action = actions_.find({pick->id,pick->route.endpoint,pick->route.channel,pick->route.scope});
+      if(action != actions_.end()) target.emplace(action->second);
+      else {
+        for(auto it = installation_.grants.cbegin(); it != installation_.grants.cend(); ++it) {
+          auto const* contract = &it->second.spec.contract;
+          if(contract->contains("reopen_card") && (*contract)["reopen_card"] == pick->id &&
+              sessions_.contains(it->first) && sessions_.at(it->first)->active()) {
+            if(target) return done({TaskPoll::advanced,TaskDecision::refused});
+            target.emplace(it->first, sessions_.at(it->first)->attachment());
+          }
+        }
+      }
+      if(!target) return done({TaskPoll::advanced,TaskDecision::refused});
+    } else if(!job.claim.empty()) {
+      auto pending = loans_by_claim_.extract(job.claim);
+      if(pending.empty()) return done({});
+      target.emplace(std::exchange(pending.mapped().owner, {}));
+      job.claim.assign(std::exchange(pending.mapped().token, {}));
+    } else return done((input ? inputs_ : deliveries_).take(job.background));
+
+    auto entry = sessions_.find(target->name);
+    if(entry == sessions_.end() || !entry->second->active() || entry->second->attachment() != target->attachment) return done({});
     auto port = entry->second->port();
-    auto attachment = port->attachment();
     port->hold();
-    auto reply = [self = access_, port, id, attachment, selection = bool(job.selection), background = job.background,
-                  done = transfer::move(done)](EventPacket packet) {
+    auto reply = [port, attachment = target->attachment, selection = bool(job.selection), done = transfer::move(done)](transport::Response result) {
       port->release();
-      if(!packet || !port->active() || port->attachment() != attachment) return done({});
-      bool declared_failure = !selection && packet->is_number_unsigned() && *packet == static_cast<unsigned>(TaskPoll::failed);
-      if(selection && (!packet->is_number_unsigned() || *packet < 1 || *packet > 3)) {
+      auto* receipt = std::get_if<sidecar::Receipt>(&result);
+      if(!receipt || !receipt->accepted || !port->active() || port->attachment() != attachment) return done({});
+      auto value = Json::parse(receipt->body, nullptr, false);
+      if(!value.is_number_unsigned() || value < 1 || value > 3) {
         port->protocol_error(attachment);
         return done({});
       }
-      auto response = self->owner_->event_response(*transfer::move(packet), selection, id, background);
-      auto* code = std::get_if<TaskPoll>(&response.read);
-      if(code && *code == TaskPoll::failed && !declared_failure) port->protocol_error(attachment);
-      done(transfer::move(response));
+      done(read_event(transfer::move(value), selection, nullptr));
     };
-    EventTransfer{port, attachment, {}, Once<EventPacket>{transfer::move(reply)}}.pull(event_query(transfer::move(job)));
+    port->request<sidecar::Task>(event_query(transfer::move(job)).dump(), 30000, transport::ResponsePort{transfer::move(reply)});
   }
   std::map<std::string, port::Owner<BuiltinService>> builtin_;
   struct Invocation {
@@ -269,7 +369,7 @@ class Directory final {
                                                   }});
   }
   void start_bound(std::string const* id, Endpoint endpoint, Notify done) noexcept {
-    if(*id != installation_.tasks || !installation_.model_access) return endpoint->activate(transfer::move(done));
+    if(*id != installation_.role_provider || !installation_.model_access) return endpoint->activate(transfer::move(done));
     sessions_.at(".access")->activate(Notify{ff_static::bind_once(
         [endpoint](auto done, int rc) {
           if(rc) return done(rc);
@@ -355,12 +455,15 @@ class Directory final {
       if(p->enabled) members.emplace(id, 1);
       if(p->spec.contract.contains("observations")) observing_.insert(id);
     }
-    if(skill_events() && !installation_.tasks.empty() && !sessions_.at("skill")->share_wake(sessions_.at(installation_.tasks).get()))
-      return reject("review notification socket unavailable");
+    auto notices = source(false);
+    auto inputs = source(true);
+    if(!notices || !inputs) return reject("device event mailbox unavailable");
+    initial_events_.reset(notices.release());
+    initial_observations_.reset(inputs.release());
     if(installation_.model_access) {
       sessions_.emplace(".access", std::make_unique<Session>(loop_, *installation_.model_access));
       ordered_.insert(".access");
-      ordered_.insert(installation_.tasks);
+      ordered_.insert(installation_.role_provider);
       mounted_.push_back(".access");
     }
     auto open_session = [this](std::string id) {
@@ -372,8 +475,7 @@ class Directory final {
                 }
                 auto const* definition = &self->owner_->installation_.grants.at(id);
                 auto const* service = &definition->spec;
-                if(!definition->entry.empty() && !service->scoped_manifest && !service->contract.contains("execution_surface") &&
-                   !service->contract.contains("tasks") && !service->contract.contains("tool_observations")) {
+                if(!definition->entry.empty() && !service->scoped_manifest && !service->contract.contains("execution_surface")) {
                   self->owner_->unavailable_.insert(id);
                   stdio::line(stderr, {"plugin ", id.c_str(), " startup handshake failed (", uv_strerror(code), "), left detached for repair"});
                   self->owner_->sessions_.at(id)->retire(Notify{[self, id](int retired) {
@@ -414,16 +516,6 @@ class Directory final {
     for(auto grant = installation_.grants.begin(); grant != installation_.grants.end(); ++grant) {
       auto* spec = &grant->second.spec;
       if(spec->scoped_manifest) wire_json::replace(&spec->contract, sessions_.at(grant->first)->admitted());
-    }
-    if(!installation_.observations.empty()) {
-      auto stream = source(installation_.observations);
-      if(!stream) return reject("observation stream unavailable");
-      lease::access::make_rw(initial_observations_).assign(transfer::move(stream));
-    }
-    if(skill_events() || (!installation_.tasks.empty() && members.contains(installation_.tasks))) {
-      auto stream = source(installation_.tasks.empty() ? std::string("skill") : installation_.tasks);
-      if(!stream) return reject("task stream unavailable");
-      lease::access::make_rw(initial_events_).assign(transfer::move(stream));
     }
     auto compiled = compile(&installation_, transfer::move(members), 1, &views_);
     if(std::holds_alternative<std::string>(compiled)) return reject(std::get<std::string>(transfer::move(compiled)));
@@ -502,15 +594,15 @@ class Directory final {
     return result->extent == snapshot_io::WorkExtent::completed && !result->backend_status && result->failure.ok();
   }
   void finish_invocation(Call key, std::string id, Endpoint port, ToolReplyOwner done, transport::Response result) noexcept {
-    if(id == installation_.observations) {
+    if(origins_.contains(id)) {
       if(auto* receipt = std::get_if<sidecar::Receipt>(&result); receipt && receipt->accepted) {
         auto value = Json::parse(receipt->body, nullptr, false);
-        if(value.is_object() && value.contains("detail")) origins_.release(&value["detail"]);
+        if(value.is_object() && value.contains("detail")) origins_.at(id).release(&value["detail"]);
       }
     }
     auto call = calls_.extract(key);
     if(auto* failure = std::get_if<transport::Trouble>(&result); failure && !failure->submitted && !call.empty() && !call.mapped().serial)
-      origins_.values.erase(call.mapped().origin);
+      if(call.mapped().origin && origins_.contains(id)) origins_.at(id).values.erase(call.mapped().origin);
     port->release();
     auto decoded = decode(id, port, transfer::move(result));
     if(auto* invalid = std::get_if<RejectedDelivery>(&decoded)) {
@@ -552,7 +644,7 @@ class Directory final {
   void deny(Call key, std::string id, ToolReplyOwner done, Consent result) noexcept {
     auto call = calls_.extract(key);
     if(!call.empty()) {
-      if(!call.mapped().serial) origins_.values.erase(call.mapped().origin);
+      if(!call.mapped().serial) if(call.mapped().origin && origins_.contains(id)) origins_.at(id).values.erase(call.mapped().origin);
       call.mapped().endpoint->release();
     }
     done->finish(*invocation_failure("approval_" + std::string(decision_text(result)), transfer::move(id), {}));
@@ -641,26 +733,24 @@ class Directory final {
       wire_json::put(&body, "peers", transfer::move(peers));
       wire_json::put(&body, "peer_revisions", transfer::move(revisions));
     }
-    if(auto turn = turns_.find(input.turn_id); turn != turns_.end() && id == installation_.tasks)
+    if(auto turn = turns_.find(input.turn_id); turn != turns_.end() && id == installation_.role_provider)
       wire_json::put(&body, "source_channel", turn->second.origin.endpoint);
     if(auto turn = turns_.find(input.turn_id);
        turn != turns_.end() && declaration->contains("turn_destinations") &&
        std::ranges::find((*declaration)["turn_destinations"], Json(input.alias)) != (*declaration)["turn_destinations"].end()) {
       wire_json::put(&body, "destinations", Json::array({route(&turn->second.origin), routes(&turn->second.defaults)}));
     }
-    if(id == "skill" && input.alias == "prepare_skill_candidate")
-      wire_json::put(&body, "worker_mounted", !installation_.tasks.empty() && generation->second.installed.contains(installation_.tasks));
     if(input.transform) wire_json::put(&body, "transform", {{"ok", input.transform->completed}, {"text", std::exchange(input.transform->text, {})}});
     auto [at, added] = calls_.emplace(key, Invocation{endpoint, endpoint->attachment(), 0});
     if(!added) return reply->finish(failure(id, "duplicate_invocation", "Call already in progress. Inspect its status before retrying.", true));
-    if(auto turn = turns_.find(input.turn_id); turn != turns_.end() && id == installation_.observations) {
+    if(auto turn = turns_.find(input.turn_id); turn != turns_.end() && declaration->contains("post_events") && (*declaration)["post_events"] == "origin.v1") {
       auto token = loop_->issue();
-      if(!token || origins_.values.size() >= 4096) {
+      if(!token || origins_[id].values.size() >= 4096) {
         calls_.erase(key);
         return reply->finish(failure(id, "observation_limit", "Finish active background sessions and retry.", false));
       }
       at->second.origin = token;
-      origins_.values.emplace(token, turn->second.origin);
+      origins_[id].values.emplace(token, turn->second.origin);
       wire_json::put(&body, "origin", token);
     }
     endpoint->hold();
@@ -689,9 +779,6 @@ class Directory final {
     if(std::holds_alternative<std::string>(compiled)) return reply->finish(std::get<std::string>(transfer::move(compiled)));
     auto publication = std::get<Publication>(transfer::move(compiled));
     auto attaching = publication.snapshot.installed.contains(changed);
-    auto task = !skill_events() && !changed.empty() && installation_.tasks == changed;
-    auto stream = task && attaching ? source(changed) : nullptr;
-    if(task && attaching && !stream) return reply->finish(std::string("task stream unavailable"));
     if(!generations_.emplace(publication.manifest.generation, std::exchange(publication.snapshot, {})).second)
       return reply->finish(std::string("duplicate tool generation"));
     if(attaching) {
@@ -701,7 +788,6 @@ class Directory final {
       std::erase(mounted_, changed);
       observing_.erase(changed);
     }
-    if(task) return reply->finish(TaskBinding{std::exchange(publication.manifest, {}), transfer::move(stream)});
     reply->finish(transfer::move(publication).manifest);
   }
   std::string provider(std::string_view entry) const {
@@ -817,7 +903,7 @@ class Directory final {
               if(rc || cleanup) return answer->finish(std::string("plugin cleanup failed for ") + id + ": " + uv_strerror(rc ? rc : cleanup));
               answer->finish(ToolBindingReleased{gen});
             };
-            if(id == self->owner_->installation_.tasks && self->owner_->installation_.model_access)
+            if(id == self->owner_->installation_.role_provider && self->owner_->installation_.model_access)
               self->owner_->sessions_.at(".access")->retire(Notify{transfer::move(finish)});
             else finish(0);
           },
@@ -863,8 +949,8 @@ public:
   }
   void device(DeviceCall call, DeviceDone done) noexcept {
     if(call.method == sidecar::Review::id) {
-      if(!call.key.empty() || installation_.tasks.empty() || std::ranges::find(mounted_, installation_.tasks) == mounted_.end()) return done({});
-      call.key.assign(installation_.tasks);
+      if(!call.key.empty() || installation_.role_provider.empty() || std::ranges::find(mounted_, installation_.role_provider) == mounted_.end()) return done({});
+      call.key.assign(installation_.role_provider);
     }
     if(call.method == sidecar::Text::id) {
       auto it = loans_.find(call.key);

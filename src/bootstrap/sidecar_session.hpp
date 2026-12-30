@@ -51,7 +51,6 @@ class Session final {
   plugin_child::Child child_;
   transport::Channel channel_;
   transport::Socket transfer_;
-  transport::Pair events_;
   Id attachment_{}, touched_{}, kill_by_{};
   std::vector<Notify> opening_, closing_;
   // A fresh demand may arrive after idle eviction has started draining. It
@@ -193,9 +192,8 @@ class Session final {
                                                            self->slot_->available();
                                                          }});
     }
-    if(spec_.contract.contains("tool_observations") || spec_.contract.contains("tasks")) {
-      if(!events_.child || !transfer(*events_.child, attachment_, true)) return broken(UV_EPROTO);
-      auto msg = Json{{"op", "events"}, {"link", attachment_}};
+    if(spec_.contract.contains("post_events")) {
+      auto msg = Json{{"op", "events"}};
       if(!spec_.on_request.empty()) {
         auto names = Json::array();
         for(auto it = spec_.on_request.cbegin(); it != spec_.on_request.cend(); ++it) names.push_back(it->first);
@@ -260,7 +258,7 @@ class Session final {
     if(!std::holds_alternative<plugin_child::Launch>(plan)) return broken(UV_EPERM);
     if(auto rc = owner_->submit(
            [this](uv_loop_t* loop, transport::Socket host) noexcept {
-             return channel_.bind(loop, transfer::move(host), attachment_, spec_.contract.contains("consumes") ? demand_ : transport::Demand{});
+             return channel_.bind(loop, transfer::move(host), attachment_, (spec_.contract.contains("consumes") || spec_.contract.contains("post_events")) ? demand_ : transport::Demand{});
            },
            sockets.host.take()))
       return broken(rc);
@@ -296,13 +294,6 @@ class Session final {
 public:
   Session(Loop owner, Declaration spec, std::function<void()> revoke)
       : owner_(transfer::move(owner)), spec_(transfer::move(spec)), revoke_(transfer::move(revoke)) {
-    if(spec_.contract.contains("tool_observations") || spec_.contract.contains("tasks")) {
-      auto pair = transport::open_pair(SOCK_DGRAM);
-      if(auto* link = std::get_if<transport::Pair>(&pair)) {
-        events_.host.reset(link->host.take());
-        events_.child.reset(link->child.take());
-      }
-    }
   }
   Session(Loop owner, Declaration spec) : Session(transfer::move(owner), transfer::move(spec), {}) {}
 
@@ -324,16 +315,12 @@ public:
   void published(std::function<Views()> views) { lease::access::make_rw(published_).assign(transfer::move(views)); }
   bool recovering() const noexcept { return recovering_ && recovering_ == child_.generation(); }
   bool unavailable() const noexcept { return recovering() || child_.state() == S::Waiting || child_.state() == S::Failed; }
-  // Both first-party producers share only the wake socket. Business
-  // payloads and claim settlement stay on their own authenticated links.
-  bool share_wake(Session const* owner) noexcept {
-    if(!owner->events_.child) return false;
-    int fd = posix::duplicate_cloexec(*owner->events_.child, 3);
-    if(fd < 0) return false;
-    events_.child.reset(transport::Socket(fd));
-    return true;
+  void receipt(Id serial, bool accepted) noexcept {
+    if(int status = channel_.event_receipt(serial, accepted)) {
+      trace("event receipt unavailable", status);
+      channel_.protocol_error();
+    }
   }
-  int notification() const noexcept { return events_.host ? *events_.host : -1; }
   Session(Session const&) = delete;
   Session& operator=(Session const&) = delete;
   Id attachment() const noexcept { return attachment_; }

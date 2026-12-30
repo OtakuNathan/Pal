@@ -33,11 +33,6 @@ struct RecallBinding {
   port::Owner<memory::recall::Operation> operation;
 };
 using BindRecall = std::function<RecallBinding()>;
-using TaskEventSink = port::Command<int, port::Owner<TaskEventSource>>;
-struct TaskEventPort {
-  std::string plugin;
-  port::Owner<TaskEventSink> sink;
-};
 // Only the public projection crosses the language boundary.
 struct ControlTextEndpoint {
   model::replay::CatalogBinding binding;
@@ -86,7 +81,6 @@ struct NativeToolHostOptions {
   std::vector<std::string> disabled_tool_plugins{};
   std::vector<std::string> default_disabled_tool_plugins{};
   std::string preference_database{};
-  TaskEventPort task_events{};
   ChannelPluginPort channel_plugins{};
   PublishPluginCommands publish_controls{};
   ResolvePluginAction resolve_action{};
@@ -163,12 +157,7 @@ public:
   [[nodiscard]] Enqueue submit_binding(ToolBindingWork, std::function<void(ToolBindingOutcome)>) noexcept;
   // Owner loop only. The caller stages physical callbacks by generation first.
   // A refusal leaves the current routes untouched. Retirement can run inline.
-  [[nodiscard]] std::optional<ToolHostError> publish_routes(std::uint64_t expected, ToolFacetManifest candidate, std::function<void(std::uint64_t)> retired,
-                                                            std::optional<port::Owner<TaskEventSource>> events) noexcept;
-  [[nodiscard]] std::optional<ToolHostError> publish_routes(std::uint64_t expected, ToolFacetManifest candidate,
-                                                            std::function<void(std::uint64_t)> retired) noexcept {
-    return publish_routes(expected, transfer::move(candidate), transfer::move(retired), {});
-  }
+  [[nodiscard]] std::optional<ToolHostError> publish_routes(std::uint64_t expected, ToolFacetManifest candidate, std::function<void(std::uint64_t)> retired) noexcept;
 
   [[nodiscard]] std::uint64_t generation() const noexcept;
   [[nodiscard]] bool has_tools() const noexcept;

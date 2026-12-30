@@ -132,11 +132,11 @@ class Reviews:
             if old and old.source_kind == SKILL_SOURCE_DECLARED:
                 raise ValueError("Choose a name distinct from a declared skill")
             job.update(id=uuid4().hex, created_at=utc_now(), route=route, state="queued", previous=old.to_dict() if old else None)
-            if ctx.get("worker_mounted") is False:
+            if "available_services" not in ctx:
+                raise ValueError("Workflow service state unavailable")
+            if "workflows.background.v1" not in ctx["available_services"]:
                 self.finish(job, job["body"], dict(title=job["title"], summary=job["description"], warnings=[WARNING],
                                                    changes="保留原文，未清洗。"))
-            elif ctx.get("worker_mounted") is not True:
-                raise ValueError("Bunshin mount state unavailable")
         except (ValueError, OSError, ValidationError) as exc:
             message = "Invalid Skill input" if isinstance(exc, ValidationError) else str(exc)
             return FacetToolOutcome(False, message, status="error",

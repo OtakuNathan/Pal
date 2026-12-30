@@ -1,4 +1,4 @@
-"""Wake-only link and acknowledged task transfers for one provider instance."""
+"""Device-owned event pump. Only the local producer uses a readiness descriptor."""
 from __future__ import annotations
 
 import asyncio
@@ -26,7 +26,6 @@ def _check_observation(packet: Packet, size: int) -> None:
 
 
 class EventPort:
-    marker = b"1"
     started = None
 
     def __init__(self, tasks=None):
@@ -36,13 +35,14 @@ class EventPort:
         self.loop = None
         self.reader = tasks.descriptor if tasks else self.port.reader.fileno()
         self.released: deque[int] = deque()
-        self.fragments: bytes = b""
+        self.pending = None
+        self.pump = None
+        self.settled = None
 
-    def connect(self, descriptor):
+    def connect(self, peers):
         if self.wake is not None:
-            descriptor.close()
             raise ValueError("Event link already mounted")
-        self.wake = descriptor
+        self.wake = peers
         self.loop = asyncio.get_running_loop()
         if self.started:
             self.started()
@@ -53,11 +53,48 @@ class EventPort:
 
     def _notify(self):
         self.loop.remove_reader(self.reader)
-        try:
-            self.wake.send(self.marker)
-        except BlockingIOError:
-            # A full socket already carries a wakeup.
-            pass
+        self.pump = self.loop.create_task(self._publish())
+        self.pump.add_done_callback(self._finished)
+
+    def _finished(self, task):
+        if task.cancelled():
+            return
+        if error := task.exception():
+            # A lost admission or settlement is uncertain. Retire this
+            # connection instead of replaying a potentially delivered event.
+            self.loop.call_exception_handler({"message": "Device event transfer failed", "exception": error})
+            if self.wake is not None:
+                self.wake.disconnect()
+            return
+        if self.wake is not None:
+            self.pump = None
+            self._arm()
+
+    async def _publish(self):
+        packet = None
+        while True:
+            if packet is None:
+                packet = self.tasks.poll(True) if self.tasks and self.tasks.poll else self.port.take()
+            if type(packet) is int:
+                if packet in (0, 4):
+                    return
+                if packet not in (1, 2):
+                    raise RuntimeError("Device event source failed")
+                await asyncio.sleep(0.2 if packet == 2 else 0)
+                packet = None
+                continue
+            self.pending = packet[0]
+            self.settled = self.loop.create_future()
+            payload = _encode_event(packet)
+            if not await self.wake.post_event(payload):
+                # Admission was explicitly refused. No terminal ACK was issued.
+                packet = self.port.settle(self.pending, 2)
+            else:
+                packet = await self.settled
+            self.pending = self.settled = None
+
+    def idle(self):
+        return self.pump is None
 
     def offer(self, origin: int):
         if self.tasks is not None or self.wake is None:
@@ -80,32 +117,21 @@ class EventPort:
         if self.wake is None:
             raise ValueError("No event outlet")
         op = request["op"]
-        if op == "next":
-            if not self.fragments:
-                raise ValueError("Stale event fragment")
-        else:
-            if self.fragments:
-                raise ValueError("Previous event not consumed")
-            if op == "take":
-                if self.tasks and self.tasks.poll and type(request.get("background")) is bool:
-                    result = self.tasks.poll(request["background"])
-                else:
-                    result = self.port.take()
-            elif op == "settle":
-                result = self.port.settle(request["claim"], request["disposition"])
-            elif op == "select" and self.tasks and self.tasks.select:
-                result = self.tasks.select(tuple(request["selection"]))
-            else:
-                raise ValueError("Unsupported event operation")
-            if type(result) is int and op != "select":
-                self._arm()
-            self.fragments = _encode_event(result)
-        part, self.fragments = self.fragments[:524288], self.fragments[524288:]
-        return (b"\x00" if self.fragments else b"\x01") + part
+        if op == "select" and self.tasks and self.tasks.select:
+            return _encode_event(self.tasks.select(tuple(request["selection"])))
+        if (op != "settle" or self.settled is None or self.settled.done()
+                or request["claim"] != self.pending or type(request["disposition"]) is not int
+                or request["disposition"] not in (1, 2, 3)):
+            raise ValueError("Invalid device event settlement")
+        following = self.port.settle(self.pending, request["disposition"])
+        self.settled.set_result(following)
+        return _encode_event(3 if following == 3 else 1)
 
     def close(self):
         if self.wake is not None:
             self.loop.remove_reader(self.reader)
-            self.wake.close()
+            self.wake = None
+        if self.pump is not None:
+            self.pump.cancel()
         if self.tasks is None:
             self.port.close()

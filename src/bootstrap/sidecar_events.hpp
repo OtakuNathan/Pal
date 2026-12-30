@@ -2,13 +2,13 @@
 #include "../include/pal_native/transfer.hpp"
 #include "sidecar_session.hpp"
 #include "task_event.hpp"
-#include <fcntl.h>
+#include <list>
 #include "pal_native/read_range.hpp"
 #include <charconv>
 
 namespace pal::native_v1::bootstrap::sidecar_host {
 using ReadEvent = Once<TaskResponse>;
-using EventRequest = std::function<bool(bool, TaskQuery, TaskResponsePort)>;
+using EventRequest = std::function<bool(TaskQuery, TaskResponsePort)>;
 class EventSource final {
   transport::Socket pulse_;
   EventRequest post_;
@@ -17,15 +17,36 @@ public:
   EventSource(transport::Socket pulse, EventRequest post) : pulse_(transfer::move(pulse)), post_(transfer::move(post)) {}
   int descriptor() const noexcept { return *pulse_; }
   bool begin(TaskQuery job, TaskResponsePort done) noexcept {
-    bool review = job.selection ? job.selection->id.starts_with("task_card_skill_") : job.claim.starts_with("skill:");
     if(job.claim.empty() && !job.selection && !job.background) {
-      char marker;
+      char pulse;
       ssize_t n;
-      do { n = ::recv(*pulse_, &marker, 1, 0); } while(n < 0 && errno == EINTR);
-      if((n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) || n == 0 || (n > 0 && marker != '1' && marker != 'S')) return false;
-      review = n > 0 && marker == 'S';
+      do { n = ::recv(*pulse_, &pulse, 1, MSG_DONTWAIT); } while(n < 0 && errno == EINTR);
+      if(n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) return false;
     }
-    return post_(review, transfer::move(job), transfer::move(done));
+    return post_(transfer::move(job), transfer::move(done));
+  }
+};
+// One owner on the Hub loop. The two consumers have different delivery
+// clocks (channel delivery and model admission), never a producer identity.
+struct EventInbox {
+  transport::Socket wake;
+  std::list<TaskNotice> ready;
+  bool offer(TaskNotice notice) {
+    if(!wake || ready.size() >= 64) return false;
+    ssize_t sent;
+    do { sent = ::send(*wake, "!", 1, MSG_DONTWAIT); } while(sent < 0 && errno == EINTR);
+    if(sent != 1) return false;
+    ready.push_back(transfer::move(notice));
+    return true;
+  }
+  TaskResponse take(bool background) {
+    auto it = read_range::first(ready.begin(), ready.end(), [background](TaskNotice const* item) {
+      return background || !std::holds_alternative<TaskObservation>(item->content);
+    });
+    if(it == ready.end()) return {ready.empty() ? TaskPoll::empty : TaskPoll::deferred, {}};
+    TaskResponse result{std::exchange(*it, {}), {}};
+    ready.erase(it);
+    return result;
   }
 };
 struct Origins {
@@ -119,29 +140,6 @@ inline TaskResponse read_event(Json value, bool selection, Origins const* origin
 }
 inline TaskResponse read_event(Json value, bool selection, Origins const* origins) { return read_event(transfer::move(value), selection, origins, false); }
 
-// No packet means an unavailable transfer. A received but invalid payload is
-// a protocol fault belonging to the sending attachment.
-using EventPacket = std::optional<Json>;
-struct EventTransfer {
-  Endpoint port;
-  Id attachment;
-  std::string buffer{};
-  Once<EventPacket> done;
-  void pull(Json message) noexcept {
-    if(!port->active() || attachment != port->attachment()) return done(EventPacket{});
-    port->request<sidecar::Task>(message.dump(), 30000, transport::ResponsePort{EventTransfer{port, attachment, std::exchange(buffer, {}), done.take()}});
-  }
-  void operator()(transport::Response result) noexcept {
-    auto* receipt = std::get_if<sidecar::Receipt>(&result);
-    if(!receipt || !receipt->accepted) return done(EventPacket{});
-    if(receipt->body.empty() || (receipt->body[0] != 0 && receipt->body[0] != 1) || (receipt->body[0] == 0 && receipt->body.size() != 524289) ||
-       receipt->body.size() > 524289 || buffer.size() + receipt->body.size() > 32 * 1024 * 1024 + 1)
-      return done(Json());
-    buffer.append(receipt->body.data() + 1, receipt->body.size() - 1);
-    if(!receipt->body[0]) return pull(Json{{"op", "next"}});
-    done(Json::parse(buffer, nullptr, false));
-  }
-};
 inline Json event_query(TaskQuery job) {
   if(job.selection) {
     auto row = *transfer::move(job).selection;
@@ -150,6 +148,6 @@ inline Json event_query(TaskQuery job) {
         {"selection", Json::array({row.id, row.token, row.input ? Json(*row.input) : Json(nullptr), row.route.endpoint, row.route.channel, row.route.scope})}};
   }
   if(!job.claim.empty()) return {{"op", "settle"}, {"claim", job.claim}, {"disposition", static_cast<unsigned>(job.disposition)}};
-  return {{"op", "take"}, {"background", job.background}};
+  return Json{};
 }
 }

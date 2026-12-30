@@ -1500,8 +1500,6 @@ public:
     if(auto* request = std::get_if<ToolBindingRelease>(&work)) return release(request->generation, {}, transfer::move(reply));
     auto change = std::get<ToolBindingChange>(transfer::move(work));
     auto generation = change.generation;
-    bool changes_source = !producer_.empty() && change.provider == producer_;
-    bool attach = change.attach;
     auto raw = checked(
         std::string{},
         [this](auto change) {
@@ -1514,14 +1512,7 @@ public:
     if(auto* declared = std::get_if<DeclaredTools>(&parsed); declared && declared->manifest.generation == generation) {
       auto ready = std::exchange(declared->manifest, {});
       if(!rules_.emplace(generation, std::exchange(declared->rules, {})).second) return reply->finish(std::string("duplicate authorization generation"));
-      if(!changes_source) return reply->finish(transfer::move(ready));
-      auto binding = resolve_task_events(root_, generation);
-      if(!attach && binding.descriptor == -1) return reply->finish(TaskBinding{transfer::move(ready), {}});
-      if(attach && binding.descriptor >= 0) {
-        auto source = port::create<TaskEventSource, PythonTaskEvents>(root_, transfer::move(binding));
-        if(source) return reply->finish(TaskBinding{transfer::move(ready), transfer::move(source)});
-      }
-      return release(generation, "task event staging failed", transfer::move(reply));
+      return reply->finish(transfer::move(ready));
     }
     auto envelope = ir::Json::parse(raw, nullptr, false);
     auto diagnostic =

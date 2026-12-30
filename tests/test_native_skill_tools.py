@@ -305,7 +305,7 @@ def review_owner(tmp_path):
 
 
 def _review_context(mounted=False):
-    return {"turn_destinations": (("endpoint", "telegram", "{}", "actor"), ()), "worker_mounted": mounted}
+    return {"turn_destinations": (("endpoint", "telegram", "{}", "actor"), ()), "available_services": {"workflows.background.v1"} if mounted else set()}
 
 
 def _card(owner):
