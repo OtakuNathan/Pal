@@ -558,15 +558,7 @@ def test_pal_native_runs_real_builtin_plugin_tools(tmp_path):
 
 
 def test_pal_native_runs_real_builtin_skill_tools(tmp_path):
-    """The real builtin skill plugin's search and read actions run through the Portal tool facet.
-
-    The plugin reads its own table through the legacy repository over a
-    read-only connection inside the native process; no native reader and no
-    extension import is involved. The actions are indirect: the model reaches
-    them through call_tool and man_tool. Only the three named actions are on
-    the surface; inject_skill waits for the kernel's context-injection action
-    and the candidate writes for delivery custody.
-    """
+    """Read a seeded skill and inspect its sidecar catalogue through the public indirect tools."""
     from pal.foundation import PalV2Database
     from pal.skill.contracts import SkillDescriptor
     from pal.skill.models import SkillModel
@@ -594,8 +586,10 @@ def test_pal_native_runs_real_builtin_skill_tools(tmp_path):
         if round_index == 4:
             from pal.skill.builtin_skills import builtin_declared_skills
             expected = 1 + len(builtin_declared_skills())
-            state["state"] = ("Skill snapshot" in text and f'"skill_count":{expected}' in text
-                              and f'"active_skill_count":{expected}' in text)
+            receipt, = [m for m in req["messages"] if m.get("tool_call_id") == "s-state"]
+            snapshot = json.loads(_message_texts({"messages": [receipt]}))
+            state["state"] = (snapshot["skill_count"] == snapshot["active_skill_count"] == expected
+                              and snapshot["pending_candidate_count"] == 0 and snapshot["recent_reviews"] == [])
             return _tool_calls_reply("s4", [("s-man", "man_tool", {"alias": "read_skill"})])
         state["man"] = "op_skill_read" in text and "Purpose: " in text
         return _text_reply("s5", "Skill tools succeeded.")

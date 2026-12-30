@@ -192,10 +192,10 @@ provider.close()
                 "bad_topics": "update_memory: topics[1] must be a string",
                 "bad_ref": "forget_memory: mem_ref must be a string",
             }.items():
-                assert json.loads(results[call_id]) == {
-                    "ok": False, "error": {"code": "invalid_arguments", "message": message + " Check the tool contract and correct the reported input before retrying.",
-                                            "retry": "correct_input", "effect": "not_started"},
-                }
+                assert results[call_id] == (
+                    f"[invalid_arguments] {message} Check the tool contract and correct the reported input "
+                    "before retrying. The operation did not start."
+                )
             assert refs[0] != refs[1]
             assert "corrected private fact" in results["read"]
             assert "superseded" in results["old"] and refs[1] in results["old"]
