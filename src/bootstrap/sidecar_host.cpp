@@ -133,19 +133,25 @@ class Directory final {
   }
   void query(std::string id, TaskQuery job, TaskResponsePort done) noexcept {
     auto entry = sessions_.find(id);
-    if(entry == sessions_.end() || !entry->second->active()) {
-      if(job.claim.empty() && !job.selection) return done({TaskPoll::empty, {}});
-      return done({});
-    }
+    if(entry == sessions_.end() || !entry->second->active()) return done({});
     auto port = entry->second->port();
     auto attachment = port->attachment();
     port->hold();
-    auto reply = [self = access_, port, id, attachment, selection = bool(job.selection), background = job.background, done = transfer::move(done)](Json item) {
+    auto reply = [self = access_, port, id, attachment, selection = bool(job.selection), background = job.background,
+                  done = transfer::move(done)](EventPacket packet) {
       port->release();
-      if(!port->active() || port->attachment() != attachment) return done({});
-      done(self->owner_->event_response(transfer::move(item), selection, id, background));
+      if(!packet || !port->active() || port->attachment() != attachment) return done({});
+      bool declared_failure = !selection && packet->is_number_unsigned() && *packet == static_cast<unsigned>(TaskPoll::failed);
+      if(selection && (!packet->is_number_unsigned() || *packet < 1 || *packet > 3)) {
+        port->protocol_error(attachment);
+        return done({});
+      }
+      auto response = self->owner_->event_response(*transfer::move(packet), selection, id, background);
+      auto* code = std::get_if<TaskPoll>(&response.read);
+      if(code && *code == TaskPoll::failed && !declared_failure) port->protocol_error(attachment);
+      done(transfer::move(response));
     };
-    EventTransfer{port, attachment, {}, Once<Json>{transfer::move(reply)}}.pull(event_query(transfer::move(job)));
+    EventTransfer{port, attachment, {}, Once<EventPacket>{transfer::move(reply)}}.pull(event_query(transfer::move(job)));
   }
   std::map<std::string, port::Owner<BuiltinService>> builtin_;
   struct Invocation {
@@ -153,6 +159,7 @@ class Directory final {
     Id attachment, serial;
     std::optional<PendingCard> card{};
     bool interrupted{};
+    Id origin{};
   };
   using Call = std::pair<std::string, std::string>;
   std::map<Call, Invocation> calls_;
@@ -501,7 +508,9 @@ class Directory final {
         if(value.is_object() && value.contains("detail")) origins_.release(&value["detail"]);
       }
     }
-    calls_.erase(key);
+    auto call = calls_.extract(key);
+    if(auto* failure = std::get_if<transport::Trouble>(&result); failure && !failure->submitted && !call.empty() && !call.mapped().serial)
+      origins_.values.erase(call.mapped().origin);
     port->release();
     auto decoded = decode(id, port, transfer::move(result));
     if(auto* invalid = std::get_if<RejectedDelivery>(&decoded)) {
@@ -509,16 +518,16 @@ class Directory final {
       return (void)port->request<sidecar::Abort>(
           token, 5000,
           transport::ResponsePort{ff_static::bind_once(
-              [port, token, id = transfer::move(id)](auto done, auto result) {
+              [id = transfer::move(id)](auto reservation, auto done, auto result) {
+                reservation.release();
                 auto* ack = std::get_if<sidecar::Receipt>(&result);
                 if(ack && ack->accepted) {
-                  port->settle(token);
                   return done->finish(failure(id, "invalid_plugin_reply", "Invalid plugin receipt. Verify the effect before retrying.", true));
                 }
                 done->finish(
                     failure(id, "plugin_abort_unconfirmed", "Invalid plugin receipt. Cleanup was not confirmed. Inspect plugin state before retrying.", true));
               },
-              transfer::move(done))});
+              softusb::Reservation{port, token}, transfer::move(done))});
     }
     auto reply = std::get<ToolFacetInvokeReply>(transfer::move(decoded));
     if(!reply.transport_ok || !reply.delivery_token || reply.captures.empty()) return done->finish(transfer::move(reply));
@@ -542,7 +551,10 @@ class Directory final {
   }
   void deny(Call key, std::string id, ToolReplyOwner done, Consent result) noexcept {
     auto call = calls_.extract(key);
-    if(!call.empty()) call.mapped().endpoint->release();
+    if(!call.empty()) {
+      if(!call.mapped().serial) origins_.values.erase(call.mapped().origin);
+      call.mapped().endpoint->release();
+    }
     done->finish(*invocation_failure("approval_" + std::string(decision_text(result)), transfer::move(id), {}));
   }
   void resume(Call key, std::string id, Endpoint endpoint, ToolReplyOwner done, Id serial, Consent answer) noexcept {
@@ -581,7 +593,10 @@ class Directory final {
               self->owner_->finish_invocation(transfer::move(key), transfer::move(id), endpoint, transfer::move(done), transfer::move(result));
             },
             key, transfer::move(id), transfer::move(done), transfer::move(binding))});
-    if(serial) calls_.at(key).serial = serial;
+    if(serial) {
+      auto at = calls_.find(key);
+      if(at != calls_.end()) at->second.serial = serial;
+    }
   }
   void authorize(Call key, std::string id, Endpoint endpoint, Json body, execution::admission::Rule rule, ToolReplyOwner done, bool allowed) noexcept {
     using Action = execution::admission::Decision;
@@ -644,6 +659,7 @@ class Directory final {
         calls_.erase(key);
         return reply->finish(failure(id, "observation_limit", "Finish active background sessions and retry.", false));
       }
+      at->second.origin = token;
       origins_.values.emplace(token, turn->second.origin);
       wire_json::put(&body, "origin", token);
     }
@@ -919,7 +935,8 @@ public:
     auto finish = ff_static::bind_once(
         [self = access_, display = transfer::move(display)](auto done, transport::Response response) {
           auto* value = std::get_if<sidecar::Receipt>(&response);
-          if(!value || !value->accepted) return done({});
+          if(!value) return done(std::get<transport::Trouble>(response));
+          if(!value->accepted) return done(Declined{std::get<sidecar::Receipt>(transfer::move(response))});
           if(display) self->owner_->presenters_.insert_or_assign(display->endpoint, *display);
           done(std::exchange(value->body, {}));
         },
@@ -1129,13 +1146,17 @@ public:
     auto token = key.substr(next + 1);
     if(key.substr(sep + 1, next - sep - 1) != std::to_string(port->attachment()) || !port->reserved(token))
       return settled(transfer::move(key), action, transfer::move(reply), false);
+    // A commit still needs ACK or abort. A terminal call always retires its
+    // local credit, even if the peer effect remains unconfirmed.
+    std::optional<softusb::Reservation<Endpoint>> terminal;
+    if(action != ToolFacetDeliveryAction::commit) terminal.emplace(port, token);
     transport::ResponsePort complete = transport::ResponsePort{ff_static::bind_once(
-        [self = access_, port, action, token](auto key, auto reply, transport::Response result) {
+        [self = access_, action](auto terminal, auto key, auto reply, transport::Response result) {
+          if(terminal) terminal->release();
           auto* rc = std::get_if<sidecar::Receipt>(&result);
-          if(rc && action != ToolFacetDeliveryAction::commit) port->settle(token);
           self->owner_->settled(transfer::move(key), action, transfer::move(reply), rc && rc->accepted);
         },
-        transfer::move(key), transfer::move(reply))};
+        transfer::move(terminal), transfer::move(key), transfer::move(reply))};
     switch(action) {
     case ToolFacetDeliveryAction::commit:
       port->request<sidecar::Commit>(transfer::move(token), 5000, transfer::move(complete));

@@ -1,4 +1,7 @@
+#include <pal_native/loop_commands.hpp>
 #include "plugin_child.hpp"
+namespace native = pal::native_v1;
+namespace transfer = native::transfer;
 #include "plugin_transport.hpp"
 #include <filesystem>
 #include <cassert>
@@ -13,7 +16,7 @@ using namespace transport;
 
 int responder() {
   auto bound = api::bind_control({1, "demo", std::string(512 * 1024, 'x')}, [] { return false; });
-  auto router = std::get<rpc::router>(std::move(bound));
+  auto router = std::get<rpc::router>(transfer::move(bound));
   for(int i = 0; i < 3; ++i) {
     Bytes frame(rpc::header_size);
     if(::recv(3, frame.data(), frame.size(), MSG_WAITALL) != static_cast<ssize_t>(frame.size())) return 2;
@@ -27,112 +30,125 @@ int responder() {
     for(std::size_t offset = 0; offset < reply.size();) {
       auto n = ::write(3, reply.data() + offset, std::min<std::size_t>(4093, reply.size() - offset));
       if(n <= 0) return 6;
-      offset += n;
+      offset += static_cast<std::size_t>(n);
     }
   }
   return 7;
 }
-void round_trip(std::string executable) {
+// Every callback uses the same loop and the fixture outlives uv_loop_close.
+struct ServiceFixture final {
   uv_loop_t loop{};
-  assert(!uv_loop_init(&loop));
   child::Child owner;
   Channel port;
-  auto pair = std::get<Pair>(open_pair());
-  assert(port.bind(&loop, std::move(pair.host)) == 0);
-  auto step = owner.launch();
-  bool lost = false, joined = false;
-  assert(!owner.spawn(&loop, step, {std::move(executable), {"serve"}, {}, *pair.child}, [&](child::Exit exit) {
+  Bytes probe;
+  bool lost{}, joined{}, timed{}, cancelled{};
+  native::LoopCommands<ServiceFixture> commands{lease::access::make_rw(*this)};
+
+  template <auto Method> auto callback() const {
+    return [target = commands.port()](auto result) { target->call<Method>(transfer::move(result)); };
+  }
+  void exited(child::Exit exit) {
     assert(exit.status == 0 && !exit.signal);
     assert(owner.exited(exit.generation, uv_now(&loop)).action == Action::delay);
     assert(owner.stop(exit.generation).action == Action::detached);
     joined = true;
-  }));
-  pair.child.reset();
-  Bytes describe, probe;
-  assert(rpc::encode_request<api::Describe>(describe, limits) == wire::errc::ok);
-  assert(rpc::encode_request<api::ProbeIdle>(probe, limits, Number{1}) == wire::errc::ok);
-  assert(port.send(describe, 10000, Done{[&](Reply reply) {
-                     auto description = rpc::decode_response<api::Describe>(wire::view(std::get<Bytes>(reply)), limits);
-                     assert(description && description.value.direct == std::string(512 * 1024, 'x'));
-                     assert(owner.authenticate(description.value.attachment, uv_now(&loop)).action == Action::available);
-                     assert(!port.send(probe, 10000, Done{[&](Reply answer) {
-                                         auto idle = rpc::decode_response<api::ProbeIdle>(wire::view(std::get<Bytes>(answer)), limits);
-                                         assert(idle && !idle.value.busy && idle.value.attachment == 1 && idle.value.ticket == 1);
-                                         assert(!port.send(probe, 10000, Done{[&](Reply missing) {
-                                                             auto error = std::get<Trouble>(missing);
-                                                             assert(error.submitted && error.system == UV_EOF);
-                                                             assert(port.send(probe, 1000, Done{[](Reply) { assert(false); }}) == UV_ENOTCONN);
-                                                             port.close();
-                                                             lost = true;
-                                                           }}));
-                                       }}));
-                   }}) == 0);
-  assert(port.send(describe, 10000, Done{[](Reply) { assert(false); }}) == UV_EBUSY);
-  assert(!uv_run(&loop, UV_RUN_DEFAULT));
-  assert(lost && joined);
-  auto silent = std::get<Pair>(open_pair());
-  assert(!port.bind(&loop, std::move(silent.host)));
-  bool timed = false;
-  assert(!port.send(describe, 50, Done{[&](Reply timeout) {
-                      assert(std::get<Trouble>(timeout).system == UV_ETIMEDOUT);
-                      timed = true;
-                      port.close();
-                    }}));
-  assert(!uv_run(&loop, UV_RUN_DEFAULT));
-  assert(timed);
-  auto pending = std::get<Pair>(open_pair());
-  assert(!port.bind(&loop, std::move(pending.host)));
-  bool cancelled = false;
-  assert(!port.send(describe, 5000, Done{[&](Reply reply) {
-                      auto error = std::get<Trouble>(reply);
-                      assert(error.system == UV_ECANCELED && !error.submitted);
-                      cancelled = true;
-                    }}));
-  port.close();
-  assert(cancelled);
-  assert(!uv_run(&loop, UV_RUN_DEFAULT));
-  assert(!uv_loop_close(&loop));
-}
-
-void reaping() {
-  uv_loop_t loop{};
-  assert(uv_loop_init(&loop) == 0);
-  child::Child owner;
-  auto first = owner.launch();
-  assert(owner.authenticate(first.generation, 0).code == Code::illegal);
-  assert(owner.spawn(&loop, first, {"/bin/false", {}, {}}, [&](child::Exit end) {
+  }
+  void missing(Reply reply) {
+    auto error = std::get<Trouble>(reply);
+    assert(error.submitted && error.system == UV_EOF);
+    assert(port.send(probe, 1000, Done{[](Reply) { assert(false); }}) == UV_ENOTCONN);
+    port.close();
+    lost = true;
+  }
+  void idle_reply(Reply answer) {
+    auto idle = rpc::decode_response<api::ProbeIdle>(wire::view(std::get<Bytes>(answer)), limits);
+    assert(idle && !idle.value.busy && idle.value.attachment == 1 && idle.value.ticket == 1);
+    assert(!port.send(probe, 10000, Done{callback<&ServiceFixture::missing>()}));
+  }
+  void described(Reply reply) {
+    auto description = rpc::decode_response<api::Describe>(wire::view(std::get<Bytes>(reply)), limits);
+    assert(description && description.value.direct == std::string(512 * 1024, 'x'));
+    assert(owner.authenticate(description.value.attachment, uv_now(&loop)).action == Action::available);
+    assert(!port.send(probe, 10000, Done{callback<&ServiceFixture::idle_reply>()}));
+  }
+  void timeout(Reply reply) {
+    assert(std::get<Trouble>(reply).system == UV_ETIMEDOUT);
+    timed = true;
+    port.close();
+  }
+  void cancel(Reply reply) {
+    auto error = std::get<Trouble>(reply);
+    assert(error.system == UV_ECANCELED && !error.submitted);
+    cancelled = true;
+  }
+  void round_trip(std::string executable) {
+    assert(!uv_loop_init(&loop));
+    auto pair = std::get<Pair>(open_pair());
+    assert(port.bind(&loop, pair.host.take()) == 0);
+    auto step = owner.launch();
+    assert(!owner.spawn(&loop, step, {transfer::move(executable), {"serve"}, {}, *pair.child}, callback<&ServiceFixture::exited>()));
+    pair.child.reset();
+    Bytes describe;
+    assert(rpc::encode_request<api::Describe>(describe, limits) == wire::errc::ok);
+    assert(rpc::encode_request<api::ProbeIdle>(probe, limits, Number{1}) == wire::errc::ok);
+    assert(!port.send(describe, 10000, Done{callback<&ServiceFixture::described>()}));
+    assert(port.send(describe, 10000, Done{[](Reply) { assert(false); }}) == UV_EBUSY);
+    assert(!uv_run(&loop, UV_RUN_DEFAULT));
+    assert(lost && joined);
+    auto silent = std::get<Pair>(open_pair());
+    assert(!port.bind(&loop, silent.host.take()));
+    assert(!port.send(describe, 50, Done{callback<&ServiceFixture::timeout>()}));
+    assert(!uv_run(&loop, UV_RUN_DEFAULT));
+    assert(timed);
+    auto pending = std::get<Pair>(open_pair());
+    assert(!port.bind(&loop, pending.host.take()));
+    assert(!port.send(describe, 5000, Done{callback<&ServiceFixture::cancel>()}));
+    port.close();
+    assert(cancelled);
+    assert(!uv_run(&loop, UV_RUN_DEFAULT));
+    assert(!uv_loop_close(&loop));
+  }
+  void terminated(child::Exit exit) {
+    assert(exit.generation == 2 && exit.signal == SIGTERM);
+    assert(owner.exited(exit.generation, uv_now(&loop)).action == Action::detached);
+  }
+  void retry(Number id) {
+    auto step = owner.retry(id, uv_now(&loop));
+    assert(step.action == Action::spawn && step.generation == 2);
+    assert(owner.spawn(&loop, step, {"/bin/sleep", {"60"}, {}}, callback<&ServiceFixture::terminated>()) == 0);
+    assert(owner.authenticate(1, uv_now(&loop)).code == Code::stale);
+    assert(owner.authenticate(2, uv_now(&loop)).action == Action::available);
+    assert(owner.admits(2));
+    assert(owner.stop(2).action == Action::terminate);
+    assert(!owner.admits(2) && owner.terminate(1) == UV_EINVAL);
+    assert(owner.terminate(2) == 0);
+  }
+  void failed(child::Exit end) {
     assert(end.signal == 0 && end.status != 0 && end.generation == 1);
     auto wait = owner.exited(end.generation, uv_now(&loop));
     assert(wait.action == Action::delay);
-    assert(owner.delay(&loop, wait, [&](Number id) {
-      auto retry = owner.retry(id, uv_now(&loop));
-      assert(retry.action == Action::spawn && retry.generation == 2);
-      assert(owner.spawn(&loop, retry, {"/bin/sleep", {"60"}, {}}, [&](child::Exit exit) {
-        assert(exit.generation == 2 && exit.signal == SIGTERM);
-        assert(owner.exited(exit.generation, uv_now(&loop)).action == Action::detached);
-      }) == 0);
-      assert(owner.authenticate(1, uv_now(&loop)).code == Code::stale);
-      assert(owner.authenticate(2, uv_now(&loop)).action == Action::available);
-      assert(owner.admits(2));
-      assert(owner.stop(2).action == Action::terminate);
-      assert(!owner.admits(2) && owner.terminate(1) == UV_EINVAL);
-      assert(owner.terminate(2) == 0);
-    }) == 0);
-  }) == 0);
-  assert(!uv_run(&loop, UV_RUN_DEFAULT));
-  assert(owner.state() == S::Dormant && owner.generation() == 2);
-  auto missing = owner.launch();
-  assert(owner.spawn(&loop, missing, {"/nonexistent/pal-fixture", {}, {}}, [](child::Exit) { assert(false); }) == UV_ENOENT);
-  auto waiting = owner.exited(missing.generation, uv_now(&loop));
-  assert(owner.delay(&loop, waiting, [](Number) { assert(false); }) == 0);
-  assert(owner.stop(missing.generation).action == Action::detached);
-  assert(!uv_run(&loop, UV_RUN_DEFAULT));
-  assert(!uv_loop_close(&loop));
-}
+    assert(owner.delay(&loop, wait, callback<&ServiceFixture::retry>()) == 0);
+  }
+  void reaping() {
+    assert(uv_loop_init(&loop) == 0);
+    auto first = owner.launch();
+    assert(owner.authenticate(first.generation, 0).code == Code::illegal);
+    assert(owner.spawn(&loop, first, {"/bin/false", {}, {}}, callback<&ServiceFixture::failed>()) == 0);
+    assert(!uv_run(&loop, UV_RUN_DEFAULT));
+    assert(owner.state() == S::Dormant && owner.generation() == 2);
+    auto missing = owner.launch();
+    assert(owner.spawn(&loop, missing, {"/nonexistent/pal-fixture", {}, {}}, [](child::Exit) { assert(false); }) == UV_ENOENT);
+    auto waiting = owner.exited(missing.generation, uv_now(&loop));
+    assert(owner.delay(&loop, waiting, [](Number) { assert(false); }) == 0);
+    assert(owner.stop(missing.generation).action == Action::detached);
+    assert(!uv_run(&loop, UV_RUN_DEFAULT));
+    assert(!uv_loop_close(&loop));
+  }
+};
 int main(int argc, char** argv) {
   if(argc == 2) return responder();
-  round_trip(std::filesystem::absolute(argv[0]).string());
-  reaping();
+  ServiceFixture{}.round_trip(std::filesystem::absolute(argv[0]).string());
+  ServiceFixture{}.reaping();
   Lifetime child;
   assert(child.launch().generation == 1);
   assert(!child.admits(1));

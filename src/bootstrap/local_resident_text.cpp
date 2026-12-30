@@ -22,6 +22,7 @@
 #include <openssl/rand.h>
 #include <array>
 #include <cerrno>
+#include <cstdio>
 #include <sys/stat.h>
 #include <map>
 #include <set>
@@ -519,7 +520,11 @@ class LocalResidentTextChannel::Impl {
                                                                       : "Bunshin response unconfirmed. Check task status before retrying."));
     }
     if(auto* notice = std::get_if<TaskNotice>(&reply.result)) {
-      if(notice_binding_ && (notice->id != notice_binding_->id || notice->route != notice_binding_->route)) return event_error(UV_EPROTO);
+      if(notice_binding_ && (notice->id != notice_binding_->id || notice->route != notice_binding_->route)) {
+        std::fputs("plugin task continuation changed route, refusing delivery\n", stderr);
+        notice_binding_.reset();
+        return event_work(std::exchange(notice->claim, {}), TaskDisposition::refused);
+      }
       if(phase_.state() != S::Serving) return event_work(std::exchange(notice->claim, {}), TaskDisposition::refused);
       if(!notice_binding_) notice_binding_.emplace(NoticeBinding{notice->id, notice->route});
       if(std::holds_alternative<TaskObservation>(notice->content)) {
@@ -533,12 +538,12 @@ class LocalResidentTextChannel::Impl {
     }
     notice_binding_.reset();
     auto code = std::get<TaskPoll>(reply.result);
-    if(code == TaskPoll::failed) return event_error(UV_EPROTO);
+    if(code == TaskPoll::failed) std::fputs("plugin task event unconfirmed\n", stderr);
     if(phase_.state() != S::Serving) return;
     if(task_selection_) return event_work();
-    if(code == TaskPoll::empty || code == TaskPoll::retained || code == TaskPoll::deferred) {
+    if(code == TaskPoll::empty || code == TaskPoll::failed || code == TaskPoll::retained || code == TaskPoll::deferred) {
       event_deferred_ = code == TaskPoll::deferred;
-      event_retained_ = code != TaskPoll::empty;
+      event_retained_ = code == TaskPoll::retained || code == TaskPoll::deferred;
       if(int rc = event_watch_.watch()) event_error(rc);
       return;
     }
@@ -606,7 +611,7 @@ class LocalResidentTextChannel::Impl {
       tool_notice_.emplace(std::get<TaskNotice>(transfer::move(reply).result));
     } else {
       auto code = std::get<TaskPoll>(reply.result);
-      if(code != TaskPoll::empty && code != TaskPoll::advanced) return event_error(UV_EPROTO);
+      if(code != TaskPoll::empty && code != TaskPoll::advanced) std::fputs("plugin observation unconfirmed\n", stderr);
       if(phase_.state() == S::Serving)
         if(int rc = observation_watch_.watch()) return event_error(rc);
     }

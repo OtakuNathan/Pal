@@ -79,6 +79,11 @@ class Session final {
     Id attachment() const noexcept { return slot_->attachment(); }
     std::size_t pending_requests() const noexcept { return slot_->pending_requests(); }
     bool active() const noexcept { return slot_->active(); }
+    void protocol_error(Id attachment) const noexcept {
+      if(slot_->attachment() != attachment || !active()) return;
+      slot_->trace("invalid event response", UV_EPROTO);
+      slot_->channel_.protocol_error();
+    }
     bool unavailable() const noexcept { return slot_->unavailable(); }
     void activate(Notify done) const noexcept { slot_->activate(transfer::move(done)); }
     void retire(Notify done) const noexcept { slot_->retire(transfer::move(done)); }
@@ -117,7 +122,7 @@ class Session final {
     if(exit.generation != child_.generation()) return trace("stale exit", UV_EINVAL);
     auto step = child_.exited(exit.generation, owner_->now());
     auto forced = std::exchange(forced_, false);
-    auto code = (exit.status || exit.signal) && !forced ? UV_EIO : 0;
+    auto code = (exit.status || exit.signal) && !(forced && exit.signal == SIGKILL) ? UV_EIO : 0;
     if(step.action != Action::detached) trace("unexpected exit", exit.signal ? -exit.signal : static_cast<int>(exit.status));
     auto failed = std::exchange(opening_, {});
     auto settling = std::exchange(deliveries_, {});
@@ -145,9 +150,11 @@ class Session final {
     else trace("exit transition refused", static_cast<int>(step.code));
     complete(transfer::move(failed), UV_ECONNRESET);
   }
-  void terminate() noexcept {
+  void terminate() noexcept { terminate(false); }
+  void terminate(bool cancelling_start) noexcept {
     if(!child_.pid()) return;
     auto rc = child_.terminate(child_.generation(), SIGKILL);
+    if(!rc && cancelling_start) forced_ = true;
     if(rc && rc != UV_ESRCH) trace("termination failed", rc);
   }
   void broken(int rc) noexcept {
@@ -345,7 +352,7 @@ public:
       after_eviction_->push_back(transfer::move(done));
       return;
     }
-    if(opening_.size() >= 28) return done(UV_EBUSY);
+    if(opening_.size() >= softusb::ordinary_limit) return done(UV_EBUSY);
     if(child_.state() != S::Starting && !dormant()) return done(UV_ENOTCONN);
     opening_.push_back(transfer::move(done));
     if(dormant()) spawn(child_.launch());
@@ -374,12 +381,15 @@ public:
     }
     if(idle) after_eviction_.emplace();
     bool graceful = active();
+    bool starting = child_.state() == S::Starting;
     auto step = child_.stop(child_.generation());
     if(step.action == Action::detached) return joined(0);
     if(step.action != Action::terminate) return joined(UV_EINVAL);
     kill_by_ = owner_->now() + 4000;
     wake(UV_ECANCELED);
-    if(!graceful) return terminate();
+    // The Hub may shut down during the handshake of a recovery attempt.
+    // No device was published, so no cooperative drain can be requested.
+    if(!graceful) return terminate(starting);
     channel_.exchange<sidecar::Drain>({}, 1500, transport::ResponsePort{[self = access_](auto reply) { self->slot_->shutdown(transfer::move(reply)); }});
   }
   void retire(Notify done) noexcept { return retire(transfer::move(done), false); }
@@ -462,7 +472,9 @@ public:
   void tick() noexcept { return tick(false); }
 
   bool transfer(int descriptor, Id link, bool staging) noexcept {
-    if((!active() && !(staging && child_.state() == S::Starting)) || !transfer_ || descriptor < 0 || !link || channel_.pending() >= 32) return false;
+    if((!active() && !(staging && child_.state() == S::Starting)) || !transfer_ || descriptor < 0 || !link ||
+       !softusb::can_submit(channel_.pending(), softusb::Credit::ordinary))
+      return false;
     // The private datagram carries exactly one descriptor and one correlation
     // number. All capability facts travel on the authenticated Portal stream.
     auto label = std::to_string(link);

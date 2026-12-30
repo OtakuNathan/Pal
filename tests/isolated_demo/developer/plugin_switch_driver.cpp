@@ -1,4 +1,6 @@
+#include <pal_native/transfer.hpp>
 #include "plugin_switch.hpp"
+namespace transfer = pal::native_v1::transfer;
 #include <pal_native/plugin_service.hpp>
 namespace service = pal::native_v1::plugin_service;
 namespace rpc = portal::typed_rpc;
@@ -18,15 +20,15 @@ std::string read_surface(char const* path) {
 // fixture so it can drive the same typed protocol without a resident.
 struct PrivateStream {
   int fd;
-  void send_frame(rpc::bytes const& frame) const {
-    auto size = static_cast<std::uint32_t>(frame.size());
-    assert(size && size == frame.size());
+  void send_frame(portal::wire::view frame) const {
+    auto size = static_cast<std::uint32_t>(frame.size);
+    assert(size && size == frame.size);
     assert(::write(fd, &size, sizeof size) == sizeof size);
     std::size_t offset = 0;
     while(offset < size) {
-      auto n = ::write(fd, frame.data() + offset, size - offset);
+      auto n = ::write(fd, frame.data + offset, size - offset);
       assert(n > 0);
-      offset += n;
+      offset += static_cast<std::size_t>(n);
     }
   }
   rpc::bytes receive() const {
@@ -38,9 +40,12 @@ struct PrivateStream {
     assert(::recv(fd, frame.data(), size, MSG_WAITALL) == size);
     return frame;
   }
-  void round_trip_into(rpc::bytes const& request, rpc::bytes& reply) const {
-    send_frame(request);
-    reply = receive();
+  template <class Method, class... Args> auto exchange(Args... args) const {
+    rpc::bytes request;
+    assert(rpc::encode_request<Method>(request, {}, args...) == portal::wire::errc::ok);
+    send_frame(portal::wire::view(request));
+    auto reply = receive();
+    return rpc::decode_response<Method>(portal::wire::view(reply), {});
   }
 };
 void private_attachment(std::string base, std::string payload) {
@@ -51,13 +56,13 @@ void private_attachment(std::string base, std::string payload) {
   if(!child) {
     ::close(fd[0]);
     PrivateStream socket{fd[1]};
-    auto endpoint = service::bind_control({7, "remote", std::move(payload)}, [] { return false; });
-    auto server = std::get<rpc::router>(std::move(endpoint));
+    auto endpoint = service::bind_control({7, "remote", transfer::move(payload)}, [] { return false; });
+    auto server = std::get<rpc::router>(transfer::move(endpoint));
     for(int i = 0; i < 2; ++i) {
       auto request = socket.receive();
       rpc::bytes response;
       assert(server.dispatch_into(request, response) == portal::wire::errc::ok);
-      socket.send_frame(response);
+      socket.send_frame(portal::wire::view(response));
     }
     // Simulate a dead provider after submission of the next probe.
     assert(!socket.receive().empty());
@@ -66,18 +71,17 @@ void private_attachment(std::string base, std::string payload) {
   }
   ::close(fd[1]);
   PrivateStream socket{fd[0]};
-  rpc::workspace buffers;
-  auto description = rpc::call<service::Describe>(socket, buffers, {});
+  auto description = socket.exchange<service::Describe>();
   assert(description);
-  Slot slot(std::get<Surface>(Surface::read(std::move(base))));
-  auto ticket = std::get<Ticket>(slot.prepare({0, 7, "remote"}, std::move(description.value)));
+  Slot slot(std::get<Surface>(Surface::read(transfer::move(base))));
+  auto ticket = std::get<Ticket>(slot.prepare({0, 7, "remote"}, std::exchange(description.value, {})));
   assert(slot.idle({0, ticket, false}) == Code::ok && slot.commit(ticket) == Code::ok);
   auto restore = std::get<Ticket>(slot.restore(ticket));
-  auto response = rpc::call<service::ProbeIdle>(socket, buffers, {}, restore);
+  auto response = socket.exchange<service::ProbeIdle>(restore);
   assert(response && slot.idle(response.value) == Code::ok);
   assert(slot.reject(restore) == Code::ok);
   auto lost = std::get<Ticket>(slot.restore(ticket));
-  assert(!rpc::call<service::ProbeIdle>(socket, buffers, {}, lost));
+  assert(!socket.exchange<service::ProbeIdle>(lost));
   assert(slot.commit(lost) == Code::illegal && !slot.admits(ticket));
   assert(slot.reject(lost) == Code::ok && slot.binding().generation == ticket);
   ::close(fd[0]);
@@ -97,13 +101,13 @@ int main(int argc, char** argv) {
   rpc::workspace buffers;
   auto description = rpc::call<service::Describe>(channel, buffers, {});
   assert(description && description.value.provider == "remote" && description.value.attachment == 87);
-  payload = description.value.direct;
+  assert(payload == description.value.direct);
   using WrongRevision = rpc::method<service::Describe::id, 2, portal::wire::record<service::Description>>;
   assert(!rpc::call<WrongRevision>(channel, buffers, {}));
   auto contract = Surface::read(base);
   assert(std::holds_alternative<Surface>(contract));
   for(auto bad : {"", "[]", "[{}]", "null", "{", "[1]"}) assert(std::get<Code>(Surface::read(bad)) == Code::invalid);
-  Slot slot(std::get<Surface>(std::move(contract)));
+  Slot slot(std::get<Surface>(transfer::move(contract)));
   assert(slot.admits(0));
   assert(std::get<Code>(slot.prepare({0, 85, "untrusted"}, description.value)) == Code::unauthorized);
   assert(std::get<Code>(slot.prepare({0, 85, "remote"}, {85, "remote", "[]"})) == Code::incompatible);

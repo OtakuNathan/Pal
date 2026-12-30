@@ -32,7 +32,8 @@ _MAX_QUEUED_BYTES = 64 * 1024 * 1024
 
 
 class ToolObservations:
-    def __init__(self) -> None:
+    def __init__(self, *, validate: Callable[[Packet, int], None] | None = None) -> None:
+        self._validate = validate
         self.token = uuid.uuid4().hex
         self.reader, self.writer = socket.socketpair()
         self.reader.setblocking(False)
@@ -69,6 +70,8 @@ class ToolObservations:
                 raise ValueError("tool observation exceeds the 16 MiB Portal limit")
             claim = uuid.uuid4().hex
             packet: Packet = (claim, "tool-" + claim, items[0] if len(items) == 1 and isinstance(items[0], str) else items, *route)
+            if self._validate is not None:
+                self._validate(packet, size)
             receipt = asyncio.get_running_loop().create_future()
             with self.lock:
                 if self.closed or len(self.receipts) >= 64 or self.queued_bytes + size > _MAX_QUEUED_BYTES:

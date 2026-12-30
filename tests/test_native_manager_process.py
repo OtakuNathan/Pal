@@ -107,8 +107,10 @@ def test_installed_idle_manager_recovery(plugin):
                         wait_receipt("exited, retry delay 5000 ms")
                         _send_socket_turn(root / "pal.sock", "Check LSP during recovery.")
                         assert len(requests) == 2
-                        failure = _message_texts(requests[1])
-                        assert "provider_unavailable" in failure and "not_started" in failure, failure[-650:]
+                        results = [m for m in requests[1]["messages"] if m["role"] == "tool"]
+                        assert len(results) == 1
+                        failure = _message_texts({"messages": results})
+                        assert "[provider_unavailable]" in failure and "The operation did not start." in failure, failure[-650:]
                     while time.monotonic() - start < delay + 10:
                         assert proc.poll() is None
                         time.sleep(0.1)

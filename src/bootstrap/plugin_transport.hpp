@@ -23,16 +23,12 @@ namespace pal::native_v1::bootstrap::plugin_transport {
 namespace rpc = portal::typed_rpc;
 namespace wire = portal::wire;
 using Bytes = wire::bytes;
-inline constexpr wire::limits limits{2 * 1024 * 1024};
+using softusb::limits;
 // One loop owns the stream. A fatal framing error retires all outstanding calls.
-struct Trouble {
-  int system;
-  wire::errc protocol;
-  bool submitted;
-};
+using Trouble = softusb::Failure;
 using Reply = std::variant<Bytes, Trouble>;
 using Done = sidecar_host::Once<Reply>;
-using Response = std::variant<sidecar::Receipt, Trouble>;
+using softusb::Response;
 using Deadline = std::optional<std::uint64_t>;
 using ResponsePort = sidecar_host::Once<Response>;
 // The descriptor itself is the ownership token. A socket does not need
@@ -129,10 +125,18 @@ struct Watch final : uv_poll_t {
       auto done = it->done.take();
       auto typed = it->typed ? it->typed->take() : ResponsePort{};
       const bool submitted = it->sent != 0;
-      // Finish any partial frame. Keep its bounded correlation slot until the
-      // peer replies or disconnects. Drop only this callback, never its peers.
-      if(submitted) it->deadline.reset();
-      else self->pending.erase(it);
+      // Keep a correlation, never a continuation, for late replies. If the
+      // peer never drains it, retire the stream instead of pinning the device.
+      switch(softusb::expire(bool(done) || bool(typed), submitted)) {
+      case softusb::Expiry::withdraw:
+        self->pending.erase(it);
+        break;
+      case softusb::Expiry::await_late_reply:
+        it->deadline.emplace(softusb::retire_by(now, 30000));
+        break;
+      case softusb::Expiry::disconnect:
+        return self->fail(UV_ETIMEDOUT);
+      }
       Trouble error{UV_ETIMEDOUT, wire::errc::transport_failed, submitted};
       if(typed) typed(error);
       else done(error);
@@ -215,7 +219,7 @@ struct Watch final : uv_poll_t {
     std::optional<sidecar::Receipt> receipt;
     if(self->attachment) {
       auto decoded = sidecar::read_reply(wire::view(self->inbound), response.method_id);
-      if(!decoded || decoded.value.attachment != self->attachment) return self->fail(UV_EPROTO, wire::errc::invalid_value);
+      if(!decoded) return self->fail(UV_EPROTO, wire::errc::invalid_value);
       serial = decoded.value.serial;
       receipt.emplace(transfer::move(decoded).value);
     }
@@ -223,6 +227,8 @@ struct Watch final : uv_poll_t {
     if(it == self->pending.end() || it->bytes || it->method != response.method_id || it->revision != response.revision ||
        it->fingerprint != response.fingerprint)
       return self->fail(UV_EPROTO, wire::errc::incompatible_schema);
+    if(receipt && !softusb::TransferId{self->attachment, it->serial}.matches({receipt->attachment, receipt->serial}))
+      return self->fail(UV_EPROTO, wire::errc::invalid_value);
     auto notify = it->done.take();
     auto typed = it->typed ? it->typed->take() : ResponsePort{};
     self->pending.erase(it);
@@ -283,6 +289,9 @@ public:
   [[nodiscard]] int bind(uv_loop_t* loop, Socket socket, std::uint64_t attachment) noexcept { return bind(loop, transfer::move(socket), attachment, {}); }
   [[nodiscard]] int bind(uv_loop_t* loop, Socket socket) noexcept { return bind(loop, transfer::move(socket), 0, {}); }
   void close() noexcept { watch_.reset(); }
+  void protocol_error() noexcept {
+    if(connected()) watch_->fail(UV_EPROTO, wire::errc::invalid_value);
+  }
   [[nodiscard]] int send(Bytes frame, std::uint64_t deadline_ms, Done done) noexcept {
     if(!watch_ || !watch_->socket) return UV_ENOTCONN;
     if(watch_->attachment || !watch_->pending.empty()) return UV_EBUSY;
@@ -307,7 +316,8 @@ public:
     if(!watch_->attachment) return UV_EINVAL;
     if(watch_->last == UINT64_MAX) return UV_EOVERFLOW;
     // Reserve four slots for settlement, cancellation and lifecycle traffic.
-    if(watch_->pending.size() >= (M::id == sidecar::Invoke::id ? 28u : 32u)) return UV_EBUSY;
+    constexpr auto credit = sidecar::credit<M>();
+    if(!softusb::can_submit(watch_->pending.size(), credit)) return UV_EBUSY;
     auto serial = ++watch_->last;
     Bytes frame;
     if(rpc::encode_request<M>(frame, limits, watch_->attachment, serial, body) != wire::errc::ok) return UV_EMSGSIZE;

@@ -183,7 +183,8 @@ class Queue final {
     auto body = Json{{"ticket", ticket_}, {"op", op}, {"data", transfer::move(data)}}.dump();
     if(body.size() > 1048576) return LocalDeliveryCode::frame_limit;
     bool posted = post_({name_, sidecar::Deliver::id, transfer::move(body)}, DeviceDone{[](Reply reply) {
-                          if(!reply || *reply != "0") std::fputs("channel delivery admission not confirmed\n", stderr);
+                          if(auto* body = std::get_if<std::string>(&reply); !body || *body != "0")
+                            std::fputs("channel delivery admission not confirmed\n", stderr);
                         }});
     return posted ? LocalDeliveryCode::ok : LocalDeliveryCode::busy;
   }
@@ -266,15 +267,19 @@ public:
       wire_json::put(&request, "resume_inputs", transfer::move(routes));
     }
     attempted_ = true;
-    auto result = lifecycle_request(&post_, {name_, sidecar::Configure::id, request.dump(), std::get<Declaration>(transfer::move(launch)),
-                                             incoming.child.take(), signals.child.take(), link_});
-    if(!result) {
+    auto result = lifecycle_exchange(&post_, {name_, sidecar::Configure::id, request.dump(), std::get<Declaration>(transfer::move(launch)),
+                                              incoming.child.take(), signals.child.take(), link_});
+    // A rejected open still owns an attempted ticket. Close it normally and
+    // allow earlier mounts in this generation to drain before rollback.
+    if(std::holds_alternative<Declined>(result)) return false;
+    auto* body = std::get_if<std::string>(&result);
+    if(!body) {
       isolate(nullptr);
       return false;
     }
     stream_.reset(incoming.host.take());
     echo_.reset(signals.host.take());
-    if(!configure(std::exchange(*result, {}))) return false;
+    if(!configure(std::exchange(*body, {}))) return false;
     if(prior != recovery_->inbox.end()) {
       if(!ack_) return false;
       auto* messages = &prior->second.messages;
@@ -305,7 +310,8 @@ public:
       }
     }
     if(recovery_->isolated.insert(generation_).second && !post_({name_, 0, "isolate"}, DeviceDone{[](Reply result) {
-                                                                  if(!result) std::fputs("channel isolation not confirmed\n", stderr);
+                                                                  if(!std::holds_alternative<std::string>(result))
+                                                                    std::fputs("channel isolation not confirmed\n", stderr);
                                                                 }}))
       std::fputs("channel isolation submission failed\n", stderr);
     stream_.reset();

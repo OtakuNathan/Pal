@@ -7,13 +7,14 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 import pytest
 
 from tests.isolated_demo.developer.test_native_active_tools import (
     _send_socket_turn, _start_model_server, _text_reply, _tool_calls_reply,
 )
-from tests.native_service_fixture import installed_services
+from tests.native_service_fixture import ServiceDiagnostics, installed_services
 from tests.test_native_shell_switch import _frozen_prefix
 
 FIXTURE = Path(__file__).parent / "isolated_demo/developer/sidecar_fixture.py"
@@ -21,7 +22,10 @@ FIXTURE = Path(__file__).parent / "isolated_demo/developer/sidecar_fixture.py"
 
 def test_sidecar_sdk_matches_portal_and_typing_contract():
     root = Path(__file__).resolve().parents[1]
-    contract = (root / "src/include/pal_native/sidecar.def").read_text()
+    subprocess.run([sys.executable, root / "scripts/native/sync_softusb.py", "--check"], check=True)
+    index = root / "src/include/pal_native/sidecar.def"
+    sources = re.findall(r'^#include "([^"]+)"$', index.read_text(), re.M)
+    contract = "".join((index.parent / name).read_text() for name in sources).replace("SOFTUSB_METHOD(", "PAL_SIDECAR(")
     entries = re.findall(r"^PAL_SIDECAR\((\w+), (0x[0-9a-fA-F]+), \d+\)$", contract, re.M)
     methods = {name: int(code, 16) for name, code in entries}
     assert len(set(methods.values())) == len(entries) == len(methods) == contract.count("PAL_SIDECAR(")
@@ -565,3 +569,95 @@ service.run()
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.mark.parametrize(("terminal", "value", "effects"), [
+    ("ack", "delivery", "commit,ack"), ("abort", "malformed", "abort"),
+])
+def test_late_terminal_reply_releases_only_its_attachment(terminal, value, effects):
+    """Expire a real terminal RPC. No replay, delayed confirmation or stuck reload."""
+    requests = []
+    pending = []
+    live = ServiceDiagnostics()
+
+    def model(request):
+        requests.append(request)
+        index = len(requests)
+        if pending:
+            name, args = pending.pop()
+            return _tool_calls_reply(f"step{index}", [(f"call{index}", "call_tool", {"alias": name, "arguments": args})])
+        return _text_reply(f"done{index}", "Done.")
+
+    def fixture(root, _db):
+        probe = root / "late.py"
+        original = f'    actions.append("{terminal}")'
+        text = FIXTURE.read_text()
+        assert text.count(original) == 1
+        probe.write_text(text.replace(original, '    await asyncio.sleep(5.5)\n' + original +
+                                     '\n    print("late terminal completed", file=sys.stderr, flush=True)'))
+        install(root, {"residency": "resident"}, source=probe)
+
+    server, url = _start_model_server(model)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            root = Path(tmp)
+            with installed_services(root, url, channel_fixture=fixture, live_diagnostics=live):
+                pending.append(("echo", {"value": value}))
+                frames = _send_socket_turn(root / "pal.sock", "first", "first")
+                assert not pending
+                if terminal == "ack":
+                    assert frames[-1]["finish_reason"] == "interrupted"
+                else:
+                    assert "plugin_abort_unconfirmed" in str(requests[-1])
+                live.wait("late terminal completed", deadline=time.monotonic() + 10)
+                for name, args in [("echo", {"value": "verify_abort"}),
+                                   ("manage_plugin", {"name": "fixture", "operation": "reload"})]:
+                    pending.append((name, args))
+                    _send_socket_turn(root / "pal.sock", name, name)
+                    assert not pending
+                    result = [m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"][-1]
+                    text = result if isinstance(result, str) else "".join(part["text"] for part in result)
+                    if name == "echo":
+                        assert text == effects
+                    else:
+                        assert json.loads(text)["status"] == "ok", text
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("payload", [b"3", b"{}", b"null", b"{"])
+def test_task_device_failure_is_local_and_recovery_can_be_stopped(payload):
+    """A declared failure is valid. A malformed payload retires only that device."""
+    live = ServiceDiagnostics()
+    diagnostics = []
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        root = Path(tmp)
+        marker = root / "fault_sent"
+
+        def fixture(directory):
+            path = directory / "skill" / "sidecar.py"
+            text = path.read_text()
+            assert text.count("    return plugin\n") == 1
+            path.write_text(text.replace("    return plugin\n", f"""
+    import asyncio, sys, time
+    marker = Path({str(marker)!r})
+    if marker.exists():
+        print("recovery handshake started", file=sys.stderr, flush=True)
+        time.sleep(20)
+    plugin.event_port.started = lambda: asyncio.get_running_loop().call_later(.25, plugin.event_port.wake.send, b"S")
+    def dispatch(job):
+        marker.touch()
+        return b"\\x01" + {payload!r}
+    plugin.event_port.dispatch = dispatch
+    return plugin
+"""))
+
+        with installed_services(root, "http://127.0.0.1:1", "skill", package_fixture=fixture, diagnostics=diagnostics,
+                                live_diagnostics=live) as proc:
+            live.wait("plugin task event unconfirmed", deadline=time.monotonic() + 10)
+            if payload != b"3":
+                live.wait("recovery handshake started", deadline=time.monotonic() + 10)
+            assert proc.poll() is None
+            assert _send_socket_turn(root / "pal.sock", "/status")[-1]["type"] == "done"
+        assert ("invalid event response" in "".join(diagnostics)) == (payload != b"3")

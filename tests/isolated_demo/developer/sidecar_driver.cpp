@@ -337,6 +337,9 @@ void pressure() {
   };
   for(int i = 0; i < 28; ++i) assert(!port.request<api::Invoke>("", 1000, Done{done}));
   assert(port.request<api::Invoke>("", 1000, Done{done}) == UV_EBUSY);
+  assert(port.request<api::Deadline>("", 1000, Done{done}) == UV_EBUSY);
+  assert(port.request<api::Task>("", 1000, Done{done}) == UV_EBUSY);
+  assert(port.request<api::Recall>("", 1000, Done{done}) == UV_EBUSY);
   for(int i = 0; i < 4; ++i) assert(!port.request<api::Cancel>("1", 1000, Done{done}));
   assert(port.request<api::Cancel>("1", 1000, Done{done}) == UV_EBUSY);
   port.close();
@@ -377,6 +380,18 @@ void device_completion() {
   namespace host = pal::native_v1::bootstrap::sidecar_host;
   host::DevicePost rejected = [](host::DeviceCall, host::DeviceDone) { return false; };
   assert(!host::lifecycle_request(&rejected, {"test", 1}));
+  host::DevicePost decline = [](host::DeviceCall, host::DeviceDone reply) {
+    reply(host::Declined{api::Receipt{7, 5, false, "busy"}});
+    return true;
+  };
+  auto refused = host::lifecycle_exchange(&decline, {"test", 1});
+  assert(std::get<host::Declined>(refused).receipt.body == "busy");
+  host::DevicePost lost = [](host::DeviceCall, host::DeviceDone reply) {
+    reply(Trouble{UV_ETIMEDOUT, wire::errc::transport_failed, true});
+    return true;
+  };
+  auto unconfirmed = host::lifecycle_exchange(&lost, {"test", 1});
+  assert(std::get<Trouble>(unconfirmed).submitted);
   host::DevicePost immediate = [](host::DeviceCall, host::DeviceDone reply) {
     reply(std::string("first"));
     reply(std::string("ignored"));

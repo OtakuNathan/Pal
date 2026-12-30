@@ -108,6 +108,44 @@ libuv-only `uv_spawn` of the same nonexistent file reproduced all nine.
 These diagnostics are limited to the tested processes. They give no
 leak measurements for separate interpreters after a successful exec.
 
+## SoftUSB and the Plugin Hub
+
+[SoftUSB](../src/include/softusb/protocol.hpp) describes software devices with
+Portal typed RPC. The management interface covers handshake, description,
+idle probe, drain and shutdown. A device may implement several
+[Pal interfaces](../src/include/pal_native/interfaces/) over the same stream.
+A method in the catalogue defines a codec. The Hub separately checks the
+manifest, identity, live description and grants before publishing routes.
+
+Keep device-specific state, execution deadlines, presentation and business
+effects with the provider. The Hub owns process handles, attachment IDs,
+transfer credits, retry timers and cleanup. Execution sees a published route
+and a receipt. A receipt only confirms its own operation. A user can request
+reload in one call even though replacement involves multiple lifecycle steps.
+A voluntary change can report busy. A broken connection retires its device
+and the existing Jacquard lifecycle governs bounded recovery. Closing the Hub
+during a replacement handshake cancels that unpublished child.
+
+A channel may reject one endpoint after opening another. Keep a Portal
+refusal distinct from a lost connection across the owner-loop handoff.
+On refusal, close the attempted ticket and unwind the other mounts normally
+before restoring the previous generation. Forced isolation is for an
+unavailable or broken transport.
+
+Pal builds from the pinned [distribution](../src/include/softusb/source.json).
+A separate checkout is only needed to update the pin. After committing a
+change in SoftUSB, run the following from the Pal root and review the diff.
+
+```sh
+python scripts/native/sync_softusb.py --from-repo ../softusb
+python scripts/native/sync_softusb.py --check
+```
+
+The Jacquard emitter and the C++ host consume the same pinned relation.
+Run the PluginService and PluginSwitch checks in
+`scripts/native/spec/check_plugin_switch.py` together with the installed
+sidecar regressions when updating that relation.
+
 ## Portal transport
 
 [`sidecar.def`](../src/include/pal_native/sidecar.def) is shared by C++ callers and the Python plugin extension.
@@ -129,10 +167,20 @@ transport grace for a dated card cannot extend its validity. Other lifecycle
 and control RPCs retain their own deadlines. A timed-out
 correlated request fails only its callback. Unsent frames are removed. Once
 submission begins, the transport finishes the frame and retains its bounded
-slot until a validated late reply arrives or the connection closes. An
-invalid reply or connection failure retires the transport. Each unresolved callback
+slot for up to 30 more seconds. A valid late reply releases the slot without
+calling the original continuation. Exhausting that grace period, receiving an
+invalid reply or losing the connection retires the transport. Each unresolved callback
 gets its own submission evidence, including partial writes. Never retry
 an uncertain call on a new attachment.
+
+A delivery token has a separate lifetime. Commit retains it for ACK or abort.
+A terminal callback releases its local reservation exactly once on the original
+attachment, including on timeout or rejection. The outcome stays unconfirmed
+without a positive receipt. A declared task failure leaves the device usable.
+A malformed task response faults its attachment and the recovery socket stays
+available. Observation offers must fit the 16 MiB body and 32 MiB JSON transfer
+limits before a claim is queued. An in-flight offer holds its origin until
+settlement.
 
 Build `native_sidecar_driver` and `native_plugin_service_driver`, then run
 `ctest --test-dir build/native-release -R '^native_(sidecar.*|plugin_service)_test$' --output-on-failure`.

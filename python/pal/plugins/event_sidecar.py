@@ -6,7 +6,23 @@ import json
 from collections import deque
 import weakref
 
-from pal.execution.tool_observations import ToolObservations
+from pal.execution.tool_observations import Packet, ToolObservations
+
+_MAX_EVENT_BYTES = 32 * 1024 * 1024
+
+
+def _encode_event(result: object) -> bytes:
+    encoded = json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+    if len(encoded) > _MAX_EVENT_BYTES:
+        raise ValueError("Event exceeds transfer budget")
+    return encoded
+
+
+def _check_observation(packet: Packet, size: int) -> None:
+    # Up to six bytes per input byte for JSON escapes. The two claim IDs,
+    # fixed ticket route and at most 64 uint64 budgets fit in 4 KiB.
+    if size * 6 + 4096 > _MAX_EVENT_BYTES:
+        _encode_event(packet)
 
 
 class EventPort:
@@ -15,7 +31,7 @@ class EventPort:
 
     def __init__(self, tasks=None):
         self.tasks = tasks
-        self.port = tasks or ToolObservations()
+        self.port = tasks or ToolObservations(validate=_check_observation)
         self.wake = None
         self.loop = None
         self.reader = tasks.descriptor if tasks else self.port.reader.fileno()
@@ -49,7 +65,11 @@ class EventPort:
         # The handler gets one closure and never sees private route metadata.
         callback = self.port.bind((str(origin), "ticket", "ticket", "ticket"))
         weakref.finalize(callback, self.released.append, origin)
-        return callback
+        # The coroutine retains the callback until settlement, even if the
+        # plugin discards its last handle immediately after starting an offer.
+        async def submit(text):
+            return await callback(text)
+        return submit
 
     def drop(self) -> list[int]:
         released = list(self.released)
@@ -79,10 +99,7 @@ class EventPort:
                 raise ValueError("Unsupported event operation")
             if type(result) is int and op != "select":
                 self._arm()
-            self.fragments = json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
-            if len(self.fragments) > 32 * 1024 * 1024:
-                self.fragments = b""
-                raise ValueError("Event exceeds transfer budget")
+            self.fragments = _encode_event(result)
         part, self.fragments = self.fragments[:524288], self.fragments[524288:]
         return (b"\x00" if self.fragments else b"\x01") + part
 

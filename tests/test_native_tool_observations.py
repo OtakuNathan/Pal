@@ -530,3 +530,41 @@ def test_manual_shell_session_read_inherits_launch_budget(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_observation_wire_budget_precedes_claim_and_pins_origin(monkeypatch):
+    import gc
+    import socket
+
+    from pal.plugins import event_sidecar
+
+    async def exercise():
+        peer, wake = socket.socketpair()
+        endpoint = event_sidecar.EventPort()
+        endpoint.connect(wake)
+        try:
+            monkeypatch.setattr(event_sidecar, "_MAX_EVENT_BYTES", 512)
+            offer = endpoint.offer(11)
+            with pytest.raises(ValueError, match="transfer budget"):
+                await offer("\x01" * 100)
+            assert not endpoint.port.pending and not endpoint.port.receipts
+            assert endpoint.port.claimed is None and not endpoint.fragments
+
+            future = asyncio.create_task(offer("a" * 100))
+            del offer
+            await asyncio.sleep(0)
+            gc.collect()
+            assert not endpoint.drop()
+            data = endpoint.dispatch({"op": "take"})
+            assert data[0] == 1
+            packet = json.loads(data[1:])
+            assert packet[2:4] == ["a" * 100, "11"]
+            assert endpoint.dispatch({"op": "settle", "claim": packet[0], "disposition": 1}) == b"\x011"
+            assert await future == 1
+            gc.collect()
+            assert endpoint.drop() == [11]
+        finally:
+            endpoint.close()
+            peer.close()
+
+    asyncio.run(exercise())
