@@ -710,3 +710,57 @@ Producer({name!r}).run()
             assert [json.loads(line) for line in (root / name).read_text().splitlines()] == [
                 {"op": "settle", "claim": "first", "disposition": 2}
             ]
+
+
+@pytest.mark.parametrize("refusal", [None, b"malformed"])
+def test_deadline_failure_does_not_suppress_an_independent_device(refusal):
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        root = Path(directory)
+        names = ("alarm_a", "alarm_b", "clock_source")
+        plan = {"protocol": "pal.sidecar.v1", "providers": {name: {} for name in names},
+                "links": [{"consumer": name, "provider": "clock_source", "service": "clock.v1"}
+                          for name in names[:2]]}
+
+        def fixture(packages):
+            for name in names:
+                package = packages / name
+                package.mkdir()
+                (package / "plugin.toml").write_text(
+                    (packages / "skill/plugin.toml").read_text().replace("skill", name))
+                contract = {"protocol": "pal.sidecar.v1", "provider": name, "tools": [], "continuous": True}
+                if name == "clock_source":
+                    contract["provides"] = ["clock.v1"]
+                else:
+                    contract.update(consumes=["clock.v1"], deadline=[], deadline_peer="clock.v1")
+                (package / "sidecar.json").write_text(json.dumps(contract))
+                (package / "sidecar.py").write_text(f"""
+import json
+from pathlib import Path
+from pal.plugins.sidecar import Plugin, rpc
+class Alarm(Plugin):
+    def describe(self):
+        return json.dumps({contract!r}).encode()
+    async def operate(self, method, body):
+        if method == rpc.Configure:
+            return b""
+        if method == rpc.Deadline:
+            (Path({directory!r}) / self.name).touch()
+            return {refusal!r} if self.name == "alarm_a" else b"1500"
+        return await super().operate(method, body)
+alarm = Alarm({name!r})
+async def time_source(caller, data):
+    return b""
+if alarm.name == "clock_source":
+    alarm.peers.services["clock.v1"] = time_source
+else:
+    alarm.peers.required.add("clock.v1")
+alarm.run()
+""")
+        with installed_services(root, "http://127.0.0.1:1", *names, package_fixture=fixture, host_plan=plan) as proc:
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline and not (root / "alarm_b").is_file():
+                assert proc.poll() is None
+                time.sleep(.05)
+            assert (root / "alarm_a").exists()
+            assert (root / "alarm_b").exists()
+            assert _send_socket_turn(root / "pal.sock", "/status")[-1]["type"] == "done"

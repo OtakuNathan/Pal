@@ -1147,28 +1147,38 @@ public:
     if(next >= schedule->size()) return reply->finish(earliest);
     auto const* name = &(*schedule)[next];
     auto endpoint = sessions_.at(*name)->port();
-    if(!endpoint->active()) return reply->finish(-1);
+    // A failed device cannot suppress independent deadlines in this publication.
+    // Keep the earlier healthy alarm and give the failed participant a bounded retry.
+    int retry = earliest > 0 ? std::min(2000, earliest) : 2000;
+    if(!endpoint->active()) return deadline(generation, transfer::move(wire), transfer::move(reply), next + 1, retry);
     bool destinations = installation_.grants.at(*name).spec.contract.contains("turn_destinations");
     endpoint->begin_sweep();
     prepare_links(*name, &current->second.installed,
                   Notify{ff_static::bind_once(
-                      [self = access_, endpoint, generation, next, earliest, destinations](auto wire, auto done, int rc) {
-                        if(rc || !endpoint->active()) {
+                      [self = access_, endpoint, generation, next, earliest, retry, destinations, attachment = endpoint->attachment()](auto wire, auto done, int rc) {
+                        if(rc || !endpoint->active() || attachment != endpoint->attachment()) {
                           endpoint->end_sweep();
-                          return done->finish(-1);
+                          stdio::line(stderr, {"plugin ",endpoint->identity()," deadline peer unavailable"});
+                          return self->owner_->deadline(generation, transfer::move(wire), transfer::move(done), next + 1, retry);
                         }
                         auto body = destinations ? wire : std::string("[]");
                         endpoint->request<sidecar::Deadline>(
                             transfer::move(body), 30000,
                             transport::ResponsePort{ff_static::bind_once(
-                                [self, endpoint, generation, next, earliest](auto wire, auto done, transport::Response result) {
+                                [self, endpoint, generation, next, earliest, retry, attachment](auto wire, auto done, transport::Response result) {
                                   endpoint->end_sweep();
                                   auto* value = std::get_if<sidecar::Receipt>(&result);
-                                  if(!value || !value->accepted) return done->finish(-1);
+                                  if(!value || !value->accepted || attachment != endpoint->attachment()) {
+                                    stdio::line(stderr, {"plugin ",endpoint->identity()," deadline unconfirmed"});
+                                    return self->owner_->deadline(generation, transfer::move(wire), transfer::move(done), next + 1, retry);
+                                  }
                                   int delay = -1;
                                   auto end = value->body.data() + value->body.size();
                                   auto parsed = std::from_chars(value->body.data(), end, delay);
-                                  if(parsed.ec != std::errc{} || parsed.ptr != end || delay < 0) return done->finish(-1);
+                                  if(parsed.ec != std::errc{} || parsed.ptr != end || delay < 0) {
+                                    endpoint->protocol_error(attachment);
+                                    return self->owner_->deadline(generation, transfer::move(wire), transfer::move(done), next + 1, retry);
+                                  }
                                   const auto wake = delay && (!earliest || delay < earliest) ? delay : earliest;
                                   self->owner_->deadline(generation, transfer::move(wire), transfer::move(done), next + 1, wake);
                                 },
