@@ -127,8 +127,22 @@ struct LaunchPaths {
     auto directory = physical ? root + "/channel/providers/" + *id : third ? root + "/plugins/community/" + *id : site + "/pal/plugins_builtin/" + *id;
     if(!launch::canonical_source(directory)) return "invalid plugin code root: " + *id;
     auto desc = read_object(directory + "/sidecar.json");
-    if(desc && (desc->contains("tasks") || desc->contains("tool_observations")))
-      return "obsolete pull event contract, upgrade plugin before attachment: " + *id;
+    // Record only the shape of a retired descriptor so its group can stay
+    // reserved. It has no launch authority, including during a hot recheck.
+    const bool obsolete = desc && (desc->contains("tasks") || desc->contains("tool_observations") || desc->contains("execution_surface"));
+    if(obsolete) {
+      if(physical || desc->contains("post_events") || desc->contains("replaces") || desc->contains("tasks") == desc->contains("tool_observations") ||
+         installed.execution_extension != desc->contains("execution_surface"))
+        return "invalid retired device contract: " + *id;
+      const auto field = desc->contains("tasks") ? "tasks" : "tool_observations";
+      if((*desc)[field] != true) return "invalid retired event declaration: " + *id;
+      wire_json::put(&*desc, "post_events", desc->contains("tasks") ? "notice.v1" : "origin.v1");
+      desc->erase(field);
+      if(installed.execution_extension) {
+        wire_json::put(&*desc, "replaces", Json{{"group", "execution.v1"}, {"surface", (*desc)["execution_surface"]}});
+        desc->erase("execution_surface");
+      }
+    }
     if(!desc || !authorized(&*desc, *id, !physical && (!third || installed.execution_extension)))
       return "missing or invalid pal.sidecar.v1 declaration: " + *id;
     if(desc->contains("controls") && !installed.controls) return "command contribution not granted: " + *id;
@@ -292,8 +306,15 @@ struct LaunchPaths {
     // Only this installed owner has the Manager's 600 s durable drain.
     // Upgrade the deadline after the transport confirms Shutdown.
     if(workflows) spec.shutdown_timeout = 605000;
-    return Provider{transfer::move(spec), (third ? "pal.community." : "pal.plugins_builtin.") + *id + ".native_tools",
-                    std::exchange(installed.dependencies, {}), !third, installed.enabled};
+    return Provider{transfer::move(spec),
+                    (third ? "pal.community." : "pal.plugins_builtin.") + *id + ".native_tools",
+                    std::exchange(installed.dependencies, {}),
+                    !third,
+                    installed.enabled,
+                    {},
+                    {},
+                    false,
+                    obsolete};
   }
 };
 }
@@ -363,6 +384,7 @@ Plan recheck(Installation const* state, ToolServiceProviders::Candidate const* o
     else spec->command.environment.push_back("PAL_TASK_MODELS=" + models);
   }
   if(auto* p = std::get_if<Provider>(&candidate)) {
+    if(p->obsolete) return "obsolete pull event contract, upgrade plugin before attachment: " + *id;
     auto current = state->grants.find(*id);
     if(current != state->grants.end() && current->second.replacement) p->replacement.emplace(*current->second.replacement);
     auto const* contract = &p->spec.contract;

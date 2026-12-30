@@ -16,7 +16,7 @@ struct Provider {
   bool builtin{}, enabled{};
   std::function<port::Owner<BuiltinService>(Loop)> create{};
   std::optional<Replacement> replacement{};
-  bool physical{};
+  bool physical{}, obsolete{};
 };
 struct Installation {
   std::string root, site;

@@ -461,6 +461,11 @@ class Directory final {
         if(p->enabled) builtin_.emplace(id, p->create(loop_));
       } else sessions_.emplace(id, std::make_unique<Session>(loop_, p->spec, [self = access_, id]() { self->owner_->revoke(&id); }));
       if(!p->create) listen(id);
+      if(p->obsolete) {
+        unavailable_.insert(id);
+        stdio::line(stderr, {"plugin ", id.c_str(), " obsolete pull event contract, left detached for upgrade"});
+        continue;
+      }
       if(p->spec.contract.contains("projection"))
         sessions_.at(id)->published([self = access_, id] {
           std::vector<std::pair<Id, Json>> bindings;

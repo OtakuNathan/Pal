@@ -333,7 +333,8 @@ def test_remote_setup_manual_follows_live_authorized_attachment(grant):
         server.server_close()
 
 
-def test_faulted_startup_requires_explicit_detach_before_basic_execution(tmp_path, monkeypatch):
+@pytest.mark.parametrize("obsolete", [False, True])
+def test_faulted_startup_requires_explicit_detach_before_basic_execution(tmp_path, monkeypatch, obsolete):
     import shutil
     root = tmp_path / "runtime"
     root.mkdir(mode=0o700)
@@ -343,7 +344,15 @@ def test_faulted_startup_requires_explicit_detach_before_basic_execution(tmp_pat
     broken.mkdir()
     for entry in ("plugin.toml", "sidecar.json", "pal_shell_native", "pal_shell_remote", "pal_shell_contracts", "backend"):
         (broken / entry).symlink_to((source / entry).resolve())
-    (broken / "sidecar.py").write_text("raise SystemExit(1)\n")
+    started = root / "attempted"
+    (broken / "sidecar.py").write_text(f"from pathlib import Path\nPath({str(started)!r}).touch()\nraise SystemExit(1)\n")
+    if obsolete:
+        previous = json.loads((broken / "sidecar.json").read_text())
+        previous.pop("post_events")
+        previous["tool_observations"] = True
+        previous["execution_surface"] = previous.pop("replaces")["surface"]
+        (broken / "sidecar.json").unlink()
+        (broken / "sidecar.json").write_text(json.dumps(previous))
     monkeypatch.setenv("PAL_TEST_SHELL_PACKAGE", str(broken))
     marker = root / "must-not-exist"
     seen = []
@@ -364,6 +373,7 @@ def test_faulted_startup_requires_explicit_detach_before_basic_execution(tmp_pat
         with installed_services(root, url, management=True, shell_execution=True):
             result = _send_socket_turn(root / "pal.sock", "Test a failed handshake.")
             assert "Checked." in str(result), result
+        assert started.exists() is not obsolete
         assert not marker.exists(), "A failed handshake silently selected the basic provider"
         replies = [m["content"] for m in seen[-1]["messages"] if m["role"] == "tool"]
         assert len(replies) == 3 and "provider_unavailable" in str(replies[0]), replies
