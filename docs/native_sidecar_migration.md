@@ -132,6 +132,13 @@ On refusal, close the attempted ticket and unwind the other mounts normally
 before restoring the previous generation. Forced isolation is for an
 unavailable or broken transport.
 
+At cold start a managed provider may also refuse an open. If its ticket
+joins cleanly and the local recovery socket is already accepting input, the
+Hub retains the detached identity and schedules the same bounded recovery.
+A sibling endpoint still using that generation keeps its physical owner.
+Invalid declarations, unconfirmed cleanup and loss of the sole human entry
+remain startup errors.
+
 Pal builds from the pinned [distribution](../src/include/softusb/source.json).
 A separate checkout is only needed to update the pin. After committing a
 change in SoftUSB, run the following from the Pal root and review the diff.

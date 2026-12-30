@@ -1618,6 +1618,36 @@ class LocalHumanSocket::Impl {
     slots_.push_back(transfer::move(slot));
     return slots_.back()->start(&directory_, transfer::move(identity), transfer::move(root), transfer::move(binding));
   }
+  [[nodiscard]] bool has_recovery_socket() const noexcept {
+    return read_range::any(slots_.begin(), slots_.end(), [this](auto const* peer) {
+      return (*peer)->socket_reader && (*peer)->transport && (*peer)->admitted(directory_.borrow_ro()) &&
+             (!(*peer)->declaration || (*peer)->declaration->accepts);
+    });
+  }
+  // Refused opens have not published a route. Retain the logical endpoint only
+  // when its transport has actually joined and local control remains available.
+  bool defer_open(std::string id, LocalHubFailure failure) {
+    if(failure.stage != LocalHubStage::transport_setup || failure.hub || failure.compensation || !close_wake_ || !has_recovery_socket()) return false;
+    auto* factory = &external_factory_->port;
+    auto generation = (*factory)->generation(id);
+    if(!generation) return false;
+    auto* slot = slots_.back().get();
+    slot->transport->begin_close();
+    auto joined = slot->transport->finish_close();
+    if(!joined || !*joined || slot->hub.detach(&directory_, true)) return false;
+    slot->transport.reset();
+    slot->isolated = true;
+    auto shared = read_range::any(slots_.begin(), slots_.end(), [provider = std::string_view(id)](auto const* member) {
+      return (*member)->transport && (*member)->declaration && (*member)->declaration->provider == provider;
+    });
+    if(!shared) {
+      if((*factory)->release(id, transfer::move(generation).value()) != ChannelRelease::released) return false;
+      inactive_providers_.insert(id);
+    }
+    recovery_[id].diagnostic.assign("physical startup refused");
+    lost(transfer::move(id));
+    return true;
+  }
   [[nodiscard]] std::optional<LocalHubFailure> add_socket(std::string root, std::optional<channel::LocalSocketDeclaration> configured) {
     auto binding = configured ? std::optional<std::string>(configured->binding) : std::nullopt;
     auto identity = configured ? channel::HubIdentity{configured->endpoint, "socket", "socket", configured->binding}
@@ -1697,7 +1727,7 @@ public:
     for(auto value : transfer::Drain{transfer::move(external)}) {
       channel::HubIdentity identity{value.endpoint, value.provider, value.kind, {}};
       if(!value.enabled) inactive_providers_.insert(value.provider);
-      if(!value.opens()) {
+      if(!value.opens() || recovery_.contains(value.provider)) {
         // Retain the configured hub identity without constructing a physical provider.
         auto slot = std::make_unique<Slot>(nullptr, identity.kind);
         slot->route_slot = slots_.size();
@@ -1709,7 +1739,9 @@ public:
         continue;
       }
       auto transport = external_factory_->port->create(loop_, value, std::uint64_t(slots_.size()) << human_scope_bits);
-      if(auto failure = add(root, transfer::move(identity), {}, transfer::move(transport))) return failure;
+      if(auto failure = add(root, transfer::move(identity), {}, transfer::move(transport))) {
+        if(!defer_open(value.provider, *failure)) return failure;
+      }
       slots_.back()->declaration.emplace(transfer::move(value));
     }
     next_route_slot_ = slots_.size();
@@ -1745,11 +1777,7 @@ public:
           continue;
         }
         if(*error == LocalSocketError::receipt_failed) {
-          bool recovery = read_range::any(slots_.begin(), slots_.end(), [this](auto const* peer) {
-            return (*peer)->socket_reader && (*peer)->transport && (*peer)->admitted(directory_.borrow_ro()) &&
-                   (!(*peer)->declaration || (*peer)->declaration->accepts);
-          });
-          if(recovery && slot->transport->fence(true) == IngressFence::ready) {
+          if(has_recovery_socket() && slot->transport->fence(true) == IngressFence::ready) {
             slot->isolated = true;
             if(slot->declaration) lost(slot->declaration->provider);
             stdio::line(stderr, {"native channel isolated kind=", slot->kind.c_str(), " reason=receipt_failure; reload provider"});

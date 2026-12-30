@@ -28,6 +28,16 @@ def test_cpp_memory_paging(tmp_path, provider, request, mode):
     _exercise(tmp_path, provider, mode, request)
 
 
+def test_cold_open_refusal_retries_with_local_control(tmp_path, provider, request):
+    actual = _exercise(tmp_path, provider, "recover_cold", request, capture=True)
+    assert actual["rc"] == 0, actual["stderr"]
+    assert "telegram getMe rejected" in actual["stderr"]
+    assert "channel restored provider=telegram" in actual["stderr"]
+    assert actual["methods"].count("getMe") == 2
+    assert len(actual["inputs"]) == 1
+    assert actual["offsets"][:4] == [0, 0, 2, 3]
+
+
 @pytest.mark.parametrize("mode", ["recover", "recover_transient"])
 def test_physical_recovery(tmp_path, provider, request, mode):
     actual = _exercise(tmp_path, provider, mode, request, capture=True)
@@ -242,6 +252,8 @@ def register_native_tools(register, root, set_approval_policy):
                             asyncio.run(send_message(root / "pal.sock", "/status"))
                             asyncio.run(send_message(root / "pal.sock", "/quit"))
                         threading.Timer(2, local_shutdown).start()
+                if mode == "recover_cold" and methods.count("getMe") == 1:
+                    status = 502
                 if mode == "recover_transient" and methods.count("getMe") == 2:
                     status=502
                 if mode == "auth":
