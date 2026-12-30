@@ -93,6 +93,7 @@ class Peers:
         self._writer: asyncio.StreamWriter | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._last = 0
+        self._admission: tuple[int, asyncio.Future[bool]] | None = None
         self._requests: dict[int, asyncio.Future[bool]] = {}
         self._acquiring: dict[str, asyncio.Lock] = {}
 
@@ -100,6 +101,37 @@ class Peers:
         self._attachment = attachment
         self._writer = writer
         self._loop = asyncio.get_running_loop()
+
+    async def post_event(self, payload: bytes) -> bool:
+        """One reverse transfer per attachment. Admission precedes business settlement."""
+        writer = self._writer
+        if writer is None or writer.is_closing():
+            raise ConnectionError("Event stream unavailable")
+        if self._admission is not None:
+            raise RuntimeError("Concurrent device event")
+        for part in chunks(payload):
+            self._last += 1
+            ticket = self._last
+            answer = asyncio.get_running_loop().create_future()
+            self._admission = ticket, answer
+            try:
+                writer.write(rpc.post_event(self._attachment, ticket, part))
+                async with asyncio.timeout(30):
+                    await writer.drain()
+                    if not await answer:
+                        return False
+            finally:
+                self._admission = None
+        return True
+
+    def event_receipt(self, frame: bytes) -> None:
+        if self._admission is None:
+            raise ValueError("Unexpected reverse receipt")
+        serial, future = self._admission
+        ok, extra = rpc.event_receipt(self._attachment, serial, frame)
+        if extra or future.done():
+            raise ValueError("Invalid event admission")
+        future.set_result(ok)
 
     async def acquire(self, service: str) -> Client:
         """Request an optional capability by name. Business bytes never enter this stream."""
@@ -154,7 +186,7 @@ class Peers:
     def idle(self, quiet: int = 0) -> bool:
         if quiet and self._last_request is not None and asyncio.get_running_loop().time() - self._last_request < quiet:
             return False
-        return not self._requests and not self.receiving and not any(c.waiters for c in self.clients.values())
+        return self._admission is None and not self._requests and not self.receiving and not any(c.waiters for c in self.clients.values())
 
     async def _serve(self, service, name, link, reader, writer):
         last = 0
@@ -244,6 +276,8 @@ class Peers:
 
     async def close(self):
         self._writer = None
+        if self._admission and not self._admission[1].done():
+            self._admission[1].cancel()
         for answer in self._requests.values():
             if not answer.done():
                 answer.set_result(False)

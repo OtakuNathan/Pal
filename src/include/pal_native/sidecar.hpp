@@ -18,7 +18,7 @@ using softusb::Request;
 // One bus, multiple independently declared driver contracts. The method
 // catalogue describes codecs, never permissions or active routing.
 using Tools = softusb::Interface<Invoke, Cancel, Commit, Abort, Acknowledge, Decision, Snapshot>;
-using Events = softusb::Interface<Observation, Deadline, Task>;
+using Events = softusb::Interface<Observation, Deadline, Task, PostEvent>;
 using Controls = softusb::Interface<Control, Projection, Configure, Turn, Links>;
 using Channels = softusb::Interface<Deliver, Receive, Attachment, Menu>;
 using Memory = softusb::Interface<Review, Recall, Mutation, Tokenize>;

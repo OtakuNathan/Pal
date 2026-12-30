@@ -305,7 +305,11 @@ class Plugin:
             size, = struct.unpack_from("<I", head, 20)
             if size > 2 * 1024 * 1024 - len(head):
                 raise ValueError("oversized Portal frame")
-            method, identity, ticket, body = rpc.unpack(head + await reader.readexactly(size))
+            packet = head + await reader.readexactly(size)
+            if head.startswith(b"PTS1"):
+                self.peers.event_receipt(packet)
+                continue
+            method, identity, ticket, body = rpc.unpack(packet)
             if ticket <= last or (attachment and identity != attachment):
                 raise ValueError("stale Portal request")
             last = ticket

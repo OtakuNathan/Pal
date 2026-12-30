@@ -89,7 +89,9 @@ struct Watch final : uv_poll_t {
     std::size_t sent{};
     Done done;
     std::optional<ResponsePort> typed;
+    bool response{};
     void fail(Trouble error) noexcept {
+      if(response) return;
       if(typed) (*typed)(error);
       else done(error);
     }
@@ -122,6 +124,7 @@ struct Watch final : uv_poll_t {
     while(self->socket) {
       auto it = read_range::first(self->pending.begin(), self->pending.end(), [now](Pending const* c) { return c->deadline && *c->deadline <= now; });
       if(it == self->pending.end()) break;
+      if(it->response) return self->fail(UV_ETIMEDOUT);
       auto done = it->done.take();
       auto typed = it->typed ? it->typed->take() : ResponsePort{};
       const bool submitted = it->sent != 0;
@@ -179,7 +182,8 @@ struct Watch final : uv_poll_t {
         if(n > 0) {
           it->sent += static_cast<size_t>(n);
           if(it->sent == it->bytes->size()) {
-            it->bytes.reset();
+            if(it->response) self->pending.erase(it);
+            else it->bytes.reset();
             if(int rc = self->arm()) return self->fail(rc);
           }
         } else if(!n || (errno != EAGAIN && errno != EINTR && errno != EWOULDBLOCK)) return self->fail(n ? uv_translate_sys_error(errno) : UV_EPIPE);
@@ -204,10 +208,9 @@ struct Watch final : uv_poll_t {
     rpc::envelope response;
     auto error = rpc::read_envelope(wire::view(self->inbound), rpc::response_magic, response, limits);
     if(error != wire::errc::ok) {
-      if(!self->demand || self->inbound.size() > 256) return self->fail(UV_EPROTO, error);
-      auto request = sidecar::decode(wire::view(self->inbound));
-      if(!request || request.value.method != sidecar::Acquire::id || request.value.attachment != self->attachment ||
-         request.value.serial <= self->last_demand || request.value.body.empty())
+      if(!self->demand) return self->fail(UV_EPROTO, error);
+      auto request = softusb::incoming<sidecar::Acquire, sidecar::PostEvent>(wire::view(self->inbound), self->attachment, self->last_demand);
+      if(!request || request.value.body.empty() || (request.value.method == sidecar::Acquire::id && self->inbound.size() > 256))
         return self->fail(UV_EPROTO, wire::errc::invalid_value);
       self->last_demand = request.value.serial;
       self->received = 0;
@@ -272,6 +275,21 @@ class Channel final {
   }
 
 public:
+  // Share the writer with host calls. An outbound response has no local
+  // continuation and cannot consume a forward serial or match a reply.
+  [[nodiscard]] int event_receipt(std::uint64_t ticket, bool accepted) noexcept {
+    if(!watch_ || !watch_->socket) return UV_ENOTCONN;
+    if(!softusb::can_submit(watch_->pending.size(), softusb::Credit::reserved)) return UV_EBUSY;
+    Bytes frame;
+    if(sidecar::respond(&frame, sidecar::PostEvent::id, {watch_->attachment, ticket, accepted, {}}) != wire::errc::ok) return UV_EPROTO;
+    watch_->pending.push_back({0, sidecar::PostEvent::id, 0, 0, softusb::retire_by(uv_now(watch_->loop), 30000),
+                               transfer::move(frame), 0, {}, {}, true});
+    if(int rc = watch_->arm()) {
+      watch_->pending.pop_back();
+      return rc;
+    }
+    return 0;
+  }
   [[nodiscard]] int bind(uv_loop_t* loop, Socket socket, std::uint64_t attachment, Demand demand) noexcept {
     if(!loop || !socket || watch_) return UV_EINVAL;
     auto watch = storage::try_owner<Watch>(transfer::move(socket), transfer::move(demand));

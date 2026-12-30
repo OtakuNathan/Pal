@@ -99,10 +99,10 @@ template <class Method> PyObject* peer_request(PyObject*, PyObject* args) {
   }
   return wire_bytes(transfer::move(frame)).release();
 }
-PyObject* peer_receipt(PyObject*, PyObject* args) {
+template <class Method> PyObject* peer_receipt(PyObject*, PyObject* args) {
   auto data = peer_frame(args);
   if(!data) return nullptr;
-  auto result = api::read_reply(api::w::view(octets(data->body.data()), data->body.size()), api::Peer::id);
+  auto result = api::read_reply(api::w::view(octets(data->body.data()), data->body.size()), Method::id);
   if(!data->channel || !data->serial || !result || result.value.attachment != data->channel || result.value.serial != data->serial) {
     PyErr_SetString(PyExc_ValueError, "unmatched peer receipt");
     return nullptr;
@@ -112,9 +112,11 @@ PyObject* peer_receipt(PyObject*, PyObject* args) {
   if(!body) return nullptr;
   return portal::image::receipt(Object(PyBool_FromLong(accepted)), transfer::move(body)).release();
 }
-constexpr std::array<PyMethodDef, 6> methods = {{{"acquire", peer_request<api::Acquire>, METH_VARARGS, nullptr},
+constexpr std::array<PyMethodDef, 8> methods = {{{"acquire", peer_request<api::Acquire>, METH_VARARGS, nullptr},
                                                  {"peer_request", peer_request<api::Peer>, METH_VARARGS, nullptr},
-                                                 {"peer_receipt", peer_receipt, METH_VARARGS, nullptr},
+                                                 {"post_event", peer_request<api::PostEvent>, METH_VARARGS, nullptr},
+                                                 {"event_receipt", peer_receipt<api::PostEvent>, METH_VARARGS, nullptr},
+                                                 {"peer_receipt", peer_receipt<api::Peer>, METH_VARARGS, nullptr},
                                                  {"unpack", unpack, METH_O, nullptr},
                                                  {"respond", respond, METH_VARARGS, nullptr},
                                                  {nullptr, nullptr, 0, nullptr}}};

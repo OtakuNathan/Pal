@@ -12,6 +12,28 @@ struct TransferId {
         return attachment && serial && attachment == peer.attachment && serial == peer.serial;
     }
 };
+// Decode only methods exported in this direction. Do not advance the
+// caller's watermark until the entire frame and its grant have passed.
+template <class... Methods>
+wire::result<Request> incoming(wire::view bytes, Id attachment, Id watermark) noexcept {
+    static_assert(sizeof...(Methods) > 0);
+    rpc::envelope frame;
+    auto code = rpc::read_envelope(bytes, rpc::request_magic, frame, limits);
+    if (code != wire::errc::ok)
+        return {code, {}};
+    constexpr auto table = Interface<Methods...>::entries;
+    for (auto it = table.begin(); it != table.end(); ++it) {
+        if (frame.method_id != it->descriptor.method)
+            continue;
+        auto decoded = it->unpack(frame);
+        if (!decoded)
+            return decoded;
+        if (decoded.value.attachment != attachment || decoded.value.serial <= watermark)
+            return {wire::errc::invalid_value, {}};
+        return decoded;
+    }
+    return {wire::errc::incompatible_schema, {}};
+}
 struct Failure {
     int system;
     wire::errc protocol;
