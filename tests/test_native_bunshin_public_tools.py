@@ -387,12 +387,19 @@ def test_reload_rebinds_notifications_and_refuses_withdrawal_with_open_card(edit
         server.server_close()
 
 
-def _deliver_external_note(root, client, *, file=False, card=False):
+def _deliver_external_note(root, client, *, file=False, card=False, at_fence=False):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
         peer.settimeout(15)
         peer.connect(str(root / "pal.sock"))
         with peer.makefile("rb") as stream:
             peer.sendall(pack_sidecar_message(dict(type="user_message", request_id="req-1", text="Prepare a note.", attachments=[])))
+            if at_fence:
+                frames = []
+                while not frames or frames[-1]["type"] != "llm_done":
+                    frames.append(read_sidecar_message_sync(stream))
+                    assert frames[-1]["type"] not in {"error", "llm_error"}, frames
+                assert any(f.get("text") == "Observation complete" for f in frames)
+                return frames
             frames = []
             while not frames or frames[-1]["type"] not in {"done", "llm_done", "error"}:
                 frames.append(read_sidecar_message_sync(stream))
@@ -524,7 +531,7 @@ def _check_task_memory(root, store, *, stale, invalid=False):
         ]
 
 
-@pytest.mark.parametrize("scenario", ["queries", "rollback", "submit", "control", "product", "small_window", "notify", "notify_card", "notify_file", "telegram", "telegram_rebind", "telegram_memory", "telegram_memory_stale", "telegram_memory_invalid", "telegram_card", "telegram_lost", "telegram_file", "telegram_file_lost", "telegram_scheduled", "telegram_scheduled_ack"])
+@pytest.mark.parametrize("scenario", ["queries", "rollback", "submit", "control", "product", "small_window", "notify", "notify_card", "notify_file", "notify_fence", "telegram", "telegram_rebind", "telegram_memory", "telegram_memory_stale", "telegram_memory_invalid", "telegram_card", "telegram_lost", "telegram_file", "telegram_file_lost", "telegram_scheduled", "telegram_scheduled_ack"])
 def test_installed_resident_owns_declared_manager(scenario):
     from pal.bunshin.ipc import BunshinManagerClient
 
@@ -550,7 +557,7 @@ def test_installed_resident_owns_declared_manager(scenario):
     invalid = scenario.endswith("_invalid")
     file = "_file" in scenario
     lost = scenario.endswith("_lost")
-    submission = (telegram and not scheduled) or scenario in {"submit", "control", "product", "notify", "notify_card", "notify_file"}
+    submission = (telegram and not scheduled) or scenario in {"submit", "control", "product", "notify", "notify_card", "notify_file", "notify_fence"}
 
     def respond(req):
         requests.append(req)
@@ -563,6 +570,19 @@ def test_installed_resident_owns_declared_manager(scenario):
                     "goal": "Write a note", "execution_mode": "direct", "result_recipient": "channel" if scenario not in {"submit", "control", "product"} else "resident",
                     "role_overrides": {"implementation": None}, "task_spec": {"objective": "Write a note"},
                 })])
+            if scenario == "notify_fence" and len(requests) == 2:
+                service, workflow_id = _submit_product(private, client)
+                _verify_primary(service, workflow_id)
+                inbox = root / "sidecars/.inbox/background-inbox.sqlite3"
+                deadline = time.monotonic() + 6
+                while True:
+                    if inbox.exists():
+                        with sqlite3.connect(inbox) as conn:
+                            if conn.execute("SELECT COUNT(*) FROM results WHERE delivery_status='delivered'").fetchone()[0]:
+                                break
+                    assert time.monotonic() < deadline
+                    time.sleep(.04)
+                return _tool_calls_reply("check", [("catalog", "call_tool", {"alias": "read_bunshin_catalog", "arguments": {}})])
             if rebind and len(requests) == 2:
                 return _tool_calls_reply("rebind", [("change", "call_tool", {
                     "alias": "rebind_bunshin_task_delivery",
@@ -599,6 +619,9 @@ def test_installed_resident_owns_declared_manager(scenario):
                 conn.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                              ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0,
                               "{}", "{}", "created", "original", None))
+            if scenario == "notify_fence":
+                config = root / "config.toml"
+                config.write_text(config.read_text().replace("request_timeout_seconds=3", "request_timeout_seconds=15"))
             private = root / "sidecars/bunshin"
             private.parent.mkdir(mode=0o700)
             private.mkdir(mode=0o700)
@@ -722,10 +745,17 @@ def test_installed_resident_owns_declared_manager(scenario):
                     frames = _send_socket_turn(root / "pal.sock", "List available profiles.")
                     assert not requests and "context capacity" in frames[-1]["error_text"]
                 elif submission:
-                    frames = (_deliver_external_note(root, client, file=file, card=scenario == "notify_card") if scenario.startswith("notify") else
+                    frames = (_deliver_external_note(root, client, file=file, card=scenario == "notify_card", at_fence=scenario == "notify_fence") if scenario.startswith("notify") else
                               _send_socket_turn(root / "pal.sock", "Create the research task with an external product."))
                     assert "Submission checked." in "".join(f.get("text") or "" for f in frames), frames
-                    if scenario in {"notify", "notify_file"}:
+                    if scenario == "notify_fence":
+                        assert len(requests) == 3
+                        assert "Observation complete" not in _message_texts(requests[1])
+                        assert _message_texts(requests[2]).count("Observation complete") == 1
+                        assert "Bunshin catalog:" in _message_texts(requests[2])
+                        with sqlite3.connect(root / "sidecars/.inbox/background-inbox.sqlite3") as conn:
+                            assert conn.execute("SELECT COUNT(*) FROM results WHERE consumed=1").fetchone()[0] == 1
+                    elif scenario in {"notify", "notify_file"}:
                         assert len(requests) == 4
                         for req in requests[2:]:
                             contents = _message_texts(req)

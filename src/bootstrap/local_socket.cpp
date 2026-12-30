@@ -807,7 +807,8 @@ public:
   }
   LocalDeliveryAdmission task_notice(channel::UserRoute route, std::string delivery_id, TaskContent content) noexcept {
     if(profile_ != SocketProfile::human || (phase_.state() != S::Reading && phase_.state() != S::Paused)) return {LocalDeliveryCode::wrong_route, {}};
-    if(reserved()) return {LocalDeliveryCode::busy, {}};
+    // A task notification owns a distinct request and only starts on an idle
+    // outbox. The active turn retains its route and terminal queue credit.
     auto parsed = ir::parse_json(std::exchange(route.reply_target, {}));
     auto* target = std::get_if<Json>(&parsed);
     if(!target || !target->is_object()) return {LocalDeliveryCode::wrong_route, {}};

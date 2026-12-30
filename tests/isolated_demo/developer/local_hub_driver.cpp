@@ -361,7 +361,9 @@ void task_notices() {
   auto route = message.envelope.route;
   auto target = owner.user_route(route, "fixture", "resident", true);
   assert(target);
-  assert(owner.task_notice(*target, "d1", "wait").code == b::LocalDeliveryCode::busy);
+  auto concurrent = owner.task_notice(*target, "concurrent", "during the model round");
+  assert(concurrent.accepted() && concurrent.route.scope == route.scope && concurrent.route.request != route.request);
+  assert(!drain(&loop.loop, &owner, fd, concurrent).empty());
   drain(&loop.loop, &owner, fd, owner.deliver(route, "fixture", {c::MessageEnd{}}));
   auto wrong = *target;
   wrong.scope += "other";
