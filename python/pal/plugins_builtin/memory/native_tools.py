@@ -52,7 +52,7 @@ def _require_resident_root(runtime_root: Path) -> None:
         raise ValueError("resident memory is not a role capability")
 
 
-PAL_TOOL_FACET_API = 2
+PAL_TOOL_FACET_API = 3
 
 
 def register_native_tools(

@@ -314,7 +314,7 @@ def _shell_custody(_result: CapabilityResult) -> FacetDeliveryHandle:
     return FacetDeliveryHandle(commit=lambda: True, abort=lambda: None)
 
 
-PAL_TOOL_FACET_API = 2
+PAL_TOOL_FACET_API = 3
 
 
 def register_native_tools(

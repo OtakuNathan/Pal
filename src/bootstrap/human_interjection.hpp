@@ -1,4 +1,5 @@
 #pragma once
+#include "../execution/observation_receipt.hpp"
 #include <lease/lease.hpp>
 #include <pal_native/prompt_ir.hpp>
 #include "../include/pal_native/resident_slot.hpp"
@@ -12,7 +13,7 @@ class HumanInterjection {
     using Self = HumanInterjection;
     struct Operations {
         bool (*publish)(Self*, std::vector<std::string>) noexcept;
-        bool (*observe)(Self*, std::string, std::optional<ir::SnapshotRef>) noexcept;
+        bool (*observe)(Self*, std::string, execution::ObservationCapture) noexcept;
         void (*admitted)(Self*, std::string) noexcept;
     };
     Operations const* const ops_;
@@ -32,7 +33,7 @@ class HumanInterjection {
     bool publish(std::vector<std::string> messages) noexcept {
         return ops_->publish(this, transfer::move(messages));
     }
-    bool observe(std::string body, std::optional<ir::SnapshotRef> capture) noexcept {
+    bool observe(std::string body, execution::ObservationCapture capture) noexcept {
         return ops_->observe(this, transfer::move(body), transfer::move(capture));
     }
     void admitted(std::string id) noexcept {

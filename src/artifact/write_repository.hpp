@@ -75,10 +75,10 @@ class WriteOwner final {
         sqlite::Database db(raw);
         if (code != SQLITE_OK)
             return WriteReceipt{Code::storage, code};
-        if ((code = sqlite3_busy_timeout(raw, 5000)) != SQLITE_OK)
+        if (code = sqlite3_busy_timeout(raw, 5000); code != SQLITE_OK)
             return WriteReceipt{Code::storage, code};
-        if ((code = sqlite3_exec(raw, "PRAGMA foreign_keys=ON", nullptr, nullptr, nullptr)) !=
-            SQLITE_OK)
+        if (code = sqlite3_exec(raw, "PRAGMA foreign_keys=ON", nullptr, nullptr, nullptr);
+            code != SQLITE_OK)
             return WriteReceipt{Code::storage, code};
         return db;
     }
@@ -108,10 +108,10 @@ class WriteOwner final {
             if (code != SQLITE_OK)
                 return {Code::storage, code};
         }
-        if ((code = sqlite3_step(raw)) != SQLITE_DONE)
+        if (code = sqlite3_step(raw); code != SQLITE_DONE)
             return {Code::storage, code};
         auto count = sqlite3_changes64(db);
-        if ((code = sqlite3_finalize(stmt.release())) != SQLITE_OK)
+        if (code = sqlite3_finalize(stmt.release()); code != SQLITE_OK)
             return {Code::storage, code};
         return {Code::ok, SQLITE_OK, SQLITE_OK, Extent::not_applied, count};
     }
@@ -367,7 +367,7 @@ class WriteOwner final {
         auto result = apply(db->get(), op, transfer::move(value), transfer::move(timestamp));
         if (result.code != Code::ok)
             return rollback(db->get(), transfer::move(result), false);
-        if ((code = sqlite3_exec(db->get(), "COMMIT", nullptr, nullptr, nullptr)) != SQLITE_OK)
+        if (code = sqlite3_exec(db->get(), "COMMIT", nullptr, nullptr, nullptr); code != SQLITE_OK)
             return rollback(db->get(), {Code::storage, code}, true);
         result.extent = Extent::committed;
         return result;

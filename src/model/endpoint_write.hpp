@@ -15,7 +15,7 @@ template <class Stage, class Fault> class OfflineWrite {
         db_.reset(raw);
         if (code != SQLITE_OK)
             return Fault{Stage::open, settings::detail::sqlite_failure(code)};
-        if ((code = sqlite3_busy_timeout(raw, 5000)) != SQLITE_OK)
+        if (code = sqlite3_busy_timeout(raw, 5000); code != SQLITE_OK)
             return Fault{Stage::open, settings::detail::sqlite_failure(code)};
         if (sqlite3_exec(raw, "PRAGMA foreign_keys=ON", nullptr, nullptr, nullptr) != SQLITE_OK)
             return Fault{Stage::open,

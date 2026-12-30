@@ -12,7 +12,8 @@ struct Buffer {
     std::size_t size = 0, capacity = 0;
     void clear() noexcept {
         bytes.reset();
-        size = capacity = 0;
+        capacity = 0;
+        size = 0;
     }
     void take(Buffer* from) noexcept {
         bytes.reset(from->bytes.release());

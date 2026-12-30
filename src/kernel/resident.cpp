@@ -2580,7 +2580,9 @@ class Resident::State {
             else
                 retire_due_callback(std::get<DueTimer>(item).identity);
         }
-        sources_dirty_ = sources_more_ = unscanned_users_possible_ = false;
+        unscanned_users_possible_ = false;
+        sources_more_ = false;
+        sources_dirty_ = false;
     }
 
     // ---- deadline ownership, only on the resident owner loop ----

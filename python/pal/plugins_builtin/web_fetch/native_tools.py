@@ -108,7 +108,7 @@ class _Browser(WebFetchIntrospectionProvider):
         )
 
 
-PAL_TOOL_FACET_API = 2
+PAL_TOOL_FACET_API = 3
 
 
 def register_native_tools(register: FacetRegister, runtime_root: Path,

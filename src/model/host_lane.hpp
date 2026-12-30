@@ -3586,7 +3586,8 @@ class ModelHostState {
         }
         auto limits = context->second;
         auto retained = (*transfer::move(context)).first;
-        retained.guard.check_route = retained.guard.check_payload = true;
+        retained.guard.check_payload = true;
+        retained.guard.check_route = true;
         limits.verify = false;
         prepare_owned_successor(
             {input.attempt, std::exchange(input.mount, {}), std::exchange(retained.scope, {}),

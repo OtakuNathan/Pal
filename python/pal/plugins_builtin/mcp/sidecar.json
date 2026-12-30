@@ -871,5 +871,6 @@
     ]
   ],
   "continuous": true,
-  "projection": true
+  "projection": true,
+  "tool_result_api": 3
 }

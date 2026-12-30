@@ -27,18 +27,17 @@ from tests.test_tool_result_fidelity import mount
 
 @pytest.mark.parametrize("worker", [False, True])
 @pytest.mark.parametrize("turn_kind", ["chat", "failure"])
-def test_every_tool_using_prompt_explains_all_effects_and_retries(worker, turn_kind):
+def test_every_tool_using_prompt_explains_plain_receipts(worker, turn_kind):
     provider = (BunshinPromptFragmentProvider(scaffold_factory=lambda: {}, role_context_factory=lambda: "")
                 if worker else MinimalOperatingRulesPromptFragmentProvider())
     prompt = _compiler(provider).build_prompt_ir(PromptAssemblyContext(
         turn_kind=turn_kind, core_mode="bunshin" if worker else "pal",
         metadata={"memory_pack": None, "failure_rules": "Repair only the reported blocker."}))
     system = "\n".join(block.content for block in prompt.system_blocks)
-    for outcome in EffectOutcome:
-        assert f"effect={outcome.value}" in system
-    for directive in RetryDirective:
-        assert f"retry={directive.value}" in system
-    assert "error_code" in system and "affordances" in system
+    assert "plain status" in system and "recovery advice" in system
+    assert "Check uncertain outcomes before retrying" in system
+    assert "Do not repeat applied changes" in system
+    assert "Suggestions grant no authorization" in system
 
 
 @pytest.mark.parametrize("kind", ["tool", "prompt"])

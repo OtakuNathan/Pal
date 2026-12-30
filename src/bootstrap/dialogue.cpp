@@ -63,16 +63,34 @@ DialogueFault fault(DialogueCode code) {
 template <class T> DialogueFault fault(DialogueCode code, T evidence) {
     return {code, DialogueEvidence(transfer::move(evidence))};
 }
-ir::Json observation_metadata(std::optional<ir::SnapshotRef> const* ref) {
-    if (!*ref)
-        return ir::Json::object();
-    ir::Json item = {{"snapshot_id", (*ref)->snapshot_id},
-                     {"path", (*ref)->path},
-                     {"digest", (*ref)->digest},
-                     {"size_bytes", (*ref)->size_bytes},
-                     {"origin_call_id", (*ref)->origin_call_id},
-                     {"coverage", (*ref)->coverage}};
-    return {{"result_snapshots", ir::Json::array({transfer::move(item)})}};
+ir::Json observation_payload(std::string id, std::string text,
+                             execution::ObservationCapture* capture) {
+    auto parts = ir::Json::array({{{"kind", "text"}, {"text", transfer::move(text)}}});
+    auto metadata = ir::Json::object();
+    if (*capture) {
+        for (auto part : transfer::Drain{std::exchange((*capture)->parts, {})})
+            parts.push_back({{"kind", "text"}, {"text", transfer::move(part)}});
+        for (auto ref = (*capture)->snapshots.begin(); ref != (*capture)->snapshots.end(); ++ref)
+            metadata["result_snapshots"].push_back({{"snapshot_id", ref->snapshot_id},
+                                                    {"path", ref->path},
+                                                    {"digest", ref->digest},
+                                                    {"size_bytes", ref->size_bytes},
+                                                    {"origin_call_id", ref->origin_call_id},
+                                                    {"coverage", ref->coverage}});
+    }
+    return {{"role", "user"},
+            {"parts", transfer::move(parts)},
+            {"state", "complete"},
+            {"message_id", transfer::move(id)},
+            {"semantic_kind", "runtime_context_artifact"},
+            {"prompt_region", "active_history"},
+            {"metadata", transfer::move(metadata)},
+            {"replay", nullptr}};
+}
+void collect_observation(std::vector<ir::SnapshotRef>* out, execution::ObservationCapture capture) {
+    if (capture)
+        for (auto ref : transfer::Drain{std::exchange(capture->snapshots, {})})
+            out->push_back(transfer::move(ref));
 }
 DialogueFault history_fault(h::TableOutcome value) {
     return fault(DialogueCode::history, value);
@@ -1172,11 +1190,13 @@ class DialogueOwner::Impl {
                 turn->input.human_body
                     ? h::IngressMessage{h::IngressParts{
                           turn->input.message, std::exchange(turn->input.human_body, {}).value()}}
+                : turn->input.observation_capture
+                    ? h::IngressMessage{observation_payload(turn->input.message,
+                                                            std::exchange(turn->input.text, {}),
+                                                            &turn->input.observation_capture)
+                                            .dump()}
                     : h::IngressMessage{h::IngressText{
-                          turn->input.message, std::exchange(turn->input.text, {}),
-                          turn->input.observation_capture
-                              ? observation_metadata(&turn->input.observation_capture).dump()
-                              : "{}",
+                          turn->input.message, std::exchange(turn->input.text, {}), "{}",
                           observation ? "runtime_context_artifact" : "user_request"}};
             turn->input.human_body.reset();
             // A source timestamp marks a human contribution in the conversation
@@ -4124,8 +4144,7 @@ class DialogueOwner::Impl {
             turn, settings_bound_ && effort_route_ ? &*effort_route_ : nullptr, &observed_effort_);
         if (!opening.outcome)
             return fail_before_stream(history_fault(opening.outcome));
-        if (turn->input.observation_capture)
-            turn->captures.push_back(std::exchange(turn->input.observation_capture, {}).value());
+        collect_observation(&turn->captures, std::exchange(turn->input.observation_capture, {}));
         turn->record = true;
         turn->report.history_opened = true;
         turn->active.value = opening.token.value;
@@ -4390,16 +4409,8 @@ class DialogueOwner::Impl {
             if (value->observation) {
                 if (!at_fence || values.size() != 1 || value->text.empty())
                     return fault(DialogueCode::invalid);
-                ir::Json payload = {
-                    {"role", "user"},
-                    {"parts", ir::Json::array(
-                                  {{{"kind", "text"}, {"text", std::exchange(value->text, {})}}})},
-                    {"state", "complete"},
-                    {"message_id", std::exchange(value->message, {})},
-                    {"semantic_kind", "runtime_context_artifact"},
-                    {"prompt_region", "active_history"},
-                    {"metadata", observation_metadata(&value->capture)},
-                    {"replay", nullptr}};
+                auto payload = observation_payload(std::exchange(value->message, {}),
+                                                   std::exchange(value->text, {}), &value->capture);
                 observation.emplace(h::ContextAppend{h::ContextAppendKind::user,
                                                      {{payload.dump()}},
                                                      {},
@@ -4418,8 +4429,8 @@ class DialogueOwner::Impl {
         if (!result.outcome)
             return history_fault(result.outcome);
         if (result.changed) {
-            if (was_observation && values.front().capture)
-                turn_->captures.push_back(std::exchange(values.front().capture, {}).value());
+            if (was_observation)
+                collect_observation(&turn_->captures, std::exchange(values.front().capture, {}));
             turn_->active.value = result.token.value;
             turn_->clarified = true;
         }

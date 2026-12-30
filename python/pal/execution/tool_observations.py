@@ -10,10 +10,22 @@ from collections import deque
 import socket
 import threading
 import uuid
-from typing import Callable, Awaitable
+from typing import Callable, Awaitable, NamedTuple
 
 Route = tuple[str, str, str, str]
-Packet = tuple[str, str, str, str, str, str, str]
+
+
+class ObservationItem(NamedTuple):
+    """One independent body, character budget and bounded delivery guidance."""
+    text: str
+    max_output_chars: int
+    prefix: str = ""
+
+
+Part = str | ObservationItem
+Submission = str | list[Part] | tuple[Part, ...]
+Content = str | tuple[Part, ...]
+Packet = tuple[str, str, Content, str, str, str, str]
 # Transport limits only. Execution owns the much smaller model preview.
 _MAX_PACKET_BYTES = 16 * 1024 * 1024
 _MAX_QUEUED_BYTES = 64 * 1024 * 1024
@@ -32,15 +44,31 @@ class ToolObservations:
         self.claimed: str | None = None
         self.closed = False
 
-    def bind(self, route: Route) -> Callable[[str], Awaitable[int]]:
-        async def submit(text: str) -> int:
-            if not text or "\0" in text:
-                raise ValueError("invalid tool observation")
-            size = len(text.encode())
+    def bind(self, route: Route) -> Callable[[Submission], Awaitable[int]]:
+        async def submit(text: Submission) -> int:
+            if isinstance(text, str):
+                items: tuple[Part, ...] = (text,)
+            elif isinstance(text, (list, tuple)) and 1 <= len(text) <= 64:
+                items = tuple(text)
+            else:
+                raise ValueError("expected 1–64 tool observations")
+            size = 0
+            for item in items:
+                if isinstance(item, ObservationItem):
+                    body, limit, prefix = item
+                    if type(limit) is not int or not 0 < limit < 2**64:
+                        raise ValueError("invalid observation character budget")
+                    if not isinstance(prefix, str) or "\0" in prefix or len(prefix.encode()) > 16 * 1024:
+                        raise ValueError("invalid observation prefix")
+                else:
+                    body, prefix = item, ""
+                if not isinstance(body, str) or "\0" in body or not (body or prefix):
+                    raise ValueError("invalid tool observation")
+                size += len(body.encode()) + len(prefix.encode())
             if size > _MAX_PACKET_BYTES:
                 raise ValueError("tool observation exceeds the 16 MiB Portal limit")
             claim = uuid.uuid4().hex
-            packet = (claim, "tool-" + claim, text, *route)
+            packet: Packet = (claim, "tool-" + claim, items[0] if len(items) == 1 and isinstance(items[0], str) else items, *route)
             receipt = asyncio.get_running_loop().create_future()
             with self.lock:
                 if self.closed or len(self.receipts) >= 64 or self.queued_bytes + size > _MAX_QUEUED_BYTES:

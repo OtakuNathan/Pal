@@ -33,7 +33,7 @@ class _MutationDeclaration:
         raise RuntimeError("Memory tools require a resident provider binding")
 
 
-PAL_TOOL_FACET_API = 2
+PAL_TOOL_FACET_API = 3
 
 
 def register_native_tools(

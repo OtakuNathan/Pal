@@ -139,8 +139,8 @@ If a refined search or domain check still finds no match, stop and
 report the gap.
 
 Follow retry directives. A failed call can still change state.
-For effect=applied, never repeat applied items. For effect=unknown,
-check actual state before retrying. Use hints only when use_when fits.
+Never repeat applied items. If an outcome is uncertain,
+check actual state before retrying. Use hints only when their conditions apply.
 
 Group tool calls when their arguments and execution decisions are
 already known. Wait for earlier results when they determine whether

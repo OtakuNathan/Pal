@@ -33,10 +33,13 @@ using Inspection = std::variant<Observed, Fault>;
         return Fault{code};
     int at = 1;
     for (auto id = ids.begin(); id != ids.end(); ++id)
-        if ((code = sqlite::bind_text(stmt, at++, *id)) != SQLITE_OK)
+        if (code = sqlite::bind_text(stmt, at++, *id); code != SQLITE_OK)
             return Fault{code};
     Observed result;
-    while ((code = sqlite3_step(stmt)) == SQLITE_ROW) {
+    for (;;) {
+        code = sqlite3_step(stmt);
+        if (code != SQLITE_ROW)
+            break;
         auto id = sqlite::column_text(stmt, 0), kind = sqlite::column_text(stmt, 1);
         if (!id.valid || !id.value || !valid_identity(*id.value) || result.contains(*id.value))
             return Fault{SQLITE_MISMATCH};
@@ -50,9 +53,9 @@ using Inspection = std::variant<Observed, Fault>;
     }
     if (code != SQLITE_DONE)
         return Fault{code};
-    if ((code = sqlite3_finalize(query.release())) != SQLITE_OK)
+    if (code = sqlite3_finalize(query.release()); code != SQLITE_OK)
         return Fault{code};
-    if ((code = sqlite3_close(raw)) != SQLITE_OK)
+    if (code = sqlite3_close(raw); code != SQLITE_OK)
         return Fault{code};
     (void)db.release();
     return result;

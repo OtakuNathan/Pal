@@ -58,7 +58,10 @@ inline bool collect(sqlite3* data, sqlite3* catalog, RefreshBatch* batch) noexce
     if (code != SQLITE_OK || sqlite3_bind_int(raw, 1, batch->request.retry_failed) != SQLITE_OK ||
         sqlite3_bind_int64(raw, 2, batch->request.limit) != SQLITE_OK)
         return false;
-    while ((code = sqlite3_step(raw)) == SQLITE_ROW) {
+    for (;;) {
+        code = sqlite3_step(raw);
+        if (code != SQLITE_ROW)
+            break;
         auto id = db::text_column(raw, 0), doc = db::text_column(raw, 1),
              text = db::text_column(raw, 2), status = db::text_column(raw, 3),
              sig = db::text_column(raw, 4);
@@ -92,7 +95,7 @@ inline std::optional<bool> matches(sqlite3* data, sqlite3* catalog, RefreshRow c
         sqlite::bind_text(raw, 2, id->provider) || sqlite::bind_text(raw, 3, id->model) ||
         sqlite::bind_optional(raw, 4, id->revision) || sqlite::bind_text(raw, 5, id->processing))
         return {};
-    if ((code = sqlite3_step(raw)) == SQLITE_DONE)
+    if (code = sqlite3_step(raw); code == SQLITE_DONE)
         return false;
     if (code != SQLITE_ROW)
         return {};

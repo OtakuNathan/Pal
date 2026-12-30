@@ -32,7 +32,7 @@ configured_local_endpoint(std::string root, std::vector<ExternalChannelKind> ext
     sqlite::Database db(raw);
     if (code != SQLITE_OK)
         return LocalSelectionFailure{C::storage, code};
-    if ((code = sqlite3_exec(raw, "BEGIN", nullptr, nullptr, nullptr)) != SQLITE_OK)
+    if (code = sqlite3_exec(raw, "BEGIN", nullptr, nullptr, nullptr); code != SQLITE_OK)
         return LocalSelectionFailure{C::storage, code};
     auto inventory = configuration::read(raw);
     if (auto* failure = std::get_if<configuration::Fault>(&inventory))
@@ -224,8 +224,11 @@ configured_local_endpoint(std::string root, std::vector<ExternalChannelKind> ext
                                   "SELECT binding_key FROM channel_endpoints WHERE endpoint_id=?1",
                                   -1, &statement, nullptr);
         sqlite::Statement query(statement);
-        if (code != SQLITE_OK || (code = sqlite::bind_text(statement, 1, row.id)) != SQLITE_OK ||
-            (code = sqlite3_step(statement)) != SQLITE_ROW)
+        if (code != SQLITE_OK)
+            return LocalSelectionFailure{C::storage, code};
+        if (code = sqlite::bind_text(statement, 1, row.id); code != SQLITE_OK)
+            return LocalSelectionFailure{C::storage, code};
+        if (code = sqlite3_step(statement); code != SQLITE_ROW)
             return LocalSelectionFailure{C::storage, code};
         auto binding = sqlite::column_text(statement, 0);
         if (!binding.valid || !binding.value)
@@ -238,9 +241,9 @@ configured_local_endpoint(std::string root, std::vector<ExternalChannelKind> ext
         }
         if (row.kind == "null" && *binding.value != "/dev/null")
             return LocalSelectionFailure{C::binding};
-        if ((code = sqlite3_step(statement)) != SQLITE_DONE)
+        if (code = sqlite3_step(statement); code != SQLITE_DONE)
             return LocalSelectionFailure{C::storage, code};
-        if ((code = sqlite3_finalize(query.release())) != SQLITE_OK)
+        if (code = sqlite3_finalize(query.release()); code != SQLITE_OK)
             return LocalSelectionFailure{C::storage, code};
         if (row.kind == "socket")
             selected.sockets.push_back({root, std::exchange(row.id, {}),
@@ -262,10 +265,10 @@ configured_local_endpoint(std::string root, std::vector<ExternalChannelKind> ext
     if (std::ranges::none_of(selected.sockets, &LocalSocketDeclaration::opens) &&
         std::ranges::none_of(selected.external, &ExternalChannelDeclaration::opens))
         return LocalSelectionFailure{C::missing};
-    if ((code = sqlite3_exec(raw, "COMMIT", nullptr, nullptr, nullptr)) != SQLITE_OK)
+    if (code = sqlite3_exec(raw, "COMMIT", nullptr, nullptr, nullptr); code != SQLITE_OK)
         return LocalSelectionFailure{C::storage, code};
     auto* closing = db.release();
-    if ((code = sqlite3_close(closing)) != SQLITE_OK) {
+    if (code = sqlite3_close(closing); code != SQLITE_OK) {
         sqlite3_close_v2(closing);
         return LocalSelectionFailure{C::storage, code};
     }

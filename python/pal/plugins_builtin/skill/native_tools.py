@@ -37,7 +37,7 @@ def _deny_approval(descriptor: FacetToolDescriptor, args: dict[str, Any], ctx: d
     return False
 
 
-PAL_TOOL_FACET_API = 2
+PAL_TOOL_FACET_API = 3
 
 
 def register_native_tools(

@@ -90,7 +90,7 @@ struct ObservationOpening {
     std::string binding, text;
     std::optional<channel::UserRoute> route;
     channel::TaskDestinations destinations{};
-    std::optional<ir::SnapshotRef> capture{};
+    execution::ObservationCapture capture{};
 };
 class DialogueTextSink {
     using Self = DialogueTextSink;

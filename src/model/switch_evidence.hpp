@@ -101,7 +101,10 @@ inline std::optional<Edges> load(sqlite3* settings, HostEndpointPolicyInventory 
     sqlite::Statement stmt(raw);
     if (rc != SQLITE_OK)
         return {};
-    while ((rc = sqlite3_step(raw)) == SQLITE_ROW) {
+    for (;;) {
+        rc = sqlite3_step(raw);
+        if (rc != SQLITE_ROW)
+            break;
         auto a = sqlite::column_text(raw, 0), b = sqlite::column_text(raw, 1),
              cap = sqlite::column_text(raw, 2), data = sqlite::column_text(raw, 3);
         if (!a.value || !b.value || !cap.value || !data.value)

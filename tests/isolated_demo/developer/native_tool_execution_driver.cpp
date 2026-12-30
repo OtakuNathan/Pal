@@ -1221,7 +1221,7 @@ void test_async_facet_worker_delivery_and_truncation(std::string lib_dir) {
                                            {"cf-fail", "big_facet", "{}"},
                                            {"cf-hint", "big_facet", "{\"page\":2}"}});
         CHECK(body.find("workspace_root") != std::string::npos &&
-              body.find("reconcile_first") != std::string::npos &&
+              body.find("Outcome unconfirmed") != std::string::npos &&
               body.find("Inspect the workspace before retrying.") != std::string::npos &&
               body.find("Read the next page.") != std::string::npos);
         auto advice = body.find("Inspect the workspace before retrying.");
@@ -1237,23 +1237,16 @@ void test_async_facet_worker_delivery_and_truncation(std::string lib_dir) {
             auto parts = message["content"];
             CHECK(parts.is_array() && parts.size() == 1 && parts[0]["text"].is_string());
             auto content = parts[0]["text"].get<std::string>();
-            constexpr std::string_view marker = "\n\nTool result metadata: ";
-            auto pos = content.find(marker);
-            if (pos == std::string::npos)
-                continue;
-            CHECK((content.find(marker, pos + 1) == std::string::npos));
-            auto meta = ir::Json::parse(content.substr(pos + marker.size()), nullptr, false);
-            CHECK(meta.is_object());
-            if (meta.contains("next_tool_hints")) {
+            CHECK(content.find("Tool result metadata:") == std::string::npos);
+            if (content.find("\n\nNext:") != std::string::npos) {
                 ++hints;
-                CHECK(message["tool_call_id"] == "cf1" && meta["details"]["page"] == 1 &&
-                      meta["next_tool_hints"][0]["name"] == "inspect");
-                CHECK(meta["next_tool_hints"].size() == 1);
+                CHECK(message["tool_call_id"] == "cf1" &&
+                      content.find("page: 1") != std::string::npos);
                 CHECK(
-                    (meta["next_tool_hints"][0]["signature"] ==
-                     R"hint(call_tool(name="inspect", args={path: string, limit?: integer}))hint"));
-                CHECK((content.substr(0, pos).find("[truncated by native execution]") !=
-                       std::string::npos));
+                    content.find(
+                        R"hint(call_tool(name="inspect", args={path: string, limit?: integer}))hint") !=
+                    std::string::npos);
+                CHECK(content.find("[truncated by native execution]") != std::string::npos);
             }
         }
         CHECK(hints == 1);
@@ -2312,7 +2305,10 @@ struct RankQuery {
                   result.receipt->kind == b::InvocationKind::rejected);
             CHECK(result.receipt->effect == ir::Effect::not_started &&
                   result.receipt->retry == ex::Retry::correct_input);
-            auto body = take<ir::Json>(ir::parse_json(result.result.value.content),
+            CHECK(result.result.value.content.starts_with("[invalid_arguments]") &&
+                  result.result.value.content.find(expected) != std::string::npos);
+            CHECK(result.result.structured_json.has_value());
+            auto body = take<ir::Json>(ir::parse_json(*result.result.structured_json),
                                        std::source_location::current());
             CHECK(body["error"]["code"] == "invalid_arguments");
             CHECK(body["error"]["message"].get<std::string>().find(expected) != std::string::npos);
@@ -2500,10 +2496,10 @@ void test_invocation_failures() {
                                         : argument ? Retry::correct_input
                                                    : Retry::do_not_retry));
         CHECK(reply->status == (started || argument ? "error" : "rejected"));
-        CHECK(reply->content == reply->structured_json);
+        CHECK(reply->content.empty());
         auto guidance = nlohmann::json::parse(reply->model_metadata_json, nullptr, false);
         CHECK(guidance.is_object() && !guidance["recovery"].empty());
-        auto parsed = nlohmann::json::parse(reply->content, nullptr, false);
+        auto parsed = nlohmann::json::parse(reply->structured_json, nullptr, false);
         CHECK(parsed.is_object() && parsed["ok"] == false &&
               parsed["error"]["code"] == (name == "policy_denied" ? "approval_denied" : name));
         CHECK(parsed["error"]["retry"] == (started    ? "reconcile_first"
@@ -2511,7 +2507,7 @@ void test_invocation_failures() {
                                                       : "do_not_retry"));
         if (name == "handler_error")
             CHECK((
-                reply->content ==
+                reply->structured_json ==
                 R"({"ok": false, "error": {"code": "handler_error", "message": "a\n\"\u6587", "retry": "reconcile_first"}})"));
     }
     CHECK((!b::invocation_failure("approval_approved", "provider", "")));

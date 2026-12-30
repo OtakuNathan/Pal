@@ -49,7 +49,10 @@ inline bool valid_identity(std::string_view value) noexcept {
     if (code != SQLITE_OK)
         return Fault{code};
     Inventory rows;
-    while ((code = sqlite3_step(raw)) == SQLITE_ROW) {
+    for (;;) {
+        code = sqlite3_step(raw);
+        if (code != SQLITE_ROW)
+            break;
         if (rows.size() >= 65536)
             return Fault{SQLITE_TOOBIG};
         auto id = sqlite::column_text(raw, 0), kind = sqlite::column_text(raw, 1);
@@ -65,7 +68,7 @@ inline bool valid_identity(std::string_view value) noexcept {
     }
     if (code != SQLITE_DONE)
         return Fault{code};
-    if ((code = sqlite3_finalize(query.release())) != SQLITE_OK)
+    if (code = sqlite3_finalize(query.release()); code != SQLITE_OK)
         return Fault{code};
     return rows;
 }
@@ -82,7 +85,7 @@ inline bool valid_identity(std::string_view value) noexcept {
     if (auto* failure = std::get_if<Fault>(&result))
         return *failure;
     auto* closing = db.release();
-    if ((code = sqlite3_close(closing)) != SQLITE_OK) {
+    if (code = sqlite3_close(closing); code != SQLITE_OK) {
         sqlite3_close_v2(closing);
         return Fault{code};
     }

@@ -115,7 +115,7 @@ Keep private diagnostics, credentials and user content out of logs.
 
 * Missing discovery hint? Check the mounted generation, role and target
   schema first. Execution compiles `next_tool_hints` into unbound signatures.
-  L1 adds them to Tool result metadata on the first retained success of the
+  History appends their text on the first retained success of the
   source alias. Failure never consumes this opportunity. Rollback or Compact
   restores it only when the last supporting success leaves L1. Do not clear
   live history to test this. Keep the frozen model tool surface stable.
@@ -697,6 +697,31 @@ serves `pal.sidecar.v1` over Portal. Execution routes admitted calls and
 owns result publication. Plugin Hub owns attachment and replacement.
 The language and implementation of an adapter stay private to its package.
 
+### Design the contract and the two result streams
+
+* **Contract — What can I do, and when should I use it?** Declare purpose,
+  use_when, do_not_use_when, prerequisites and input schema at registration.
+  Keep per-call state out of the description.
+* **Body — What result did I get?** Return business output in `content`.
+  JSON is fine when it is the requested data. Execution handles preview
+  limits and snapshots. A simple successful write can return "Done".
+* **Meta — What happened, and what can I do next?** Put short public status
+  and recovery instructions in `meta`. Report `effect` and `retry` through
+  their own fields so Execution can render them once. Leave meta empty
+  when the result needs no explanation.
+
+Only the body is clipped. Public guidance including actions has a 16 KiB
+UTF-8 limit. On `tool_meta_limit`, check the original effect before retrying
+and move bulky data to the body. Keep secrets and private diagnostics out
+of both streams. Both consume model context.
+
+Declare stable follow-ups with `next_tool_hints` where supported. Execution
+and History show them on the first retained success of the source alias.
+Include each new session ID, result-specific action or failure recovery
+on the call that needs it, even after an earlier success.
+
+### Runnable sidecar example
+
 For a read-only example create `plugins/community/demo/plugin.toml` with
 
 ```toml
@@ -733,8 +758,8 @@ service = Plugin("demo")
                             "required": ["section"], "additionalProperties": False})
 async def status(args):
     if args["section"] != "version":
-        return Result("Unknown demo section. Use section=version.", "not_started",
-                      ok=False, retry="correct_input")
+        return Result("Unknown demo section.", "not_started", ok=False,
+                      retry="correct_input", meta="Use section=version.")
     return Result("Demo version 1.", "none")
 
 
@@ -745,7 +770,8 @@ if __name__ == "__main__":
 Generate `sidecar.json` from `sidecar.py --describe` using the matching
 installed Python, the prefix's lib/pal-native on PYTHONPATH and a disposable
 PAL_PLUGIN_STATE directory. Check the command status and parse the output
-before packaging the three files together. Describe must be deterministic
+before packaging the three files together. Verify tool_result_api is 3 and
+the ordered declaration matches --describe. Describe must be deterministic
 and free of business effects. Builtins use scripts/render_plugin_contracts.py
 and scripts/render_sidecar_declarations.py with --check for drift.
 
@@ -801,7 +827,7 @@ Example `demo_native.py`:
 from pal.execution.native_tool_facet import FacetReceipt, FacetToolDescriptor, FacetToolOutcome
 from pal.shared.tool_outcomes import EffectOutcome, RetryDirective
 
-PAL_TOOL_FACET_API = 2
+PAL_TOOL_FACET_API = 3
 
 def register_native_tools(register, runtime_root, set_approval_policy):
     def describe(arguments, context):
@@ -832,10 +858,11 @@ def register_native_tools(register, runtime_root, set_approval_policy):
     ), details)
 ```
 
-Declare PAL_TOOL_FACET_API = 2 at module scope before registration.
+Declare PAL_TOOL_FACET_API = 3 at module scope before registration.
+Regenerate sidecar.json with the current SDK as above.
+An incompatible optional provider remains detached and dependents pause.
+Repair the package, reload it and verify a real receipt.
 Return FacetToolOutcome directly or use async def and await on the facet loop.
-Keep frozen descriptions focused on choosing the tool and preconditions.
-Explain parameters in the schema. Explain outcomes in the receipt.
 Group stable next_tool_hints once when most successes share the same
 follow-ups. Never list every possible branch. A completed shell command
 without a session offers no session controls. A later live session can
@@ -863,8 +890,9 @@ For an intact manual like inject_skill, declare context_purpose="prompt_context"
 on FacetToolDescriptor at registration. Return a short receipt and put the
 manual in FacetToolOutcome.contexts as FacetToolContext. The host publishes
 these as user messages after the batch. Keep their combined UTF-8 text within
-256 KiB per call or the entire injection fails. Ordinary tool output and
-session notifications use the standard 5,000-character output budget even in user messages.
+256 KiB per call or the entire injection fails. Ordinary tool previews default to 5,000 characters. Both Shell providers
+use run_shell.max_output_chars (default 8,192, capped at 40,000). Each
+background session keeps its own launch budget even in a batched notification.
 
 For each failed call, give the public cause in content and an accurate FacetReceipt.
 Put occurrence-specific instructions in model_metadata["recovery"] or provide a

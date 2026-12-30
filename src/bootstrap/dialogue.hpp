@@ -1,4 +1,5 @@
 #pragma once
+#include "../execution/observation_receipt.hpp"
 #include "tool_transform.hpp"
 #include "../channel/tool_echo.hpp"
 #include "../model/inspection.hpp"
@@ -363,12 +364,12 @@ struct DialogueInput {
     bool tools_enabled = false;
     std::vector<background::Item> handoffs{};
     DialogueSource source = DialogueSource::human;
-    std::optional<ir::SnapshotRef> observation_capture{};
+    execution::ObservationCapture observation_capture{};
 };
 struct DialogueClarification {
     std::string message, text, timestamp;
     bool observation = false;
-    std::optional<ir::SnapshotRef> capture{};
+    execution::ObservationCapture capture{};
 };
 struct DialogueClarified {
     bool changed;

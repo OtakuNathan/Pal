@@ -218,6 +218,12 @@
           "minLength": 1,
           "type": "string"
         },
+        "max_output_chars": {
+          "default": 8192,
+          "description": "Combined output preview in Unicode characters (default 8192, capped at 40000). Use less for targeted searches or more for detailed logs. Sessions inherit this budget. Read truncated output with read_result_snapshot.",
+          "exclusiveMinimum": 0,
+          "type": "integer"
+        },
         "stdin": {
           "anyOf": [
             {

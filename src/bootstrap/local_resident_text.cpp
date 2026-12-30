@@ -118,7 +118,7 @@ struct EventReply {
     port::Owner<TaskEventSource> source;
     TaskRead result;
     std::optional<TaskDecision> decision{};
-    std::optional<ir::SnapshotRef> capture{};
+    execution::ObservationCapture capture{};
     std::string refuse{};
 };
 struct EventJob {
@@ -128,7 +128,7 @@ struct EventJob {
     TaskDisposition disposition = TaskDisposition::refused;
     std::optional<TaskSelection> selection;
     std::string snapshot_root{};
-    std::optional<ir::SnapshotRef> discard{};
+    execution::ObservationCapture discard{};
     std::optional<TaskResponse> received{};
     bool background{};
     EventReply run() noexcept {
@@ -154,9 +154,15 @@ struct EventJob {
         auto notice = std::get<TaskNotice>(transfer::move(result));
         auto* content = std::get_if<TaskContent>(&notice.content);
         auto* text = content ? std::get_if<std::string>(content) : nullptr;
-        if (!text)
+        std::vector<execution::ObservationItem> items;
+        if (text)
+            items.push_back({std::exchange(*text, {})});
+        else if (auto* batch =
+                     std::get_if<std::vector<execution::ObservationItem>>(&notice.content))
+            lease::access::make_rw(items).assign(std::exchange(*batch, {}));
+        else
             return {std::exchange(source, {}), transfer::move(notice)};
-        auto receipt = execution::prepare_observation(std::exchange(*text, {}), notice.id,
+        auto receipt = execution::prepare_observation(transfer::move(items), notice.id,
                                                       std::exchange(snapshot_root, {}));
         if (!receipt) {
             // Keep the original with its provider. Never ACK data we failed to save.
@@ -171,7 +177,7 @@ struct EventJob {
             auto refused = source->settle(transfer::move(claim), TaskDisposition::refused);
             return {std::exchange(source, {}), transfer::move(refused)};
         }
-        text->assign(std::exchange(receipt->text, {}));
+        notice.content.emplace<TaskContent>(std::exchange(receipt->text, {}));
         return {std::exchange(source, {}),
                 transfer::move(notice),
                 {},
@@ -674,7 +680,7 @@ class LocalResidentTextChannel::Impl {
     TaskEventWatch observation_watch_;
     port::Owner<TaskEventSource> tool_source_;
     std::optional<TaskNotice> tool_notice_;
-    std::optional<ir::SnapshotRef> tool_capture_;
+    execution::ObservationCapture tool_capture_;
     LoopInbox<EventReceiver::value_type> tool_mailbox_;
     bool tool_job_ = false;
     static void readable_observation(uv_poll_t* poll, int status, int) noexcept {
@@ -1676,7 +1682,8 @@ class LocalResidentTextChannel::Impl {
         if (check_) {
             if (auto status = uv_check_stop(check_); status) {
                 report_.system = status;
-                report_.cleanup_complete = report_.closed = false;
+                report_.closed = false;
+                report_.cleanup_complete = false;
             }
             retire_loop_handle(std::exchange(check_, nullptr));
         }

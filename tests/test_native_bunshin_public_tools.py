@@ -866,7 +866,7 @@ def test_task_event_binding_survives_route_changes_but_not_descriptor_reuse(tmp_
     owner.register_owned_native_tools = register_owner
     ordinary.register_native_tools = register_other
     for module in (owner, ordinary):
-        module.PAL_TOOL_FACET_API = 2
+        module.PAL_TOOL_FACET_API = 3
         monkeypatch.setitem(sys.modules, module.__name__, module)
     (tmp_path / "config").mkdir()
     (tmp_path / "config/native_tool_providers.json").write_text(
@@ -920,7 +920,7 @@ def test_turn_delivery_is_exact_private_and_revoked(tmp_path, monkeypatch):
     owner.register_owned_native_tools = register_owner
     ordinary.register_native_tools = lambda register, root, policy: None
     for module in (owner, ordinary):
-        module.PAL_TOOL_FACET_API = 2
+        module.PAL_TOOL_FACET_API = 3
         monkeypatch.setitem(sys.modules, module.__name__, module)
     (tmp_path / "config").mkdir()
     (tmp_path / "config/native_tool_providers.json").write_text(

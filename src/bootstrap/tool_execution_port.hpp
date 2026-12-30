@@ -75,6 +75,8 @@ struct ToolCallResult {
         std::string code, instruction;
     };
     std::optional<FailureAdvice> failure_advice{};
+    std::string meta{};
+    std::size_t body_bytes = std::string::npos;
     std::string echo_tag{}; // pinned by the invocation's mounted descriptor
     std::string
         echo_alias{}; // resolved by execution, independent of the model's outer call_tool name
@@ -90,7 +92,9 @@ struct ToolCallResult {
     }
     bool publishes_full_result() const noexcept {
         return full_publication && result.value.ok && result.value.snapshot_refs.empty() &&
-               result.structured_json && result.value.content == *result.structured_json;
+               result.structured_json &&
+               std::string_view(result.value.content).substr(0, body_bytes) ==
+                   *result.structured_json;
     }
 };
 using ToolCallOutcome = std::variant<ToolCallResult, Fault, ToolTransform>;

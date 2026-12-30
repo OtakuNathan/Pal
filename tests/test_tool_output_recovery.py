@@ -13,6 +13,8 @@ from pal.shared.tool_protocol import new_tool_call
 from tests.capability_fixture import mount_test_capability
 from tests.test_immutable_tool_facade import _echo_kwargs
 
+from tests.test_tool_failure_affordances import metadata as receipt_facts
+
 
 @pytest.mark.parametrize("asynchronous", [False, True])
 @pytest.mark.parametrize("snapshot_fails", [False, True])
@@ -45,7 +47,7 @@ def test_output_contract_failure_keeps_operation_guidance_in_unbudgeted_metadata
         budget = ToolCallBudget(max_output_chars=1, preview_chars=1)
         result = (asyncio.run(runtime.execute_tool_async(call, budget=budget)) if asynchronous
                   else runtime.execute_tool(call, budget=budget))
-        info = json.loads(result.llm_text.rsplit("Tool result metadata: ", 1)[1])
+        info = receipt_facts(result)
         assert calls == [1]
         assert info["effect"] == "applied"
         assert info["operation_result"] == body

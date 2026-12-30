@@ -158,7 +158,7 @@ class Owner final {
         sqlite::Database db(raw);
         if (code != SQLITE_OK)
             return failure(code);
-        if ((code = sqlite3_busy_timeout(raw, 30000)) != SQLITE_OK)
+        if (code = sqlite3_busy_timeout(raw, 30000); code != SQLITE_OK)
             return failure(code);
         return db;
     }
@@ -177,7 +177,10 @@ class Owner final {
             auto* cursor = statement.get();
             Reply result;
             int code;
-            while ((code = sqlite3_step(cursor)) == SQLITE_ROW) {
+            for (;;) {
+                code = sqlite3_step(cursor);
+                if (code != SQLITE_ROW)
+                    break;
                 auto row = read_row(cursor);
                 if (!row)
                     return {{Code::invalid}};
@@ -205,7 +208,7 @@ class Owner final {
             return {{Code::invalid}};
         Reply result;
         result.preference.emplace(*transfer::move(value).value);
-        if ((code = sqlite3_step(stmt.get())) != SQLITE_DONE)
+        if (code = sqlite3_step(stmt.get()); code != SQLITE_DONE)
             return {failure(code)};
         return result;
     }

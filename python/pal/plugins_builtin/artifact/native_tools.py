@@ -66,7 +66,7 @@ def _import_custody(service: ArtifactManager) -> FacetCustodyFactory:
     return custody
 
 
-PAL_TOOL_FACET_API = 2
+PAL_TOOL_FACET_API = 3
 
 
 def register_native_tools(

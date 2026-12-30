@@ -950,5 +950,6 @@
       ]
     ]
   ],
-  "artifacts": true
+  "artifacts": true,
+  "tool_result_api": 3
 }

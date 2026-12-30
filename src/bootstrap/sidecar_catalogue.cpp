@@ -103,12 +103,19 @@ bool valid_tool(Json const* tool, bool trusted) noexcept {
             return false;
     return true;
 }
+bool compatible_tools(Json const* row) {
+    auto version = row->find("tool_result_api");
+    return ((*row)["tools"].empty() && !row->contains("projection")) ||
+           (version != row->end() && version->is_number_unsigned() && *version == 3);
+}
 bool authorized(Json const* row, std::string_view id, bool trusted) noexcept {
     if (!row->is_object() || !row->contains("protocol") || (*row)["protocol"] != protocol ||
         !row->contains("provider") || (*row)["provider"] != id || !row->contains("tools") ||
         !(*row)["tools"].is_array() || (*row)["tools"].size() > 256)
         return false;
     for (auto [field, value] : row->items()) {
+        if (field == "tool_result_api" && value.is_number_unsigned())
+            continue;
         if (field == "tools" || field == "protocol" || field == "provider")
             continue;
         if (field == "continuous" || field == "observations" || field == "tool_observations" ||
@@ -471,6 +478,8 @@ Plan recheck(Installation const* state, ToolServiceProviders::Candidate const* o
     if (auto* p = std::get_if<Provider>(&candidate)) {
         auto current = state->grants.find(*id);
         auto const* contract = &p->spec.contract;
+        if (!compatible_tools(contract))
+            return "plugin " + *id + " requires tool_result_api 3";
         for (auto const* name : {"tasks", "tool_observations", "execution_surface", "consumes",
                                  "provides", "projection"}) {
             auto previous =
@@ -628,11 +637,11 @@ Inventory discover(std::string root, LanguageRuntimeOptions runtime,
              lib, site});
         Declaration scoped{"role", Json{}, transfer::move(cmd), {launch::Residency::resident}, {}};
         scoped.scoped_manifest = [](Json const* live) {
-            if (!authorized(live, "role", true))
+            if (!authorized(live, "role", true) || !compatible_tools(live))
                 return false;
             for (auto [key, _] : live->items())
-                if (key != "tools" && key != "search_rank" && key != "protocol" &&
-                    key != "provider" && key != "developer_guides")
+                if (key != "tool_result_api" && key != "tools" && key != "search_rank" &&
+                    key != "protocol" && key != "provider" && key != "developer_guides")
                     return false;
             return true;
         };
@@ -761,6 +770,10 @@ Inventory discover(std::string root, LanguageRuntimeOptions runtime,
         if (std::holds_alternative<std::string>(value))
             return std::get<std::string>(transfer::move(value));
         auto candidate = std::get<Provider>(transfer::move(value));
+        if (!compatible_tools(&candidate.spec.contract) &&
+            (entry->execution_extension || candidate.spec.contract.contains("tasks") ||
+             candidate.spec.contract.contains("tool_observations")))
+            return "plugin " + id + " requires tool_result_api 3";
         if (entry->execution_extension) {
             if (result.extension || !result.grants.contains("execution"))
                 return "execution extension requires a dedicated host slot";
@@ -877,7 +890,8 @@ Inventory discover(std::string root, LanguageRuntimeOptions runtime,
     return result;
 }
 bool valid_view(Json const* view, std::string_view id) noexcept {
-    return view->size() == 4 && view->contains("search_rank") && authorized(view, id, false);
+    return view->size() == 4 + view->contains("tool_result_api") && view->contains("search_rank") &&
+           authorized(view, id, false) && compatible_tools(view);
 }
 // The copied provider contract owns the array. Compact it in order,
 // moving only surviving rows after the first removal.

@@ -105,8 +105,9 @@ inline RowOutcome observe_row(sqlite3* database, std::string_view type, std::str
     sqlite::Statement statement(raw);
     if (code != SQLITE_OK)
         return Receipt{Code::storage, stage, code};
-    if ((code = sqlite::bind_text(raw, 1, type)) != SQLITE_OK ||
-        (code = sqlite::bind_text(raw, 2, id)) != SQLITE_OK)
+    if (code = sqlite::bind_text(raw, 1, type); code != SQLITE_OK)
+        return Receipt{Code::storage, stage, code};
+    if (code = sqlite::bind_text(raw, 2, id); code != SQLITE_OK)
         return Receipt{Code::storage, stage, code};
     code = sqlite3_step(raw);
     if (code == SQLITE_DONE)
@@ -239,12 +240,12 @@ inline Receipt verify(std::string root, std::string input) {
     sqlite::Database database(raw);
     if (code != SQLITE_OK)
         return {Code::storage, Stage::open, code};
-    if ((code = sqlite3_exec(raw, "BEGIN", nullptr, nullptr, nullptr)) != SQLITE_OK)
+    if (code = sqlite3_exec(raw, "BEGIN", nullptr, nullptr, nullptr); code != SQLITE_OK)
         return {Code::storage, Stage::begin, code};
     auto result = inspect(raw, std::get<Source>(transfer::move(source)));
-    if ((code = sqlite3_exec(raw, "COMMIT", nullptr, nullptr, nullptr)) != SQLITE_OK)
+    if (code = sqlite3_exec(raw, "COMMIT", nullptr, nullptr, nullptr); code != SQLITE_OK)
         return {Code::storage, Stage::commit, code};
-    if ((code = sqlite3_close(database.release())) != SQLITE_OK) {
+    if (code = sqlite3_close(database.release()); code != SQLITE_OK) {
         sqlite3_close_v2(raw);
         return {Code::storage, Stage::cleanup, code};
     }

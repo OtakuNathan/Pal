@@ -490,7 +490,7 @@ from pathlib import Path
 from pal.execution import native_tool_facet as facet
 from pal.shared.tool_protocol import ToolAffordance
 
-PAL_TOOL_FACET_API = 2
+PAL_TOOL_FACET_API = 3
 
 def register_native_tools(register, runtime_root, set_approval_policy):
     root = Path(runtime_root)
@@ -594,7 +594,7 @@ import time
 from pathlib import Path
 from pal.execution import native_tool_facet as facet
 
-PAL_TOOL_FACET_API = 2
+PAL_TOOL_FACET_API = 3
 
 def register_native_tools(register, runtime_root, set_approval_policy):
     root = Path(runtime_root)

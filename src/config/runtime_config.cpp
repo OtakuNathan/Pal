@@ -414,7 +414,8 @@ std::vector<std::string> split_lines(std::string source) {
         if (c == '\r' && view.starts_with("\r\n"))
             width = 2;
         lines.push_back(source.substr(first, i - first));
-        first = i += width;
+        i += width;
+        first = i;
     }
     if (first != source.size())
         lines.push_back(source.substr(first));

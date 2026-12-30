@@ -99,13 +99,13 @@ inline Result reviewed_projection(sqlite3* db, std::string id, std::string sourc
     auto row = sqlite::column_text(stmt.get(), 0);
     if (!row.valid || !row.value)
         return fault(swap::Stage::read, SQLITE_CORRUPT);
-    if ((code = metadata::detail::done(stmt.get())) != SQLITE_OK)
+    if (code = metadata::detail::done(stmt.get()); code != SQLITE_OK)
         return fault(swap::Stage::read, code);
     auto decoded = swap::detail::decode_job(*row.value);
     if (!decoded)
         return fault(swap::Stage::read, SQLITE_CORRUPT);
     decoded->original.assign(std::exchange(*row.value, {}));
-    if ((code = canonical_job(db, &*decoded)) != SQLITE_OK)
+    if (code = canonical_job(db, &*decoded); code != SQLITE_OK)
         return fault(swap::Stage::read, code);
     return *transfer::move(decoded);
 }

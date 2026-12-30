@@ -65,7 +65,10 @@ inline bool seed_local(sqlite3* data, bootstrap::ReviewProviderSelection input,
         sqlite::Statement statement(raw);
         if (code != SQLITE_OK)
             return false;
-        while ((code = sqlite3_step(raw)) == SQLITE_ROW) {
+        for (;;) {
+            code = sqlite3_step(raw);
+            if (code != SQLITE_ROW)
+                break;
             auto ref = l3_inventory::detail::text_column(raw, 0),
                  text = l3_inventory::detail::text_column(raw, 1);
             if (!ref || !text || !queue(data, *transfer::move(ref), *transfer::move(text), id))

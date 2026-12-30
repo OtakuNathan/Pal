@@ -157,7 +157,7 @@ def test_pal_native_active_tools_portal_roundtrip(tmp_path, stop_during_tool, co
     py_tools_dir.mkdir()
     # A later mount may authorize its own calls, never the guarded fixture.
     (py_tools_dir / "other_tool_provider.py").write_text(
-        "PAL_TOOL_FACET_API = 2\ndef register_native_tools(register, runtime_root, set_approval_policy):\n"
+        "PAL_TOOL_FACET_API = 3\ndef register_native_tools(register, runtime_root, set_approval_policy):\n"
         "    set_approval_policy(lambda *_: True)\n",
         encoding="utf-8",
     )
@@ -183,7 +183,7 @@ def _save():
     STATE["owners"] = sorted(set(STATE.get("owners", [])) | set(OWNERS).intersection(sys.modules))
     AUDIT.write_text(json.dumps(STATE), encoding="utf-8")
 
-PAL_TOOL_FACET_API = 2
+PAL_TOOL_FACET_API = 3
 
 def register_native_tools(register, runtime_root, set_approval_policy):
     _save()
@@ -305,8 +305,8 @@ def register_native_tools(register, runtime_root, set_approval_policy):
                 "approval_unavailable" if plugin_allows else "approval_denied")
             text = _message_texts(req)
             assert "handler_error" in text and "fixture exception" not in text, text
-            assert '"effect":"unknown"' in text, text
-            assert "invalid_tool_outcome" in text and "reconcile_first" in text, text
+            assert "Outcome unconfirmed" in text, text
+            assert "invalid_tool_outcome" in text and "before retrying" in text, text
             state["saw_denied"] = denied in dumped
             return _tool_calls_reply("c2", [
                 ("call-search", "search_tools", {"query": "mul", "facets": True}),
@@ -1001,7 +1001,7 @@ registration = "service.v1"
 def _declare_spill_probe(root, site):
     register_fixture(root, _build(), site, "spill_probe", """
 from pal.execution.native_tool_facet import FacetToolDescriptor, FacetToolOutcome
-PAL_TOOL_FACET_API = 2
+PAL_TOOL_FACET_API = 3
 
 def register_native_tools(register, runtime_root, set_approval_policy):
     register(FacetToolDescriptor(

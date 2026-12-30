@@ -300,8 +300,11 @@ struct Pool::State {
         uv_handle_set_data(interop::uv_handle(&wake), this);
         ++handles;
         auto option = multi.bind(this);
-        if (option != CURLM_OK || (option = multi.pipelining(CURLPIPE_NOTHING)) != CURLM_OK ||
-            (option = multi.max_connections(static_cast<long>(capacity))) != CURLM_OK)
+        if (option != CURLM_OK)
+            return fail({PoolInitCode::options, static_cast<int>(option)});
+        if (option = multi.pipelining(CURLPIPE_NOTHING); option != CURLM_OK)
+            return fail({PoolInitCode::options, static_cast<int>(option)});
+        if (option = multi.max_connections(static_cast<long>(capacity)); option != CURLM_OK)
             return fail({PoolInitCode::options, static_cast<int>(option)});
         if (!phase.dispatch<PoolMachine::Event::Ready>())
             phase_invariant();

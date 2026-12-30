@@ -41,7 +41,7 @@ def test_discrepant_actual_effect_survives_wrappers(runtime, semantics):
         handler=lambda _: ToolHandlerResult(output={}, llm_text="body",
             effect_receipt=EffectReceipt(outcome=EffectOutcome.APPLIED)))
     result = invoke(runtime, "discrepant", {})
-    assert result.llm_text == 'body\n\nTool result metadata: {"effect":"applied"}'
+    assert result.llm_text == 'body\n\nThe operation took effect. Do not repeat applied steps.'
 
 
 def test_success_metadata_only_keeps_dynamic_guidance_and_exception_facts():

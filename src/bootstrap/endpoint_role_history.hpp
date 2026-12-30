@@ -274,7 +274,10 @@ std::optional<RoleHistoryFailure> rows(sqlite3* database, std::string sql, Recei
     sqlite::Statement statement(raw);
     if (code != SQLITE_OK)
         return RoleHistoryFailure{RoleHistoryCode::database, sqlite3_extended_errcode(database)};
-    while ((code = sqlite3_step(raw)) == SQLITE_ROW) {
+    for (;;) {
+        code = sqlite3_step(raw);
+        if (code != SQLITE_ROW)
+            break;
         if (sqlite3_column_type(raw, 0) != SQLITE_TEXT ||
             static_cast<std::size_t>(sqlite3_column_bytes(raw, 0)) > max_bytes * 2)
             return RoleHistoryFailure{RoleHistoryCode::schema};
@@ -296,7 +299,10 @@ std::optional<RoleHistoryFailure> checkpoint_rows(sqlite3* database, std::string
     sqlite::Statement statement(raw);
     if (code != SQLITE_OK)
         return RoleHistoryFailure{RoleHistoryCode::database, sqlite3_extended_errcode(database)};
-    while ((code = sqlite3_step(raw)) == SQLITE_ROW) {
+    for (;;) {
+        code = sqlite3_step(raw);
+        if (code != SQLITE_ROW)
+            break;
         if (sqlite3_column_type(raw, 0) != SQLITE_TEXT ||
             sqlite3_column_type(raw, 1) != SQLITE_TEXT ||
             static_cast<std::size_t>(sqlite3_column_bytes(raw, 0)) > max_bytes ||
@@ -335,8 +341,9 @@ inline RoleHistoryOutcome inspect_role_history(std::filesystem::path root) {
     sqlite::Database db(raw);
     if (code != SQLITE_OK)
         return RoleHistoryFailure{RoleHistoryCode::database, code};
-    if ((code = sqlite3_busy_timeout(raw, 5000)) != SQLITE_OK ||
-        (code = sqlite3_exec(raw, "BEGIN", nullptr, nullptr, nullptr)) != SQLITE_OK)
+    if (code = sqlite3_busy_timeout(raw, 5000); code != SQLITE_OK)
+        return RoleHistoryFailure{RoleHistoryCode::database, code};
+    if (code = sqlite3_exec(raw, "BEGIN", nullptr, nullptr, nullptr); code != SQLITE_OK)
         return RoleHistoryFailure{RoleHistoryCode::database, code};
     // All callbacks are synchronous SQLite row consumers. Keep their
     // scratch state and the unpublished result in the same owner.

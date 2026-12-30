@@ -55,7 +55,8 @@ class UploadChunk {
     UploadChunk() noexcept = default;
     void reset() noexcept {
         bytes_.release();
-        offset_ = size_ = 0;
+        size_ = 0;
+        offset_ = 0;
         utf8_proved_ = false;
     }
     explicit operator bool() const noexcept {

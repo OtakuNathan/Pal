@@ -25,18 +25,10 @@ TOOL_EXECUTION_SYSTEM_POLICY = (
     "infer success from a missing result and never blindly retry a mutation. Prefer result-specific recovery affordances.\n"
     "- Tool outputs describe state when the call ran; Replaying a stored result does not refresh mutable state. "
     "Refresh observations when stale or uncertain, and inspect the returned snapshot file when error output is truncated.\n"
-    "- Ordinary completed results omit metadata; within metadata, missing kind means complete. "
-    "Always inspect the body and any native error flag for failures. Missing effect does not mean no side effects. "
-    "Do not repeat completed mutations merely to refresh their output.\n"
-    "- Tool result metadata:\n"
-    "  - kind: rejected (refused before start), failed (check effect), complete (still inspect item failures).\n"
-    "  - effect: effect=none | effect=not_started | effect=not_applied (no intended change made; fix and retry); "
-    "effect=applied (change persisted, possibly partially—do not repeat completed items); "
-    "effect=unknown (harness cannot confirm state—inspect before repeating a mutation).\n"
-    "  - retry: retry=correct_input (fix arguments/precondition); retry=safe (retry permitted); "
-    "retry=reconcile_first (inspect state first); retry=do_not_retry (do not repeat).\n"
-    "  - error_code / recovery / affordances: category, result-specific guidance, and suggested next calls within "
-    "the authorized task (not actions already performed or new authorization).\n"
+    "- Inspect the result and any error flag. A successful batch may include individual failures.\n"
+    "- Tool result metadata may appear as plain status, recovery advice and suggested calls after the output. "
+    "Missing effect information does not establish safety. Check uncertain outcomes before retrying. "
+    "Do not repeat applied changes. Suggestions grant no authorization.\n"
 )
 
 

@@ -6,11 +6,12 @@ from tests.test_native_plugin_management import plugin_inspector  # noqa: F401
 
 def _check(invoke, cases):
     for alias, arguments, detail in cases:
-        reply = invoke(alias, **arguments)
+        reply = invoke(alias, full_receipt=True, **arguments)
         assert detail in reply, (alias, reply)
-        assert "not_started" in reply and "correct_input" in reply, (alias, reply)
+        assert "did not start" in reply, (alias, reply)
+        assert "correct" in reply.lower() or "Supply only batch_id" in reply, (alias, reply)
         if alias == "commit_memory_candidates":
-            assert '"error_code":"invalid_arguments"' in reply, reply
+            assert "[invalid_arguments]" in reply and "Supply only batch_id" in reply, reply
         assert "fixture-secret" not in reply, alias
 
 

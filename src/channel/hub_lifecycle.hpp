@@ -102,7 +102,8 @@ inline HubReceipt reduce_hub(HubReduce input) noexcept {
         after.intent = true;
         break;
     case E::Withdraw:
-        after.published = after.intent = false;
+        after.intent = false;
+        after.published = false;
         break;
     case E::BeginTransition:
         after.published = false;
@@ -121,11 +122,14 @@ inline HubReceipt reduce_hub(HubReduce input) noexcept {
         after.published = before.intent;
         break;
     case E::TransitionFailed:
-        after.published = after.intent = false;
+        after.intent = false;
+        after.published = false;
         break;
     case E::DetachComplete:
     case E::TransportRemoved:
-        after.transport = after.published = after.intent = false;
+        after.intent = false;
+        after.published = false;
+        after.transport = false;
         break;
     case E::RollbackTransport:
         if (!before.transport)

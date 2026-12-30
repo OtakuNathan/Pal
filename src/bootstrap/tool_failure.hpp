@@ -50,14 +50,16 @@ invocation_failure(std::string code, std::string provider, std::string detail) n
             ? "Verify the affected state before retrying. If it cannot be verified, stop and ask the user."
             : "Stop and report the approval decision. Do not repeat the operation without authorization.";
     out.model_metadata_json.assign(nlohmann::json{{"code", code}, {"recovery", advice}}.dump());
-    // Keep the existing serialized tool text, including escaping and spacing.
+    // Preserve the machine receipt separately. A public cause belongs to the
+    // control channel even when the body budget is exhausted.
+    if (message)
+        out.meta.assign(*message);
     std::string body = R"({"ok": false, "error": {"code": ")" + code + "\"";
     if (message)
         body += ", \"message\": " + nlohmann::json(*transfer::move(message)).dump(-1, ' ', true);
     body += ", \"retry\": \"" + retry + "\"}}";
     if (body.size() > 16 * 1024 * 1024)
         return {};
-    out.content.assign(body);
     out.structured_json.assign(transfer::move(body));
     return out;
 }

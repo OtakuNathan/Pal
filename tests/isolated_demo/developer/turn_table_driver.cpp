@@ -430,9 +430,8 @@ void tool_result_publication() {
               .outcome.code == TableCode::schema);
     check(table.prepare_tool_result("t", "accepted", part.dump(), "time", false, false)
               .outcome.code == TableCode::schema);
-    ToolSuccessHint hint{"inspect",
-                         R"json([{"name":"next","signature":"next()","use_when":"继续"}])json"};
-    auto separator = std::string("\n\nTool result metadata: {\"next_tool_hints\":");
+    ToolSuccessHint hint{"inspect", "\n\nNext: next() — 继续"};
+
     check(table
               .prepare_tool_result("t", "result", part.dump(), "time", true, true,
                                    ToolSuccessHint{"other", hint.body})
@@ -499,7 +498,7 @@ void tool_result_publication() {
     auto visible = ir::Json::parse(original, nullptr, false);
     visible["revision"] = 2;
     auto hinted_json = tool_json;
-    hinted_json["parts"][0]["content"] = result.content + separator + hint.body + "}";
+    hinted_json["parts"][0]["content"] = result.content + hint.body;
     visible["messages"].push_back(hinted_json);
     check(ir::Json::parse(table.read("t", prepared.token).payload, nullptr, false) == visible);
     check(original_pin->size() == 2);
@@ -536,7 +535,7 @@ void tool_result_publication() {
     check(bool(table.abort(wait.ticket)));
     auto active = std::get<MessageSeries>(table.read_messages("t", again.token));
     check(std::get<ir::ToolResult>(active->back()->parts.front()).content ==
-          result.content + separator + hint.body + "}");
+          result.content + hint.body);
     auto d = part;
     d["call_id"] = "d";
     d["name"] = "other";
@@ -598,7 +597,7 @@ void tool_result_publication() {
     check(bool(renewed.outcome) && bool(table.publish(renewed.ticket)));
     auto refreshed = std::get<MessageSeries>(table.read_messages("t", renewed.token));
     check(std::get<ir::ToolResult>(refreshed->back()->parts.front()).content ==
-          result.content + separator + hint.body + "}");
+          result.content + hint.body);
 }
 void diagnostic_right_contract() {
     TurnTable table;

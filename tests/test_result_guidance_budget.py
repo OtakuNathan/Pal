@@ -227,7 +227,7 @@ class TestOutputAndDiagnosticPresentation:
             assert result.status == "inner_boom"
             assert result.llm_text.count("inner business failure") == 1
             assert "Traceback" not in result.llm_text
-            assert result.llm_text.count("Tool result metadata:") == 1
+            assert result.llm_text.count("Tool result metadata:") == 0
             assert len(result.llm_text) <= LIMIT
         finally:
             core.close()
@@ -260,8 +260,8 @@ class TestOutputAndDiagnosticPresentation:
             assert result.invocation_result.llm_text == "short body"
             assert result.invocation_result.snapshot_refs == ()
             assert result.invocation_result.affordances[0].arguments == {"value": "w" * BIG}
-            assert len(result.llm_text) > LIMIT
-            assert "oversized action" in result.llm_text
+            assert result.llm_text.startswith("short body\n\n[tool_meta_limit]")
+            assert "oversized action" not in result.llm_text
         finally:
             core.close()
 
@@ -498,3 +498,13 @@ class TestLongLineHintOnlyForRealReads:
             assert delivery["spans"], "expected at least one delivered span"
         finally:
             core.close()
+
+
+def test_public_guidance_limit_counts_utf8_bytes():
+    from pal.execution.receipt_text import META_BYTES, render_tail
+
+    exact = "大" * (META_BYTES // 3) + "x"
+    assert len(exact.encode()) == META_BYTES
+    assert render_tail({"status_text": exact}) == "\n\n" + exact
+    overflow = render_tail({"status_text": exact + "x"})
+    assert "[tool_meta_limit]" in overflow and "大" not in overflow

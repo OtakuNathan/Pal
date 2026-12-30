@@ -195,7 +195,8 @@ class Lifetime final {
         }
         if (ticket <= last_physical_)
             return Code::invalid;
-        delivery_ = last_physical_ = ticket;
+        last_physical_ = ticket;
+        delivery_ = ticket;
         advance<E::Deliver>();
         return Code::ok;
     }
@@ -249,7 +250,8 @@ class Lifetime final {
             return Code::wrong_phase;
         if (ticket <= last_physical_)
             return Code::invalid;
-        withdrawal_ = last_physical_ = ticket;
+        last_physical_ = ticket;
+        withdrawal_ = ticket;
         advance<E::Withdraw>();
         return Code::ok;
     }

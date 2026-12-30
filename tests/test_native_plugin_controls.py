@@ -89,7 +89,7 @@ def _fixture(folder):
     module.write_text('''import sys
 from pal.execution.native_tool_facet import FacetToolSession
 
-PAL_TOOL_FACET_API = 2
+PAL_TOOL_FACET_API = 3
 
 def register_native_tools(add, root, policy):
     from pal.control.contracts import ControlCommandSpec, ControlAction, ControlInteractionSpec

@@ -261,7 +261,7 @@ def test_preference_persistence_and_failure_receipts(reject):
                 if reject in {"disable", "ignore", "rewrite"}:
                     assert "preference write failed" in response and "private diagnostic" not in response, response
                     assert "Logical unload already committed" in response and "Do not repeat the unload" in response
-                    assert '"retry":"reconcile_first"' in response and '"effect":"applied"' in response
+                    assert "took effect" in response and "Do not repeat applied steps" in response, response
                     assert saved() is None
                     assert '"attached":true' in manage("attach")
                     return
@@ -345,7 +345,7 @@ requires_ports = []
 ''')
         (folder / "native_tools.py").write_text('''from pal.execution.native_tool_facet import FacetToolDescriptor, FacetToolSession, FacetToolOutcome
 
-PAL_TOOL_FACET_API = 2
+PAL_TOOL_FACET_API = 3
 
 def register_native_tools(add, root, policy):
     import sys
@@ -534,6 +534,8 @@ def test_installed_composition_preserves_memory_and_tool_surface_across_reload_a
     requests = []
     actions = []
     expected = {}
+    pending_reload = None
+    busy_retries = 0
 
     def schedule(alias, args, marker):
         call_id = f"call{len(expected)}"
@@ -544,11 +546,34 @@ def test_installed_composition_preserves_memory_and_tool_surface_across_reload_a
             actions.append((call_id, "call_tool", {"alias": alias, "arguments": args}))
 
     def respond(req):
+        nonlocal pending_reload, busy_retries
         requests.append(req)
         index = len(requests)
+        # A scheduler tick can hold the proactive provider during reload.
+        # Only repeat a confirmed idle refusal, never an ambiguous mutation.
+        if pending_reload is not None:
+            call_id, name, args = pending_reload
+            pending_reload = None
+            reply = next(m for m in req["messages"] if m.get("tool_call_id") == call_id)
+            text = _message_texts({"messages": [reply]})
+            if busy_retries < 2 and text.startswith("{"):
+                receipt, _ = json.JSONDecoder().raw_decode(text)
+                if (receipt.get("plugin_id") == "proactive" and receipt.get("operation") == "reload"
+                        and receipt.get("status") == "error" and receipt.get("attached") is True
+                        and receipt.get("logical_unload_committed") is False
+                        and receipt.get("preference_unknown") is False
+                        and receipt.get("reason", "").startswith("Plugin busy.")):
+                    busy_retries += 1
+                    retry_id = f"reload_retry{busy_retries}"
+                    expected[retry_id] = expected[call_id]
+                    expected[call_id] = "Plugin busy."
+                    actions.insert(0, (retry_id, name, args))
         if not actions:
             return _text_reply(f"done{index}", "Checked composition.")
-        return _tool_calls_reply(f"op{index}", [actions.pop(0)])
+        action = actions.pop(0)
+        if action[2].get("arguments") == {"name": "proactive", "operation": "reload"}:
+            pending_reload = action
+        return _tool_calls_reply(f"op{index}", [action])
 
     server, url = _start_model_server(respond)
     try:
@@ -801,7 +826,7 @@ def test_installed_emotion_uses_only_current_renderers():
 from pal.execution.native_tool_facet import FacetToolSession
 from pal.plugins_builtin.emotion_contract import publish_renderer
 
-PAL_TOOL_FACET_API = 2
+PAL_TOOL_FACET_API = 3
 
 def register_service_native_tools(add, root, policy, *, enabling=False):
     log = root / "display.txt"
@@ -1143,7 +1168,7 @@ def plugin_inspector(tmp_path):
     root = tmp_path / "runtime"
     root.mkdir(mode=0o700)
 
-    def invoke(alias, **arguments):
+    def invoke(alias, *, full_receipt=False, **arguments):
         index = len(requests)
         pending.append({"name": alias, "args": arguments})
         frames = _send_socket_turn(root / "pal.sock", "Inspect plugin.", f"plugin-{index}")
@@ -1153,18 +1178,13 @@ def plugin_inspector(tmp_path):
         if alias in {"install_package", "prepare_package", "uninstall_plugin"}:
             # A failed job carries a JSON receipt, recovery instruction and
             # separate model metadata. Check all three before returning the receipt.
-            body, sep, metadata = text.partition("\n\nTool result metadata: ")
+            payload, sep, guidance = text.partition("\n\n")
             if sep:
-                payload, _, guidance = body.partition("\n")
                 receipt = json.loads(payload)
-                meta = json.loads(metadata)
-                expected = "correct the reported input" if meta["retry"] == "correct_input" else "inspect_package_status"
+                expected = "correct the reported input" if receipt.get("retry") == "correct_input" else "inspect_package_status"
                 assert expected in guidance
-                assert meta["kind"] in {"failed", "rejected"}
-                for field in ("effect", "retry"):
-                    if field in receipt:
-                        assert meta[field] == receipt[field]
-                return payload
+                assert "Tool result metadata:" not in text
+                return text if full_receipt else payload
         return text
 
     try:
@@ -1815,3 +1835,46 @@ def test_native_uninstall_rejects_stale_recovery(plugin_inspector):
         attempt = json.loads(invoke("uninstall_plugin", name="demo", purge_data=True, wait_ms=5000))
         assert attempt["status"] == "failed"
         assert data.exists() and new.exists() and Path(original["retired_path"]).exists()
+
+
+@pytest.mark.parametrize("version", [None, 2])
+def test_incompatible_tool_api_isolated_before_start(plugin_inspector, version):
+    root, url, invoke, _ = plugin_inspector
+    declarations = (("base", []), ("leaf", ["base"]), ("unrelated", []))
+
+    def incompatible(runtime, _):
+        path = runtime / "fixture-site/pal/plugins_builtin/base/sidecar.json"
+        spec = json.loads(path.read_text())
+        assert spec.pop("tool_result_api") == 3
+        if version is not None:
+            spec["tool_result_api"] = version
+        path.write_text(json.dumps(spec))
+
+    diagnostics = []
+    with installed_services(root, url, "base", "leaf", "unrelated", management=True,
+                            package_fixture=lambda folder: _install_dependency_fixture(folder, declarations),
+                            channel_fixture=incompatible, diagnostics=diagnostics):
+        listing = json.loads(invoke("list_plugins"))["items"]
+        mounted = {item["name"]: item["attached"] for item in listing}
+        assert mounted["unrelated"] and not mounted["base"] and not mounted["leaf"]
+        assert (root / "order.txt").read_text().splitlines() == ["+unrelated"]
+    assert "requires tool_result_api 3" in diagnostics[0]
+
+
+def test_public_meta_utf8_budget_preserves_effect_and_body(plugin_inspector):
+    root, url, invoke, _ = plugin_inspector
+
+    def setup(folder):
+        _install_dependency_fixture(folder, [("sample", [])])
+        path = folder / "sample/native_tools.py"
+        source = path.read_text().replace('FacetToolOutcome(True, name)', '''FacetToolOutcome(
+            False, "kept-body", meta="大" * 5500,
+            receipt=FacetReceipt("failed", EffectOutcome.APPLIED, RetryDirective.DO_NOT_RETRY),
+            model_metadata={"recovery": "Inspect the result."})''')
+        path.write_text("from pal.execution.native_tool_facet import FacetReceipt, EffectOutcome, RetryDirective\n" + source)
+
+    with installed_services(root, url, "sample", management=True, package_fixture=setup):
+        text = invoke("read_sample")
+        assert text.startswith("kept-body") and "[tool_meta_limit]" in text, text
+        assert "took effect" in text and "Do not retry" in text
+        assert "大" not in text

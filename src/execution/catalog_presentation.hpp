@@ -73,7 +73,10 @@ inline bool replace_known(std::string_view value, std::string* scratch,
                           CatalogAliasSpelling const* rule) {
     std::size_t next = 0, literal = 0;
     bool changed = false;
-    while ((next = value.find(rule->canonical, next)) != value.npos) {
+    for (;;) {
+        next = value.find(rule->canonical, next);
+        if (next == value.npos)
+            break;
         auto end = next + rule->canonical.size();
         if ((next && ascii_word(static_cast<unsigned char>(value[next - 1]))) ||
             (end < value.size() && ascii_word(static_cast<unsigned char>(value[end])))) {
@@ -87,7 +90,8 @@ inline bool replace_known(std::string_view value, std::string* scratch,
         }
         scratch->append(value, literal, next - literal);
         *scratch += rule->alias;
-        literal = next = end;
+        next = end;
+        literal = end;
     }
     if (changed) {
         scratch->append(value, literal);
@@ -103,7 +107,10 @@ inline bool has_reserved(std::string_view value) noexcept {
 inline bool redact_unknown(std::string_view value, std::string* scratch, CatalogWordAlnum alnum) {
     bool changed = false;
     std::size_t literal = 0;
-    for (std::size_t n = 0; (n = value.find_first_of("oi", n)) != value.npos;) {
+    for (std::size_t n = 0;;) {
+        n = value.find_first_of("oi", n);
+        if (n == value.npos)
+            break;
         // Prefixes are ASCII. A preceding Unicode alphanumeric character
         // suppresses Python's Unicode word boundary, unlike a combining mark.
         auto size = reserved_prefix(std::string_view(value).substr(n));
@@ -125,7 +132,8 @@ inline bool redact_unknown(std::string_view value, std::string* scratch, Catalog
         }
         scratch->append(value, literal, n - literal);
         *scratch += "[unavailable tool reference]";
-        literal = n = end;
+        n = end;
+        literal = end;
     }
     if (changed) {
         scratch->append(value, literal);
@@ -136,7 +144,10 @@ inline bool replace_reserved(std::string_view value, std::string* scratch,
                              std::map<std::string, std::string, std::less<>> const* rules) {
     bool changed = false;
     std::size_t literal = 0;
-    for (std::size_t n = 0; (n = value.find_first_of("oi", n)) != value.npos;) {
+    for (std::size_t n = 0;;) {
+        n = value.find_first_of("oi", n);
+        if (n == value.npos)
+            break;
         auto size = reserved_prefix(std::string_view(value).substr(n));
         if (!size || (n && ascii_word(static_cast<unsigned char>(value[n - 1])))) {
             ++n;

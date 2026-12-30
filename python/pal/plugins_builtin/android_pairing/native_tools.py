@@ -8,7 +8,7 @@ from pal.foundation.sidecar import SidecarEndpoint, SidecarRpcClient, SidecarRpc
 from pal.plugins.native_controls import reply
 from pal.plugins_builtin.native_service_guard import check_service_root
 
-PAL_TOOL_FACET_API = 2
+PAL_TOOL_FACET_API = 3
 
 
 def register_service_native_tools(register, root: Path, set_approval_policy, *, enabling: bool = False, pairing=None) -> FacetToolSession:

@@ -57,7 +57,7 @@ inline Reply read_persisted_key(sqlite3* database, std::string key) {
     detail::Statement statement(raw);
     if (code != SQLITE_OK)
         return detail::sqlite_failure(sqlite3_extended_errcode(database));
-    if ((code = detail::bind_text(statement.get(), 1, key)) != SQLITE_OK)
+    if (code = detail::bind_text(statement.get(), 1, key); code != SQLITE_OK)
         return detail::sqlite_failure(code);
     code = sqlite3_step(statement.get());
     if (code == SQLITE_DONE)
@@ -117,9 +117,11 @@ class Store {
         detail::Statement statement(raw);
         if (code != SQLITE_OK)
             return detail::sqlite_failure(sqlite3_extended_errcode(database_.get()));
-        if ((code = detail::bind_text(statement.get(), 1, key)) != SQLITE_OK ||
-            (code = detail::bind_text(statement.get(), 2, value)) != SQLITE_OK ||
-            (code = detail::bind_text(statement.get(), 3, stamp)) != SQLITE_OK)
+        if (code = detail::bind_text(statement.get(), 1, key); code != SQLITE_OK)
+            return detail::sqlite_failure(code);
+        if (code = detail::bind_text(statement.get(), 2, value); code != SQLITE_OK)
+            return detail::sqlite_failure(code);
+        if (code = detail::bind_text(statement.get(), 3, stamp); code != SQLITE_OK)
             return detail::sqlite_failure(code);
         code = sqlite3_step(statement.get());
         if (code != SQLITE_DONE)
@@ -149,7 +151,7 @@ class Store {
         detail::Database candidate(raw);
         if (code != SQLITE_OK)
             return detail::sqlite_failure(code);
-        if ((code = sqlite3_busy_timeout(candidate.get(), 5000)) != SQLITE_OK)
+        if (code = sqlite3_busy_timeout(candidate.get(), 5000); code != SQLITE_OK)
             return detail::sqlite_failure(code);
         sqlite3_stmt* test = nullptr;
         code =

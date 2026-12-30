@@ -3,6 +3,20 @@
 These rules extend the Pal repository's ownership and activation rules for
 all C++ code in this subtree.
 
+## Required Limited C++ gate
+
+- Run [Limited C++](https://github.com/OtakuNathan/limited_cpp) on all
+  affected translation units and fixtures before declaring a native change
+  complete. Include users of changed headers. A normal Release build alone
+  does not satisfy this gate.
+- Use the [strict Clang 19 setup](README.md#limited-c-migration) with
+  `PAL_NATIVE_LIMITED_CPP_ALL=ON`. For merge or release, audit the full
+  bundle from the repository root with
+  `python3 scripts/native/check_limited_cpp.py build/strict -j 4`.
+  Add affected fixture targets with `--targets`.
+- Report the scope checked and any blockers. Keep the gate open if checks
+  fail or cannot run.
+
 ## Explicit outcomes; no exceptions
 
 - Use typed result/status variants for fallible operations, including parsing,

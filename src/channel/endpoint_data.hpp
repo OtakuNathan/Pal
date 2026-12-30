@@ -209,7 +209,7 @@ class Owner final {
         sqlite::Database db(raw);
         if (code != SQLITE_OK)
             return failure(code);
-        if ((code = sqlite3_busy_timeout(raw, 30000)) != SQLITE_OK)
+        if (code = sqlite3_busy_timeout(raw, 30000); code != SQLITE_OK)
             return failure(code);
         return db;
     }
@@ -229,7 +229,10 @@ class Owner final {
         Reply collect() {
             Reply result;
             int code;
-            while ((code = sqlite3_step(stmt.get())) == SQLITE_ROW) {
+            for (;;) {
+                code = sqlite3_step(stmt.get());
+                if (code != SQLITE_ROW)
+                    break;
                 auto row = read(stmt.get());
                 if (!row)
                     return {{Code::invalid}};

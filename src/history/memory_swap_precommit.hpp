@@ -90,15 +90,17 @@ inline swap::Receipt transaction(std::string root, bool writing, Fn fn, Input...
             auto code = exec(db, writing ? "BEGIN IMMEDIATE" : "BEGIN");
             if (code != SQLITE_OK)
                 return finish(swap::Stage::begin, code);
-            if (writing && (code = sqlite3_busy_timeout(db, 0)) != SQLITE_OK)
-                return finish(swap::Stage::begin, code);
+            if (writing) {
+                if (code = sqlite3_busy_timeout(db, 0); code != SQLITE_OK)
+                    return finish(swap::Stage::begin, code);
+            }
             auto value = work(db, transfer::move(payload)...);
             if (auto* error = std::get_if<RecoveryFault>(&value))
                 return finish(error->stage, error->sqlite);
             receipt.jobs.push_back(std::get<Job>(transfer::move(value)).original);
             if (writing) {
                 committing = true;
-                if ((code = exec(db, "COMMIT")) != SQLITE_OK)
+                if (code = exec(db, "COMMIT"); code != SQLITE_OK)
                     return finish(swap::Stage::commit, code);
                 receipt.extent = swap::Extent::committed;
             }
@@ -267,7 +269,7 @@ inline int profile(sqlite3* db, Json expected) {
     auto raw = sqlite::column_text(stmt.get(), 0);
     if (!raw.valid || !raw.value)
         return SQLITE_CORRUPT;
-    if ((code = metadata::detail::done(stmt.get())) != SQLITE_OK)
+    if (code = metadata::detail::done(stmt.get()); code != SQLITE_OK)
         return code;
     auto actual = metadata::detail::parse_profile(db, std::exchange(*raw.value, {})),
          wanted = metadata::detail::parse_profile(db, expected.dump());

@@ -195,7 +195,8 @@ class ResponsesUsage {
                 if (!seen[i])
                     counts_[i] = std::max(std::int64_t{0}, *n);
             }
-            seen[i] = present_[i] = true;
+            present_[i] = true;
+            seen[i] = true;
         }
         auto obsolete = std::ranges::remove_if(
             anomalies_, [seen](Kind kind) { return seen[index(kind)]; }, &Anomaly::kind);

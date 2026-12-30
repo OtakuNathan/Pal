@@ -36,7 +36,7 @@ QUERY_ALIASES = (
 )
 
 
-PAL_TOOL_FACET_API = 2
+PAL_TOOL_FACET_API = 3
 
 
 def register_native_tools(

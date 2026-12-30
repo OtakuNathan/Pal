@@ -53,13 +53,16 @@ std::optional<Fault> rows(sqlite3* db, const char* sql, Stage stage, Consumer co
     if (code != SQLITE_OK)
         return Fault{stage, code};
     std::size_t count = 0;
-    while ((code = sqlite3_step(raw)) == SQLITE_ROW) {
+    for (;;) {
+        code = sqlite3_step(raw);
+        if (code != SQLITE_ROW)
+            break;
         if (++count > 65536 || !consume(raw))
             return Fault{stage, SQLITE_MISMATCH};
     }
     if (code != SQLITE_DONE)
         return Fault{stage, code};
-    if ((code = sqlite3_finalize(statement.release())) != SQLITE_OK)
+    if (code = sqlite3_finalize(statement.release()); code != SQLITE_OK)
         return Fault{stage, code};
     return {};
 }
@@ -93,7 +96,9 @@ using PreferenceRead = std::variant<Preference, Fault>;
         db, "SELECT setting_value FROM pal_runtime_settings WHERE setting_key=?1", -1, &raw,
         nullptr);
     sqlite::Statement query(raw);
-    if (code != SQLITE_OK || (code = sqlite::bind_text(raw, 1, key)) != SQLITE_OK)
+    if (code != SQLITE_OK)
+        return Fault{Stage::preferences, code};
+    if (code = sqlite::bind_text(raw, 1, key); code != SQLITE_OK)
         return Fault{Stage::preferences, code};
     Preference result{transfer::move(plugin_id), {}};
     code = sqlite3_step(raw);
@@ -110,7 +115,7 @@ using PreferenceRead = std::variant<Preference, Fault>;
     }
     if (code != SQLITE_DONE)
         return Fault{Stage::preferences, code};
-    if ((code = sqlite3_finalize(query.release())) != SQLITE_OK)
+    if (code = sqlite3_finalize(query.release()); code != SQLITE_OK)
         return Fault{Stage::preferences, code};
     return result;
 }
@@ -127,11 +132,11 @@ using PreferenceRead = std::variant<Preference, Fault>;
     sqlite::Database db(raw);
     if (rc != SQLITE_OK)
         return Fault{Stage::open, rc};
-    if ((rc = sqlite3_busy_timeout(raw, 5000)) != SQLITE_OK)
+    if (rc = sqlite3_busy_timeout(raw, 5000); rc != SQLITE_OK)
         return Fault{Stage::begin, rc};
     auto read = first_party_preference(raw, transfer::move(plugin_id));
     auto* closing = db.release();
-    if ((rc = sqlite3_close(closing)) != SQLITE_OK) {
+    if (rc = sqlite3_close(closing); rc != SQLITE_OK) {
         sqlite3_close_v2(closing);
         return Fault{Stage::close, rc};
     }
@@ -241,16 +246,17 @@ using PreferenceRead = std::variant<Preference, Fault>;
     sqlite::Database db(raw);
     if (code != SQLITE_OK)
         return Fault{Stage::open, code};
-    if ((code = sqlite3_busy_timeout(raw, 5000)) != SQLITE_OK ||
-        (code = sqlite3_exec(raw, "BEGIN", nullptr, nullptr, nullptr)) != SQLITE_OK)
+    if (code = sqlite3_busy_timeout(raw, 5000); code != SQLITE_OK)
+        return Fault{Stage::begin, code};
+    if (code = sqlite3_exec(raw, "BEGIN", nullptr, nullptr, nullptr); code != SQLITE_OK)
         return Fault{Stage::begin, code};
     auto result = read_snapshot(raw, observe_retained);
     if (std::holds_alternative<Fault>(result))
         return result;
-    if ((code = sqlite3_exec(raw, "COMMIT", nullptr, nullptr, nullptr)) != SQLITE_OK)
+    if (code = sqlite3_exec(raw, "COMMIT", nullptr, nullptr, nullptr); code != SQLITE_OK)
         return Fault{Stage::commit, code};
     auto* closing = db.release();
-    if ((code = sqlite3_close(closing)) != SQLITE_OK) {
+    if (code = sqlite3_close(closing); code != SQLITE_OK) {
         sqlite3_close_v2(closing);
         return Fault{Stage::close, code};
     }

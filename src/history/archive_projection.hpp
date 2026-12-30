@@ -131,9 +131,12 @@ inline ir::Json user_row(ir::Json row, ir::Json origin, std::string text) {
 // synchronous projection of the existing result, not a new snapshot owner.
 inline void omit_snapshot_hint(std::string* text, std::string_view hint) {
     constexpr std::string_view replacement = "[External snapshot omitted; archived preview only.]";
-    for (std::size_t at = 0; (at = text->find(hint, at)) != std::string::npos;
-         at += replacement.size())
+    for (std::size_t at = 0;; at += replacement.size()) {
+        at = text->find(hint, at);
+        if (at == std::string::npos)
+            break;
         text->replace(at, hint.size(), replacement);
+    }
 }
 inline std::string archive_preview(ir::ToolResult const* result) {
     constexpr std::string_view legacy_suffix =

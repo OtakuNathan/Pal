@@ -547,7 +547,7 @@ class ObservationScope(_IsolatedWorkerTransport):
 
 
 class IsolatedToolProvider(_IsolatedWorkerTransport):
-    """Process-isolated proxy for a community PAL_TOOL_FACET_API=2 tool module."""
+    """Process-isolated proxy for a community PAL_TOOL_FACET_API=3 tool module."""
 
     def __init__(self, root: Path, module_name: str) -> None:
         super().__init__(module_name)

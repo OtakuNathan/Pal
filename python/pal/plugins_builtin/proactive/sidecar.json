@@ -2056,5 +2056,6 @@
     "upsert_proactive_task"
   ],
   "continuous": true,
-  "deadline_peer": "workflows.scheduled.v1"
+  "deadline_peer": "workflows.scheduled.v1",
+  "tool_result_api": 3
 }

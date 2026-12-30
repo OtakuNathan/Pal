@@ -45,7 +45,7 @@ inline int wal_mode(sqlite3* db) {
     sqlite::Statement stmt(raw);
     if (code != SQLITE_OK)
         return code;
-    if ((code = sqlite3_step(raw)) != SQLITE_ROW)
+    if (code = sqlite3_step(raw); code != SQLITE_ROW)
         return code == SQLITE_DONE ? SQLITE_ERROR : code;
     auto mode = sqlite::column_text(raw, 0);
     if (!mode.valid || mode.value != "wal")
@@ -81,11 +81,11 @@ inline int verify_schema(sqlite3* db) {
     sqlite::Statement metadata(meta);
     if (status != SQLITE_OK)
         return status;
-    if ((status = sqlite3_step(meta)) != SQLITE_ROW)
+    if (status = sqlite3_step(meta); status != SQLITE_ROW)
         return status;
     if (sqlite3_column_type(meta, 0) != SQLITE_INTEGER || sqlite3_column_int64(meta, 0) != 13)
         return SQLITE_CORRUPT;
-    if ((status = sqlite3_step(meta)) != SQLITE_DONE)
+    if (status = sqlite3_step(meta); status != SQLITE_DONE)
         return status;
     metadata.reset();
     meta = nullptr;
@@ -95,13 +95,13 @@ inline int verify_schema(sqlite3* db) {
     metadata.reset(meta);
     if (status != SQLITE_OK)
         return status;
-    if ((status = sqlite3_step(meta)) != SQLITE_ROW)
+    if (status = sqlite3_step(meta); status != SQLITE_ROW)
         return status;
     auto declaration = sqlite::column_text(meta, 0);
     if (!declaration.valid || !declaration.value ||
         sqlite3_strlike("CREATE VIRTUAL TABLE%USING fts5(%", declaration.value->c_str(), 0) != 0)
         return SQLITE_CORRUPT;
-    if ((status = sqlite3_step(meta)) != SQLITE_DONE)
+    if (status = sqlite3_step(meta); status != SQLITE_DONE)
         return status;
     metadata.reset();
     for (auto sql : shapes) {
@@ -123,12 +123,12 @@ inline std::variant<int, sqlite3_int64> missing_bindings(sqlite3* db) {
     sqlite::Statement stmt(raw);
     if (code != SQLITE_OK)
         return code;
-    if ((code = sqlite3_step(raw)) != SQLITE_ROW)
+    if (code = sqlite3_step(raw); code != SQLITE_ROW)
         return code;
     if (sqlite3_column_type(raw, 0) != SQLITE_INTEGER)
         return SQLITE_CORRUPT;
     auto count = sqlite3_column_int64(raw, 0);
-    if ((code = sqlite3_step(raw)) != SQLITE_DONE)
+    if (code = sqlite3_step(raw); code != SQLITE_DONE)
         return code;
     return count;
 }
@@ -162,7 +162,7 @@ inline std::variant<std::optional<std::string>, int> observed_head(sqlite3* db) 
     sqlite::Statement stmt(raw);
     if (code != SQLITE_OK)
         return code;
-    if ((code = sqlite3_step(raw)) == SQLITE_DONE) {
+    if (code = sqlite3_step(raw); code == SQLITE_DONE) {
         stmt.reset();
         raw = nullptr;
         code = sqlite3_prepare_v2(db, "SELECT 1 FROM memory_settings WHERE key='frozen_generation'",
@@ -187,7 +187,7 @@ inline std::variant<std::optional<std::string>, int> observed_head(sqlite3* db) 
         sqlite3_column_type(raw, 5) != SQLITE_INTEGER || sqlite3_column_int64(raw, 5) != 0 ||
         !provider.valid || !provider.value || provider.value->empty())
         return SQLITE_CORRUPT;
-    if ((code = sqlite3_step(raw)) != SQLITE_DONE)
+    if (code = sqlite3_step(raw); code != SQLITE_DONE)
         return code == SQLITE_ROW ? SQLITE_CORRUPT : code;
     return transfer::move(id).value;
 }
@@ -262,18 +262,23 @@ inline Receipt initialize(std::string root) {
     tx.db.reset(raw);
     if (code != SQLITE_OK)
         return tx.finish(Stage::open, 0, code);
-    if ((code = sqlite3_busy_timeout(raw, 0)) != SQLITE_OK || (code = wal_mode(raw)) != SQLITE_OK)
+    if (code = sqlite3_busy_timeout(raw, 0); code != SQLITE_OK)
+        return tx.finish(Stage::journal, 0, code);
+    if (code = wal_mode(raw); code != SQLITE_OK)
         return tx.finish(Stage::journal, 0, code);
     tx.result.wal = true;
-    if ((code = exec(raw, "PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;")) != SQLITE_OK)
+    if (code = exec(raw, "PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;"); code != SQLITE_OK)
         return tx.finish(Stage::transaction, 0, code);
-    if ((code = exec(raw, schema)) != SQLITE_OK || (code = verify_schema(raw)) != SQLITE_OK ||
-        (code = backfill(raw)) != SQLITE_OK)
+    if (code = exec(raw, schema); code != SQLITE_OK)
+        return tx.finish(Stage::schema, 0, code);
+    if (code = verify_schema(raw); code != SQLITE_OK)
+        return tx.finish(Stage::schema, 0, code);
+    if (code = backfill(raw); code != SQLITE_OK)
         return tx.finish(Stage::schema, 0, code);
     auto head = observed_head(raw);
     if (auto* error = std::get_if<int>(&head))
         return tx.finish(Stage::head, 0, *error);
-    if ((code = exec(raw, "COMMIT")) != SQLITE_OK)
+    if (code = exec(raw, "COMMIT"); code != SQLITE_OK)
         return tx.finish(Stage::commit, 0, code, true);
     tx.result.extent = Extent::committed;
     auto generation = std::get<std::optional<std::string>>(transfer::move(head));

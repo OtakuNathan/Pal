@@ -42,7 +42,10 @@ inline std::optional<Json> settings(sqlite3* db) {
                    {"dreaming_schedule", nullptr},
                    {"dreaming_next_due", nullptr}};
     int code;
-    while ((code = sqlite3_step(stmt.get())) == SQLITE_ROW) {
+    for (;;) {
+        code = sqlite3_step(stmt.get());
+        if (code != SQLITE_ROW)
+            break;
         auto key = text_at(stmt.get(), 0), value = text_at(stmt.get(), 1);
         if (!key || !value)
             return {};
@@ -169,7 +172,10 @@ inline Receipt reminders(sqlite3* db) {
     if (!stmt)
         return failure(db);
     int code;
-    while ((code = sqlite3_step(stmt.get())) == SQLITE_ROW) {
+    for (;;) {
+        code = sqlite3_step(stmt.get());
+        if (code != SQLITE_ROW)
+            break;
         auto run = text_at(stmt.get(), 0), state = text_at(stmt.get(), 1),
              report = text_at(stmt.get(), 2);
         if (!run || !state || !report)

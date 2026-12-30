@@ -1219,7 +1219,7 @@ from pal.execution.native_tool_facet import FacetReceipt
 from pal.shared.tool_outcomes import EffectOutcome, RetryDirective
 from pal.execution.native_tool_facet import FacetToolDescriptor, FacetToolOutcome
 
-PAL_TOOL_FACET_API = 2
+PAL_TOOL_FACET_API = 3
 
 def register_native_tools(register, root, set_approval_policy):
     async def handler(args, context):

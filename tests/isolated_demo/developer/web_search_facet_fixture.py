@@ -17,7 +17,7 @@ from pal.plugins_builtin.web_search import native_tools
 from pal.web_search.service import DuckDuckGoSearchProvider
 
 
-PAL_TOOL_FACET_API = 2
+PAL_TOOL_FACET_API = 3
 
 def register_native_tools(
     register: Callable[[FacetToolDescriptor, FacetToolHandler], None], runtime_root: Path,

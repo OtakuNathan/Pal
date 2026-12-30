@@ -123,7 +123,7 @@ console.log(hello);
         site = stage_sdk(root)
         register_fixture(root, _build(), site, "consent_fixture", """
 from pal.execution.native_tool_facet import FacetToolDescriptor, FacetToolOutcome
-PAL_TOOL_FACET_API = 2
+PAL_TOOL_FACET_API = 3
 
 def register_native_tools(register, root, set_approval_policy):
     async def handler(args, context):

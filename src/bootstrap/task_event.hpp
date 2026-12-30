@@ -1,9 +1,11 @@
 #pragma once
+#include "../execution/output_limit.hpp"
 #include "../channel/user_route.hpp"
 #include "pal_native/port.hpp"
 #include <functional>
 #include <string>
 #include <variant>
+#include <vector>
 
 namespace pal::native_v1::bootstrap {
 // Only an attached producer can transfer a notification. Each accepted
@@ -32,7 +34,9 @@ struct TaskObservation {
 };
 struct TaskNotice {
     std::string claim, id;
-    std::variant<TaskContent, TaskProposal, TaskObservation> content;
+    std::variant<TaskContent, TaskProposal, TaskObservation,
+                 std::vector<execution::ObservationItem>>
+        content;
     channel::UserRoute route;
 };
 enum class TaskPoll : unsigned { empty, advanced, retry, failed, retained, deferred };

@@ -1,6 +1,26 @@
 # Result Guidance Contract — Tool Guidance Layering and Result-Side Affordance
 
-Version: v2 implementation · 2026-09-24 · Task package `../pal-result-guidance/origin/` (v2.0)
+## Tool result API 3
+
+The sidecar protocol stays at `pal.sidecar.v1`. Tool providers declare
+`tool_result_api: 3` in the ordered manifest and return the same declaration
+at runtime. Regenerate the manifest with the current SDK. Facet modules set
+`PAL_TOOL_FACET_API = 3`. A missing or incompatible marker blocks attachment.
+An optional provider can be repaired while detached. Its dependents stay
+suspended. Required service failures still block startup.
+
+Use `content` for business output, including any business JSON. Put short,
+public, per-call control text in `meta`. Keep the typed receipt, snapshot
+ownership, private diagnostics and structured echo data separate. Execution
+budgets only the body. It renders public status, execution effect, error code,
+recovery and validated actions as text after the preview. Both sections count
+toward model input. A plain success can omit all guidance.
+
+The public control section has a 16 KiB UTF-8 limit. Oversized static follow-ups
+fail catalog compilation. Dynamic overflow reports `tool_meta_limit` while
+retaining the body and known effect. Inspect the provider and reconcile any
+uncertain mutation before retrying. Never use this channel to bypass output
+limits. Each batched Shell observation keeps its own preview and status.
 
 ## Three-Way Division of Responsibility
 
@@ -34,18 +54,17 @@ mounted contract, omitting defaults, enum values and business arguments.
 Unavailable targets are omitted. A closed checklist suppresses follow-ups even
 when the closing step was successful.
 
-After Execution budgets the body, L1 adds `next_tool_hints` to the tool result's
-single metadata object on the first retained success of the source alias. For example,
+History appends the compiled text on the first retained success of the source alias.
 
 ```text
 Checklist upserted
 
-Tool result metadata: {"next_tool_hints":[{"name":"complete_checklist_step","signature":"complete_checklist_step(step: string)","use_when":"A planned step is complete."}]}
+Next:
+complete_checklist_step(step: string) — A planned step is complete.
 ```
 
-The metadata is outside the inline body limit and still counts towards model input.
-The marker is owned by Execution. Text in tool stdout grants no authority to merge
-metadata. Calls through `call_tool` use the target alias for both accepted envelope
+History treats the prepared text as opaque. Output resembling a marker
+has no special meaning. Calls through `call_tool` use the target alias for both accepted envelope
 spellings. Rollback or Compact restores eligibility when the last supporting success
 leaves L1. Failure guidance and actions tied to a specific receipt bypass this filter.
 For example, only a real shell session or retained output warrants a session read.

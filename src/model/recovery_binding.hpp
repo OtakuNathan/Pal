@@ -102,7 +102,8 @@ class RecoveryBinding final {
         auto facts = admitted_.get().facts && budget_attempt_ ? budget_attempt_->facts()
                                                               : admitted_.get().facts;
         admitted_.emplace(Admission{transfer::move(request), transfer::move(facts)});
-        active_ticket_ = latest_ticket_ = ticket;
+        latest_ticket_ = ticket;
+        active_ticket_ = ticket;
         return true;
     }
     std::optional<recovery_policy::Input>
