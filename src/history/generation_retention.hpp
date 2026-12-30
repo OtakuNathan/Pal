@@ -68,7 +68,7 @@ inline std::variant<Pin, int> read_pin(sqlite3* db, std::string workflow) {
   if(!generation.valid || !generation.value || !identifier(*generation.value) || sqlite3_column_type(stmt.get(), 1) != SQLITE_INTEGER ||
      (released != 0 && released != 1))
     return SQLITE_CORRUPT;
-  if((code = done(stmt.get())) != SQLITE_OK) return code;
+  if(code = done(stmt.get()); code != SQLITE_OK) return code;
   return Pin{released ? State::Released : State::Live, std::exchange(*generation.value, {})};
 }
 inline int write(sqlite3* db, char const* sql, std::initializer_list<std::string_view> values, bool zero_ok) {
@@ -116,7 +116,7 @@ inline std::variant<bool, int> exists(sqlite3* db, char const* sql, std::string 
   auto code = sqlite3_step(stmt.get());
   if(code == SQLITE_DONE) return false;
   if(code != SQLITE_ROW) return code;
-  if((code = done(stmt.get())) != SQLITE_OK) return code;
+  if(code = done(stmt.get()); code != SQLITE_OK) return code;
   return true;
 }
 }
@@ -203,7 +203,7 @@ inline PinReceipt pin_operation(std::string root, unsigned op, std::string workf
       auto old = std::get<Pin>(transfer::move(observed));
       if(operation == Operation::pinned) {
         if(old.state != State::Live) return finish(Stage::read, 0, SQLITE_NOTFOUND);
-        if((code = data::detail::registered(raw, old.generation, false)) != SQLITE_OK) return finish(Stage::read, 0, code);
+        if(code = data::detail::registered(raw, old.generation, false); code != SQLITE_OK) return finish(Stage::read, 0, code);
         result.generation.assign(std::exchange(old.generation, {}));
         return finish(Stage::complete, 0, 0);
       }
@@ -217,12 +217,12 @@ inline PinReceipt pin_operation(std::string root, unsigned op, std::string workf
           if(!current) return finish(Stage::read, 0, SQLITE_NOTFOUND);
           result.generation.assign(*transfer::move(current));
         } else {
-          if((code = data::detail::registered(raw, old.generation, false)) != SQLITE_OK) return finish(Stage::read, 0, code);
+          if(code = data::detail::registered(raw, old.generation, false); code != SQLITE_OK) return finish(Stage::read, 0, code);
           result.generation.assign(old.generation);
         }
         if(managed) {
           mutating = true;
-          if((code = write(raw, "INSERT OR IGNORE INTO workflow_memory_owners VALUES(?1)", {workflow}, true)) != SQLITE_OK)
+          if(code = write(raw, "INSERT OR IGNORE INTO workflow_memory_owners VALUES(?1)", {workflow}, true); code != SQLITE_OK)
             return finish(Stage::write, 0, code);
           auto owner = exists(raw, "SELECT 1 FROM workflow_memory_owners WHERE workflow_id=?1", workflow);
           if(auto* error = std::get_if<int>(&owner)) return finish(Stage::write, 0, *error);
@@ -230,12 +230,12 @@ inline PinReceipt pin_operation(std::string root, unsigned op, std::string workf
         }
         if(old.state == State::Absent) {
           mutating = true;
-          if((code = write(raw, "INSERT INTO workflow_pins VALUES(?1,?2,0,?3)", {workflow, result.generation, stamp})) != SQLITE_OK)
+          if(code = write(raw, "INSERT INTO workflow_pins VALUES(?1,?2,0,?3)", {workflow, result.generation, stamp}); code != SQLITE_OK)
             return finish(Stage::write, 0, code);
         }
       } else if(old.state == State::Live) {
         mutating = true;
-        if((code = write(raw, "UPDATE workflow_pins SET released=1 WHERE workflow_id=?1 AND released=0", {workflow})) != SQLITE_OK)
+        if(code = write(raw, "UPDATE workflow_pins SET released=1 WHERE workflow_id=?1 AND released=0", {workflow}); code != SQLITE_OK)
           return finish(Stage::write, 0, code);
       }
       auto verified = read_pin(raw, workflow);
@@ -245,7 +245,7 @@ inline PinReceipt pin_operation(std::string root, unsigned op, std::string workf
          (operation == Operation::release && row.generation != old.generation))
         return finish(Stage::write, 0, SQLITE_CORRUPT);
       committing = true;
-      if((code = exec(raw, "COMMIT")) != SQLITE_OK) return finish(Stage::commit, 0, code);
+      if(code = exec(raw, "COMMIT"); code != SQLITE_OK) return finish(Stage::commit, 0, code);
       result.extent = Extent::committed;
       committing = false;
       return finish(Stage::complete, 0, 0);
@@ -339,7 +339,9 @@ inline std::variant<std::vector<GenerationRow>, int> generations(sqlite3* db) {
     if(auto* error = std::get_if<int>(&prepared)) return *error;
     auto stmt = std::get<sqlite::Statement>(transfer::move(prepared));
     int code;
-    while((code = sqlite3_step(stmt.get())) == SQLITE_ROW) {
+    for(;;) {
+      code = sqlite3_step(stmt.get());
+      if(code != SQLITE_ROW) break;
       if(keep) {
         --keep;
         continue;
@@ -371,12 +373,12 @@ inline std::variant<std::set<std::string>, int> migrations(sqlite3* db) {
   if(code != SQLITE_ROW) return code;
   auto kind = sqlite::column_text(stmt.get(), 0);
   if(!kind.valid || kind.value != "table") return SQLITE_CORRUPT;
-  if((code = done(stmt.get())) != SQLITE_OK) return code;
+  if(code = done(stmt.get()); code != SQLITE_OK) return code;
   stmt.reset();
   auto prepared = statement(db, "SELECT source_generation,candidate_generation FROM memory_swap_jobs WHERE phase NOT IN ('complete','superseded')");
   if(auto* error = std::get_if<int>(&prepared)) return *error;
   auto jobs = std::get<sqlite::Statement>(transfer::move(prepared));
-  while((code = sqlite3_step(jobs.get())) == SQLITE_ROW)
+  for(code = sqlite3_step(jobs.get()); code == SQLITE_ROW; code = sqlite3_step(jobs.get()))
     for(int i = 0; i < 2; ++i) {
       auto name = sqlite::column_text(jobs.get(), i);
       if(!name.valid || !name.value) return SQLITE_CORRUPT;
@@ -427,7 +429,7 @@ inline int remove_contents(int directory, dev_t device, bool top, bool* changed)
         error = ESTALE;
         break;
       }
-      if((error = remove_contents(child.get(), device, false, changed))) break;
+      if(error = remove_contents(child.get(), device, false, changed); error) break;
       if(!same_inode(directory, entry->d_name, child.get())) {
         error = ESTALE;
         break;
@@ -437,7 +439,7 @@ inline int remove_contents(int directory, dev_t device, bool top, bool* changed)
         break;
       }
       *changed = true;
-      if((error = child.close())) break;
+      if(error = child.close(); error) break;
     } else {
       // Symlinks are entries, never traversed. No path outside the
       // exact selected generation participates in physical collection.
@@ -563,12 +565,12 @@ inline CollectReceipt collect(std::string root, Cutoff cutoff) {
           }
         }
         mutating = true;
-        if((code = write(db, "UPDATE generations SET collected=1 WHERE generation_id=?1 AND collected=0", {row.id})) != SQLITE_OK)
+        if(code = write(db, "UPDATE generations SET collected=1 WHERE generation_id=?1 AND collected=0", {row.id}); code != SQLITE_OK)
           return finish(Stage::write, 0, code);
         marked.push_back(std::exchange(row.id, {}));
       }
       committing = true;
-      if((code = exec(db, "COMMIT")) != SQLITE_OK) return finish(Stage::commit, 0, code);
+      if(code = exec(db, "COMMIT"); code != SQLITE_OK) return finish(Stage::commit, 0, code);
       result.extent = Extent::committed;
       committing = false;
       result.collected.assign(std::make_move_iterator(marked.begin()), std::make_move_iterator(marked.end()));
@@ -617,7 +619,7 @@ public:
     if(auto* error = std::get_if<int>(&observed)) return fail(Stage::read, 0, *error);
     auto pin = std::get<Pin>(transfer::move(observed));
     if(pin.state != State::Live) return fail(Stage::read, 0, SQLITE_NOTFOUND);
-    if((code = data::detail::registered(raw, pin.generation, false)) != SQLITE_OK) return fail(Stage::read, 0, code);
+    if(code = data::detail::registered(raw, pin.generation, false); code != SQLITE_OK) return fail(Stage::read, 0, code);
     if(auto error = files_.open(transfer::move(root), pin.generation, false)) return fail(Stage::open, error, 0);
     if(auto error = files_.source_lock()) return fail(Stage::lease, error, 0);
     auto recheck = read_pin(raw, transfer::move(workflow));
@@ -631,8 +633,8 @@ public:
       generation_.reset(owned.release());
     }
     auto db = generation_.get();
-    if((code = exec(db, "PRAGMA query_only=ON")) != SQLITE_OK) return fail(Stage::open, 0, code);
-    if((code = exec(db, "SELECT 1 FROM sqlite_schema LIMIT 1")) != SQLITE_OK) return fail(Stage::read, 0, code);
+    if(code = exec(db, "PRAGMA query_only=ON"); code != SQLITE_OK) return fail(Stage::open, 0, code);
+    if(code = exec(db, "SELECT 1 FROM sqlite_schema LIMIT 1"); code != SQLITE_OK) return fail(Stage::read, 0, code);
     if(!sqlite3_get_autocommit(raw) || !sqlite3_get_autocommit(db)) return fail(Stage::read, 0, SQLITE_MISUSE);
     identity_.assign(transfer::move(pin).generation);
     PinReceipt result;

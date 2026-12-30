@@ -1335,7 +1335,8 @@ public:
       return false;
     draft_.reset();
     menu_.reset();
-    generation_ = scope_ = 0;
+    scope_ = 0;
+    generation_ = 0;
     identity_.reset();
     refresh_source_.reset();
     return resident_phase_.dispatch<RE::Close>() && phase_.dispatch<E::Close>();

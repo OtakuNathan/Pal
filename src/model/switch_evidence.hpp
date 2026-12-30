@@ -74,15 +74,16 @@ inline std::optional<Edges> load(sqlite3* settings, HostEndpointPolicyInventory 
     known.emplace(*transfer::move(hash), static_cast<std::size_t>(item - inventory->rows.cbegin()));
   }
   sqlite3_stmt* raw = nullptr;
-  rc = sqlite3_prepare_v2(
-      db,
-      "SELECT source,target,capability,receipt,EXISTS ("
-      " SELECT 1 FROM replay_v1 AS c WHERE c.source=e.source AND c.target=e.target AND c.capability='cache_observation'"
-      ") FROM replay_v1 AS e WHERE capability IN ('history','reasoning','compaction') ORDER BY target,source,capability",
-      -1, &raw, nullptr);
+  rc = sqlite3_prepare_v2(db,
+                          "SELECT source,target,capability,receipt,EXISTS ("
+                          " SELECT 1 FROM replay_v1 AS c WHERE c.source=e.source AND c.target=e.target AND c.capability='cache_observation'"
+                          ") FROM replay_v1 AS e WHERE capability IN ('history','reasoning','compaction') ORDER BY target,source,capability",
+                          -1, &raw, nullptr);
   sqlite::Statement stmt(raw);
   if(rc != SQLITE_OK) return {};
-  while((rc = sqlite3_step(raw)) == SQLITE_ROW) {
+  for(;;) {
+    rc = sqlite3_step(raw);
+    if(rc != SQLITE_ROW) break;
     auto a = sqlite::column_text(raw, 0), b = sqlite::column_text(raw, 1), cap = sqlite::column_text(raw, 2), data = sqlite::column_text(raw, 3);
     if(!a.value || !b.value || !cap.value || !data.value) return {};
     auto from = known.find(*a.value), to = known.find(*b.value);
@@ -100,7 +101,8 @@ inline std::optional<Edges> load(sqlite3* settings, HostEndpointPolicyInventory 
                         false,
                         false,
                         false,
-                        source->policy.value.route.compact == "openai_responses", sqlite3_column_int(raw, 4) != 0});
+                        source->policy.value.route.compact == "openai_responses",
+                        sqlite3_column_int(raw, 4) != 0});
     auto* edge = &edges->back();
     if(*cap.value == "history") edge->history = verified(receipt);
     else if(*cap.value == "reasoning") edge->reasoning = verified(receipt);

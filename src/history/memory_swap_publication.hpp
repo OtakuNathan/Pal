@@ -25,7 +25,7 @@ inline std::variant<bool, int> indexes_ready(sqlite3* db) {
   auto code = sqlite3_step(stmt.get());
   if(code == SQLITE_DONE) return true;
   if(code != SQLITE_ROW) return code;
-  if((code = metadata::detail::done(stmt.get())) != SQLITE_OK) return code;
+  if(code = metadata::detail::done(stmt.get()); code != SQLITE_OK) return code;
   return false;
 }
 inline bool valid_rows(Json const* rows) {
@@ -114,10 +114,10 @@ inline Receipt publish_verified(std::string root, std::string id, std::string so
     result.candidate->sqlite = code;
     return result.finish(Stage::candidate_proof, 0, code);
   }
-  if((code = swap::detail::verify_revisions(result.db.get(), &rows)) != SQLITE_OK) return result.finish(Stage::archive, 0, code);
+  if(code = swap::detail::verify_revisions(result.db.get(), &rows); code != SQLITE_OK) return result.finish(Stage::archive, 0, code);
   auto ready = indexes_ready(result.db.get());
   if(auto* error = std::get_if<int>(&ready)) return result.finish(Stage::inventory, 0, *error);
-  if((code = generation::detail::close(&result.db)) != SQLITE_OK) return result.finish(Stage::candidate, 0, code);
+  if(code = generation::detail::close(&result.db); code != SQLITE_OK) return result.finish(Stage::candidate, 0, code);
   result.seal.emplace(generation::detail::seal_locked(&result.target, true));
   result.seal->generation.assign(candidate);
   if(result.seal->stage != generation::Stage::complete || result.seal->system || result.seal->sqlite || result.seal->cleanup ||

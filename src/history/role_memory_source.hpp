@@ -85,7 +85,8 @@ inline RowOutcome observe_row(sqlite3* database, std::string_view type, std::str
       database, "SELECT workflow_id,state,version,payload_json FROM bunshin_aggregate_snapshots WHERE aggregate_type=? AND aggregate_id=?", -1, &raw, nullptr);
   sqlite::Statement statement(raw);
   if(code != SQLITE_OK) return Receipt{Code::storage, stage, code};
-  if((code = sqlite::bind_text(raw, 1, type)) != SQLITE_OK || (code = sqlite::bind_text(raw, 2, id)) != SQLITE_OK) return Receipt{Code::storage, stage, code};
+  if(code = sqlite::bind_text(raw, 1, type); code != SQLITE_OK) return Receipt{Code::storage, stage, code};
+  if(code = sqlite::bind_text(raw, 2, id); code != SQLITE_OK) return Receipt{Code::storage, stage, code};
   code = sqlite3_step(raw);
   if(code == SQLITE_DONE) return missing;
   if(code != SQLITE_ROW) return Receipt{Code::storage, stage, code};
@@ -182,10 +183,10 @@ inline Receipt verify(std::string root, std::string input) {
       sqlite3_open_v2((root + "/data/bunshin/bunshin.sqlite3").c_str(), &raw, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_NOFOLLOW, nullptr);
   sqlite::Database database(raw);
   if(code != SQLITE_OK) return {Code::storage, Stage::open, code};
-  if((code = sqlite3_exec(raw, "BEGIN", nullptr, nullptr, nullptr)) != SQLITE_OK) return {Code::storage, Stage::begin, code};
+  if(code = sqlite3_exec(raw, "BEGIN", nullptr, nullptr, nullptr); code != SQLITE_OK) return {Code::storage, Stage::begin, code};
   auto result = inspect(raw, std::get<Source>(transfer::move(source)));
-  if((code = sqlite3_exec(raw, "COMMIT", nullptr, nullptr, nullptr)) != SQLITE_OK) return {Code::storage, Stage::commit, code};
-  if((code = sqlite3_close(database.release())) != SQLITE_OK) {
+  if(code = sqlite3_exec(raw, "COMMIT", nullptr, nullptr, nullptr); code != SQLITE_OK) return {Code::storage, Stage::commit, code};
+  if(code = sqlite3_close(database.release()); code != SQLITE_OK) {
     sqlite3_close_v2(raw);
     return {Code::storage, Stage::cleanup, code};
   }

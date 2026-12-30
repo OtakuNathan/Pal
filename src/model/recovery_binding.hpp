@@ -85,7 +85,8 @@ public:
     if(!request || !can_start(ticket, transfer::move(previous)) || !owns_candidate(ticket, request)) return false;
     auto facts = admitted_.get().facts && budget_attempt_ ? budget_attempt_->facts() : admitted_.get().facts;
     admitted_.emplace(Admission{transfer::move(request), transfer::move(facts)});
-    active_ticket_ = latest_ticket_ = ticket;
+    latest_ticket_ = ticket;
+    active_ticket_ = ticket;
     return true;
   }
   std::optional<recovery_policy::Input> policy(recovery_policy::Selection selection) const noexcept {

@@ -46,7 +46,9 @@ inline std::variant<Strings, int> tombstones(sqlite3* db) {
   auto stmt = std::get<sqlite::Statement>(transfer::move(prepared));
   Strings result;
   int code;
-  while((code = sqlite3_step(stmt.get())) == SQLITE_ROW) {
+  for(;;) {
+    code = sqlite3_step(stmt.get());
+    if(code != SQLITE_ROW) break;
     auto id = column(stmt.get(), 0);
     if(!id) return SQLITE_CORRUPT;
     result.insert(*transfer::move(id));
@@ -64,7 +66,9 @@ inline std::variant<Rows, int> read_rows(sqlite3* db, char const* sql, std::opti
   }
   Rows rows;
   int code;
-  while((code = sqlite3_step(stmt.get())) == SQLITE_ROW) {
+  for(;;) {
+    code = sqlite3_step(stmt.get());
+    if(code != SQLITE_ROW) break;
     Row row;
     if(sqlite3_column_type(stmt.get(), 1) != SQLITE_INTEGER) return SQLITE_CORRUPT;
     row[1].assign(std::to_string(sqlite3_column_int64(stmt.get(), 1)));
@@ -153,7 +157,9 @@ inline std::variant<Pairs, int> pairs(sqlite3* db, char const* sql) {
   auto stmt = std::get<sqlite::Statement>(transfer::move(prepared));
   Pairs rows;
   int code;
-  while((code = sqlite3_step(stmt.get())) == SQLITE_ROW) {
+  for(;;) {
+    code = sqlite3_step(stmt.get());
+    if(code != SQLITE_ROW) break;
     auto first = column(stmt.get(), 0), second = column(stmt.get(), 1);
     if(!first || !second) return SQLITE_CORRUPT;
     rows.emplace_back(*transfer::move(first), *transfer::move(second));
@@ -164,14 +170,14 @@ inline std::variant<Pairs, int> pairs(sqlite3* db, char const* sql) {
 inline int forget(sqlite3* db, Strings const* refs, std::string stamp) {
   int code;
   for(auto ref = (*refs).cbegin(); ref != (*refs).cend(); ++ref) {
-    if((code = add_tombstone(db, *ref, stamp)) != SQLITE_OK) return code;
+    if(code = add_tombstone(db, *ref, stamp); code != SQLITE_OK) return code;
     for(auto [sql, witness] :
         {std::pair{"DELETE FROM archive_records WHERE document_id=?1", "SELECT 1 FROM archive_records WHERE document_id=?1 LIMIT 1"},
          std::pair{"DELETE FROM dreaming_neighbors WHERE document_id=?1", "SELECT 1 FROM dreaming_neighbors WHERE document_id=?1 LIMIT 1"},
          std::pair{"DELETE FROM dreaming_pairs WHERE left_ref=?1 OR right_ref=?1", "SELECT 1 FROM dreaming_pairs WHERE left_ref=?1 OR right_ref=?1 LIMIT 1"}})
-      if((code = remove_exact(db, sql, witness, *ref, false)) != SQLITE_OK) return code;
-    if((code = remove_exact(db, "DELETE FROM archive_fts WHERE document_id=?1", "SELECT 1 FROM archive_fts WHERE document_id=?1 LIMIT 1", *ref, true)) !=
-       SQLITE_OK)
+      if(code = remove_exact(db, sql, witness, *ref, false); code != SQLITE_OK) return code;
+    if(code = remove_exact(db, "DELETE FROM archive_fts WHERE document_id=?1", "SELECT 1 FROM archive_fts WHERE document_id=?1 LIMIT 1", *ref, true);
+       code != SQLITE_OK)
       return code;
   }
   auto batches = pairs(db, "SELECT fingerprint,refs_json FROM dreaming_batches");
@@ -179,9 +185,12 @@ inline int forget(sqlite3* db, Strings const* refs, std::string stamp) {
   for(auto [fingerprint, raw] : transfer::Drain{std::get<Pairs>(transfer::move(batches))}) {
     auto members = string_set(Json::parse(raw, nullptr, false));
     if(!members) return SQLITE_CORRUPT;
-    if(intersects(refs, &*members) && (code = remove_exact(db, "DELETE FROM dreaming_batches WHERE fingerprint=?1",
-                                                           "SELECT 1 FROM dreaming_batches WHERE fingerprint=?1 LIMIT 1", fingerprint, false)) != SQLITE_OK)
-      return code;
+    if(intersects(refs, &*members)) {
+      if(code = remove_exact(db, "DELETE FROM dreaming_batches WHERE fingerprint=?1", "SELECT 1 FROM dreaming_batches WHERE fingerprint=?1 LIMIT 1",
+                             fingerprint, false);
+         code != SQLITE_OK)
+        return code;
+    }
   }
   auto reviews = exists(db, "SELECT 1 FROM sqlite_master WHERE name=?1", "memory_reviews");
   if(auto* error = std::get_if<int>(&reviews)) return *error;
@@ -205,7 +214,7 @@ inline int forget(sqlite3* db, Strings const* refs, std::string stamp) {
       if(!intersects(refs, &*related)) continue;
       auto scrubbed = review_state::invalidate(transfer::move(raw));
       if(scrubbed.code != review_state::Code::ok) return SQLITE_CORRUPT;
-      if((code = retention::detail::write(db, "UPDATE memory_reviews SET state_json=?1 WHERE batch_id=?2", {scrubbed.state, id})) != SQLITE_OK) return code;
+      if(code = retention::detail::write(db, "UPDATE memory_reviews SET state_json=?1 WHERE batch_id=?2", {scrubbed.state, id}); code != SQLITE_OK) return code;
     }
   }
   auto runs = pairs(db, "SELECT run_id,report_json FROM dreaming_runs");
@@ -226,7 +235,7 @@ inline int forget(sqlite3* db, Strings const* refs, std::string stamp) {
     }
     wire_json::put(&kept, "details_removed_after_forgetting", true);
     auto report = review_state::with_raw_members(transfer::move(kept), transfer::move(preserved));
-    if((code = retention::detail::write(db, "UPDATE dreaming_runs SET report_json=?1 WHERE run_id=?2", {report, id})) != SQLITE_OK) return code;
+    if(code = retention::detail::write(db, "UPDATE dreaming_runs SET report_json=?1 WHERE run_id=?2", {report, id}); code != SQLITE_OK) return code;
   }
   return SQLITE_OK;
 }
@@ -326,7 +335,7 @@ inline Receipt run(std::string root, unsigned kind, std::string generation, std:
         if(auto rc = check(); rc != SQLITE_OK) return finish(rc == SQLITE_CONSTRAINT ? Stage::stale : Stage::read, 0, rc);
       }
       if(!generation.empty()) {
-        if((code = data::detail::registered(db, generation, false)) != SQLITE_OK) return finish(Stage::source, 0, code);
+        if(code = data::detail::registered(db, generation, false); code != SQLITE_OK) return finish(Stage::source, 0, code);
         if(auto error = files.open(transfer::move(root), generation, false)) return finish(Stage::source, error);
         if(auto error = files.source_lock()) return finish(Stage::lease, error);
         auto opened = data::detail::open(files.path, true);
@@ -335,7 +344,7 @@ inline Receipt run(std::string root, unsigned kind, std::string generation, std:
           auto owned = std::get<sqlite::Database>(transfer::move(opened));
           source.reset(owned.release());
         }
-        if((code = exec(source.get(), "BEGIN")) != SQLITE_OK) return finish(Stage::source, 0, code);
+        if(code = exec(source.get(), "BEGIN"); code != SQLITE_OK) return finish(Stage::source, 0, code);
       }
       if(op == Operation::deleted_refs) {
         auto refs = tombstones(db);
@@ -352,7 +361,7 @@ inline Receipt run(std::string root, unsigned kind, std::string generation, std:
         if(!refs) return finish(Stage::input, EINVAL);
         mutating = true;
         for(auto ref = (*refs).cbegin(); ref != (*refs).cend(); ++ref)
-          if((code = add_tombstone(db, *ref, stamp)) != SQLITE_OK) return finish(Stage::write, 0, code);
+          if(code = add_tombstone(db, *ref, stamp); code != SQLITE_OK) return finish(Stage::write, 0, code);
       } else {
         auto values = pending(source.get(), op == Operation::unarchived || op == Operation::flush);
         if(auto* error = std::get_if<int>(&values)) return finish(Stage::read, 0, *error);
@@ -362,7 +371,7 @@ inline Receipt run(std::string root, unsigned kind, std::string generation, std:
         } else if(op == Operation::flush) {
           if(!match_rows(&rows, &input)) return finish(Stage::stale, 0, SQLITE_CONSTRAINT);
           mutating = true;
-          if((code = swap::detail::archive(db, transfer::move(input), stamp)) != SQLITE_OK) return finish(Stage::write, 0, code);
+          if(code = swap::detail::archive(db, transfer::move(input), stamp); code != SQLITE_OK) return finish(Stage::write, 0, code);
         } else if(op == Operation::forget) {
           if(!input.is_string() || input.get<std::string>().empty()) return finish(Stage::input, EINVAL);
           auto old = archived(db);
@@ -371,7 +380,7 @@ inline Receipt run(std::string root, unsigned kind, std::string generation, std:
           if(auto* error = std::get_if<int>(&refs)) return finish(Stage::read, 0, *error);
           auto ids = std::get<Strings>(transfer::move(refs));
           mutating = true;
-          if((code = forget(db, &ids, stamp)) != SQLITE_OK) return finish(Stage::write, 0, code);
+          if(code = forget(db, &ids, stamp); code != SQLITE_OK) return finish(Stage::write, 0, code);
           result.rows.assign(ids.begin(), ids.end());
         } else {
           if(!input.is_object() || !input.contains("deleted")) return finish(Stage::input, EINVAL);
@@ -438,7 +447,7 @@ inline Receipt run(std::string root, unsigned kind, std::string generation, std:
       }
       if(write) {
         committing = true;
-        if((code = exec(db, "COMMIT")) != SQLITE_OK) return finish(Stage::commit, 0, code);
+        if(code = exec(db, "COMMIT"); code != SQLITE_OK) return finish(Stage::commit, 0, code);
         result.extent = Extent::committed;
         committing = false;
       }

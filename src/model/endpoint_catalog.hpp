@@ -73,10 +73,14 @@ inline Inventory read_catalog(sqlite3* database, Query query, std::optional<std:
   auto code = sqlite3_prepare_v2(database, sql.c_str(), -1, &raw, nullptr);
   sqlite::Statement statement(raw);
   if(code != SQLITE_OK) return catalog_detail::failure(sqlite3_extended_errcode(database));
-  if(identity && (code = sqlite::bind_text(statement.get(), 1, *identity)) != SQLITE_OK) return catalog_detail::failure(code);
+  if(identity) {
+    if(code = sqlite::bind_text(statement.get(), 1, *identity); code != SQLITE_OK) return catalog_detail::failure(code);
+  }
 
   Inventory result;
-  while((code = sqlite3_step(statement.get())) == SQLITE_ROW) {
+  for(;;) {
+    code = sqlite3_step(statement.get());
+    if(code != SQLITE_ROW) break;
     Row row;
     int column = 0;
 #define PAL_ENDPOINT_FIELD(field)                                                                                                                              \

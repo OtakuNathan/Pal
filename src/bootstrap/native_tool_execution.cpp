@@ -956,7 +956,8 @@ ToolCallResult with_snapshot(ToolCallResult result, execution::snapshots::Ref re
 std::variant<ToolFacetManifest, std::string> NativeToolHostOptions::describe() const noexcept {
   if(facet) return facet->describe();
   ToolFacetManifest manifest;
-  manifest.dispatch.generation = manifest.catalog.generation = manifest.generation;
+  manifest.catalog.generation = manifest.generation;
+  manifest.dispatch.generation = manifest.generation;
   manifest.catalog.domains.assign("[]");
   return manifest;
 }
@@ -2071,8 +2072,13 @@ struct NativeToolExecutionHost::Impl {
                 out.result.structured_json.emplace(result.dump());
                 out.result.value.content.assign(*out.result.structured_json);
               }
-              if(receipt.changed) out.result.value.effect.emplace(out.receipt->effect = ir::Effect::applied);
-              else if(receipt.preference_unknown && !receipt.reconciliation_only) out.result.value.effect.emplace(out.receipt->effect = ir::Effect::unknown);
+              if(receipt.changed) {
+                out.receipt->effect = ir::Effect::applied;
+                out.result.value.effect.emplace(out.receipt->effect);
+              } else if(receipt.preference_unknown && !receipt.reconciliation_only) {
+                out.receipt->effect = ir::Effect::unknown;
+                out.result.value.effect.emplace(out.receipt->effect);
+              }
               budget_receipt(&out, limit, root, ContentPurpose::tool_output);
               if(!receipt.ok) {
                 out.failure_advice.emplace(ToolCallResult::FailureAdvice{

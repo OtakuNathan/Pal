@@ -44,7 +44,7 @@ inline std::variant<sqlite::Database, int> open(std::string path) {
   auto code = sqlite3_open_v2(path.c_str(), &raw, flags, nullptr);
   sqlite::Database db(raw);
   if(code != SQLITE_OK) return code;
-  if((code = sqlite3_busy_timeout(raw, 0)) != SQLITE_OK) return code;
+  if(code = sqlite3_busy_timeout(raw, 0); code != SQLITE_OK) return code;
   return db;
 }
 inline std::variant<Selection, int> select(sqlite3* db) {
@@ -56,12 +56,12 @@ inline std::variant<Selection, int> select(sqlite3* db) {
   auto code = sqlite3_prepare_v2(db, query, -1, &raw, nullptr);
   sqlite::Statement stmt(raw);
   if(code != SQLITE_OK) return code;
-  if((code = sqlite3_step(raw)) != SQLITE_ROW) return code == SQLITE_DONE ? SQLITE_NOTFOUND : code;
+  if(code = sqlite3_step(raw); code != SQLITE_ROW) return code == SQLITE_DONE ? SQLITE_NOTFOUND : code;
   auto id = sqlite::column_text(raw, 0), retired = sqlite::column_text(raw, 2);
   if(!id.valid || !id.value || !name(*id.value) || !retired.valid || sqlite3_column_type(raw, 3) != SQLITE_INTEGER || sqlite3_column_int64(raw, 3) != 0)
     return SQLITE_CORRUPT;
   Selection result{std::exchange(*id.value, {}), sqlite3_column_int(raw, 1) != 0, retired.value && !retired.value->empty()};
-  if((code = sqlite3_step(raw)) != SQLITE_DONE) return code == SQLITE_ROW ? SQLITE_CORRUPT : code;
+  if(code = sqlite3_step(raw); code != SQLITE_DONE) return code == SQLITE_ROW ? SQLITE_CORRUPT : code;
   return result;
 }
 inline std::variant<std::optional<bool>, int> guard_state(sqlite3* db) {
@@ -69,21 +69,21 @@ inline std::variant<std::optional<bool>, int> guard_state(sqlite3* db) {
   auto code = sqlite3_prepare_v2(db, "SELECT type FROM sqlite_master WHERE name='memory_generation_guard'", -1, &raw, nullptr);
   sqlite::Statement stmt(raw);
   if(code != SQLITE_OK) return code;
-  if((code = sqlite3_step(raw)) == SQLITE_DONE) return std::optional<bool>{};
+  if(code = sqlite3_step(raw); code == SQLITE_DONE) return std::optional<bool>{};
   if(code != SQLITE_ROW) return code;
   auto type = sqlite::column_text(raw, 0);
   if(!type.valid || type.value != "table") return SQLITE_CORRUPT;
-  if((code = sqlite3_step(raw)) != SQLITE_DONE) return code == SQLITE_ROW ? SQLITE_CORRUPT : code;
+  if(code = sqlite3_step(raw); code != SQLITE_DONE) return code == SQLITE_ROW ? SQLITE_CORRUPT : code;
   stmt.reset();
   raw = nullptr;
   code = sqlite3_prepare_v2(db, "SELECT writable FROM memory_generation_guard WHERE singleton=1", -1, &raw, nullptr);
   stmt.reset(raw);
   if(code != SQLITE_OK) return code;
-  if((code = sqlite3_step(raw)) != SQLITE_ROW) return code == SQLITE_DONE ? SQLITE_CORRUPT : code;
+  if(code = sqlite3_step(raw); code != SQLITE_ROW) return code == SQLITE_DONE ? SQLITE_CORRUPT : code;
   if(sqlite3_column_type(raw, 0) != SQLITE_INTEGER) return SQLITE_CORRUPT;
   auto writable = sqlite3_column_int64(raw, 0);
   if(writable != 0 && writable != 1) return SQLITE_CORRUPT;
-  if((code = sqlite3_step(raw)) != SQLITE_DONE) return code == SQLITE_ROW ? SQLITE_CORRUPT : code;
+  if(code = sqlite3_step(raw); code != SQLITE_DONE) return code == SQLITE_ROW ? SQLITE_CORRUPT : code;
   return std::optional<bool>{writable != 0};
 }
 inline int execute(sqlite3* db, char const* sql) noexcept { return sqlite3_exec(db, sql, nullptr, nullptr, nullptr); }
@@ -176,33 +176,33 @@ inline Receipt recover(std::string root) {
           auto owned = std::get<sqlite::Database>(transfer::move(database));
           guard.reset(owned.release());
         }
-        if((code = execute(guard.get(), "BEGIN IMMEDIATE")) != SQLITE_OK) return finish(Stage::guard, 0, code);
+        if(code = execute(guard.get(), "BEGIN IMMEDIATE"); code != SQLITE_OK) return finish(Stage::guard, 0, code);
         auto observed = guard_state(guard.get());
         if(auto* failed = std::get_if<int>(&observed)) return finish(Stage::guard, 0, *failed);
         auto writable = std::get<std::optional<bool>>(observed);
         bool change = writable && !*writable;
         if(change) {
           auto before = sqlite3_total_changes(guard.get());
-          if((code = execute(guard.get(), "UPDATE memory_generation_guard SET writable=1 WHERE singleton=1")) != SQLITE_OK)
+          if(code = execute(guard.get(), "UPDATE memory_generation_guard SET writable=1 WHERE singleton=1"); code != SQLITE_OK)
             return finish(Stage::guard, 0, code);
           if(sqlite3_changes(guard.get()) != 1 || sqlite3_total_changes(guard.get()) != before + 1) return finish(Stage::guard, 0, SQLITE_CORRUPT);
           auto updated = guard_state(guard.get());
           if(auto* failed = std::get_if<int>(&updated)) return finish(Stage::guard, 0, *failed);
           if(std::get<std::optional<bool>>(updated) != true) return finish(Stage::guard, 0, SQLITE_CORRUPT);
         }
-        if((code = execute(guard.get(), "COMMIT")) != SQLITE_OK) return finish(Stage::guard_commit, 0, code, change, false);
+        if(code = execute(guard.get(), "COMMIT"); code != SQLITE_OK) return finish(Stage::guard_commit, 0, code, change, false);
         if(change) result.guard = Extent::committed;
         guard.reset();
       }
       if(initial.frozen) {
         auto before = sqlite3_total_changes(catalog.get());
-        if((code = execute(catalog.get(), "DELETE FROM memory_settings WHERE key='frozen_generation'")) != SQLITE_OK) return finish(Stage::clear, 0, code);
+        if(code = execute(catalog.get(), "DELETE FROM memory_settings WHERE key='frozen_generation'"); code != SQLITE_OK) return finish(Stage::clear, 0, code);
         if(sqlite3_changes(catalog.get()) != 1 || sqlite3_total_changes(catalog.get()) != before + 1) return finish(Stage::clear, 0, SQLITE_CORRUPT);
         auto cleared = select(catalog.get());
         if(auto* failed = std::get_if<int>(&cleared)) return finish(Stage::clear, 0, *failed);
         if(std::get<Selection>(cleared).frozen) return finish(Stage::clear, 0, SQLITE_CORRUPT);
       }
-      if((code = execute(catalog.get(), "COMMIT")) != SQLITE_OK) return finish(Stage::catalogue_commit, 0, code, false, initial.frozen);
+      if(code = execute(catalog.get(), "COMMIT"); code != SQLITE_OK) return finish(Stage::catalogue_commit, 0, code, false, initial.frozen);
       if(initial.frozen) result.catalogue = Extent::committed;
       return finish(Stage::complete);
     }

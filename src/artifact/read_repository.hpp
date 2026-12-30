@@ -42,7 +42,8 @@ inline Select selection(Query query, std::string a, std::string b) {
   case Query::missing_hot:
     value.sql.assign(std::string("SELECT ") + record_columns + " FROM artifact_records");
     value.integers.resize(18);
-    value.integers[8] = value.integers[11] = true;
+    value.integers[11] = true;
+    value.integers[8] = true;
     if(query == Query::record) add("artifact_id=?", transfer::move(a));
     else {
       if(query == Query::pending_cleanup) value.sql += " WHERE status='retiring'";
@@ -99,8 +100,8 @@ class Owner final {
     auto code = sqlite3_open_v2(path_.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr);
     sqlite::Database db(raw);
     if(code != SQLITE_OK) return Receipt{Code::storage, code};
-    if((code = sqlite3_busy_timeout(raw, 5000)) != SQLITE_OK) return Receipt{Code::storage, code};
-    if((code = sqlite3_exec(raw, "PRAGMA query_only=ON", nullptr, nullptr, nullptr)) != SQLITE_OK) return Receipt{Code::storage, code};
+    if(code = sqlite3_busy_timeout(raw, 5000); code != SQLITE_OK) return Receipt{Code::storage, code};
+    if(code = sqlite3_exec(raw, "PRAGMA query_only=ON", nullptr, nullptr, nullptr); code != SQLITE_OK) return Receipt{Code::storage, code};
     return db;
   }
   static Receipt read(sqlite3* db, Select value, bool inventory) {
@@ -110,10 +111,12 @@ class Owner final {
     sqlite::Statement statement(raw);
     if(code != SQLITE_OK) return {Code::schema, code};
     for(std::size_t i = 0; i < value.parameters.size(); ++i)
-      if((code = sqlite::bind_text(raw, static_cast<int>(i + 1), value.parameters[i])) != SQLITE_OK) return {Code::storage, code};
+      if(code = sqlite::bind_text(raw, static_cast<int>(i + 1), value.parameters[i]); code != SQLITE_OK) return {Code::storage, code};
     if(static_cast<std::size_t>(sqlite3_column_count(raw)) != value.integers.size()) return {Code::schema, SQLITE_MISMATCH};
     Receipt result;
-    while((code = sqlite3_step(raw)) == SQLITE_ROW) {
+    for(;;) {
+      code = sqlite3_step(raw);
+      if(code != SQLITE_ROW) break;
       Row row;
       row.reserve(value.integers.size());
       for(std::size_t i = 0; i < value.integers.size(); ++i) {
@@ -130,7 +133,7 @@ class Owner final {
       result.rows.emplace_back(transfer::move(row));
     }
     if(code != SQLITE_DONE) return {Code::storage, code};
-    if((code = sqlite3_finalize(statement.release())) != SQLITE_OK) return {Code::storage, code};
+    if(code = sqlite3_finalize(statement.release()); code != SQLITE_OK) return {Code::storage, code};
     return result;
   }
   static Receipt read(sqlite3* db, Select value) { return read(db, transfer::move(value), false); }

@@ -13,7 +13,7 @@ public:
     auto code = sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX, nullptr);
     db_.reset(raw);
     if(code != SQLITE_OK) return Fault{Stage::open, settings::detail::sqlite_failure(code)};
-    if((code = sqlite3_busy_timeout(raw, 5000)) != SQLITE_OK) return Fault{Stage::open, settings::detail::sqlite_failure(code)};
+    if(code = sqlite3_busy_timeout(raw, 5000); code != SQLITE_OK) return Fault{Stage::open, settings::detail::sqlite_failure(code)};
     if(sqlite3_exec(raw, "PRAGMA foreign_keys=ON", nullptr, nullptr, nullptr) != SQLITE_OK)
       return Fault{Stage::open, settings::detail::sqlite_failure(sqlite3_extended_errcode(raw))};
     if(sqlite3_exec(raw, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) != SQLITE_OK)

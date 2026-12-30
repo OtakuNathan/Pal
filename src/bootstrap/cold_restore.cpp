@@ -33,7 +33,7 @@ RetiredArtifactEvidence observe_retired_artifacts(PassiveArtifactDatabase source
   sqlite::Database database(raw);
   auto failure = [](RetiredArtifactReadCode kind, int detail) { return RetiredArtifactEvidence{kind, detail}; };
   if(code != SQLITE_OK) return failure(RetiredArtifactReadCode::storage, code);
-  if((code = sqlite3_exec(raw, "BEGIN", nullptr, nullptr, nullptr)) != SQLITE_OK) return failure(RetiredArtifactReadCode::storage, code);
+  if(code = sqlite3_exec(raw, "BEGIN", nullptr, nullptr, nullptr); code != SQLITE_OK) return failure(RetiredArtifactReadCode::storage, code);
   // The schema, not a user-supplied descriptor status, is the authority.
   // JSON shape matches the completed tombstone written by ArtifactManager.
   // CASE prevents JSON evaluation against a malformed blob.
@@ -64,7 +64,7 @@ WHERE a.artifact_id COLLATE BINARY=?1 AND a.scope_key COLLATE BINARY='pal:reside
   RetiredArtifactEvidence result{RetiredArtifactReadCode::observed};
   std::ranges::sort(ids);
   for(auto id = ids.cbegin(); id != ids.cend(); ++id) {
-    if((code = sqlite::bind_text(prepared, 1, *id)) != SQLITE_OK) return failure(RetiredArtifactReadCode::storage, code);
+    if(code = sqlite::bind_text(prepared, 1, *id); code != SQLITE_OK) return failure(RetiredArtifactReadCode::storage, code);
     code = sqlite3_step(prepared);
     if(code == SQLITE_ROW) {
       auto row = sqlite::column_text(prepared, 0);
@@ -74,11 +74,11 @@ WHERE a.artifact_id COLLATE BINARY=?1 AND a.scope_key COLLATE BINARY='pal:reside
       if(code == SQLITE_DONE) result.ids.push_back(*id);
     }
     if(code != SQLITE_DONE) return failure(RetiredArtifactReadCode::storage, code);
-    if((code = sqlite3_reset(prepared)) != SQLITE_OK) return failure(RetiredArtifactReadCode::storage, code);
+    if(code = sqlite3_reset(prepared); code != SQLITE_OK) return failure(RetiredArtifactReadCode::storage, code);
   }
-  if((code = sqlite3_finalize(statement.release())) != SQLITE_OK) return failure(RetiredArtifactReadCode::storage, code);
-  if((code = sqlite3_exec(raw, "COMMIT", nullptr, nullptr, nullptr)) != SQLITE_OK) return failure(RetiredArtifactReadCode::storage, code);
-  if((code = sqlite3_close(database.release())) != SQLITE_OK) {
+  if(code = sqlite3_finalize(statement.release()); code != SQLITE_OK) return failure(RetiredArtifactReadCode::storage, code);
+  if(code = sqlite3_exec(raw, "COMMIT", nullptr, nullptr, nullptr); code != SQLITE_OK) return failure(RetiredArtifactReadCode::storage, code);
+  if(code = sqlite3_close(database.release()); code != SQLITE_OK) {
     sqlite3_close_v2(raw);
     return failure(RetiredArtifactReadCode::storage, code);
   }

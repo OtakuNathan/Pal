@@ -44,7 +44,7 @@ inline Reply read_persisted_key(sqlite3* database, std::string key) {
   auto code = sqlite3_prepare_v2(database, detail::select_sql, -1, &raw, nullptr);
   detail::Statement statement(raw);
   if(code != SQLITE_OK) return detail::sqlite_failure(sqlite3_extended_errcode(database));
-  if((code = detail::bind_text(statement.get(), 1, key)) != SQLITE_OK) return detail::sqlite_failure(code);
+  if(code = detail::bind_text(statement.get(), 1, key); code != SQLITE_OK) return detail::sqlite_failure(code);
   code = sqlite3_step(statement.get());
   if(code == SQLITE_DONE) return {};
   if(code != SQLITE_ROW) return detail::sqlite_failure(sqlite3_extended_errcode(database));
@@ -90,9 +90,9 @@ class Store {
     auto code = sqlite3_prepare_v2(database_.get(), detail::upsert_sql, -1, &raw, nullptr);
     detail::Statement statement(raw);
     if(code != SQLITE_OK) return detail::sqlite_failure(sqlite3_extended_errcode(database_.get()));
-    if((code = detail::bind_text(statement.get(), 1, key)) != SQLITE_OK || (code = detail::bind_text(statement.get(), 2, value)) != SQLITE_OK ||
-       (code = detail::bind_text(statement.get(), 3, stamp)) != SQLITE_OK)
-      return detail::sqlite_failure(code);
+    if(code = detail::bind_text(statement.get(), 1, key); code != SQLITE_OK) return detail::sqlite_failure(code);
+    if(code = detail::bind_text(statement.get(), 2, value); code != SQLITE_OK) return detail::sqlite_failure(code);
+    if(code = detail::bind_text(statement.get(), 3, stamp); code != SQLITE_OK) return detail::sqlite_failure(code);
     code = sqlite3_step(statement.get());
     if(code != SQLITE_DONE) return detail::sqlite_failure(sqlite3_extended_errcode(database_.get()));
     return {};
@@ -109,7 +109,7 @@ public:
     auto code = sqlite3_open_v2(value.path.c_str(), &raw, (read_only ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE) | SQLITE_OPEN_NOMUTEX, nullptr);
     detail::Database candidate(raw);
     if(code != SQLITE_OK) return detail::sqlite_failure(code);
-    if((code = sqlite3_busy_timeout(candidate.get(), 5000)) != SQLITE_OK) return detail::sqlite_failure(code);
+    if(code = sqlite3_busy_timeout(candidate.get(), 5000); code != SQLITE_OK) return detail::sqlite_failure(code);
     sqlite3_stmt* test = nullptr;
     code = sqlite3_prepare_v2(candidate.get(), read_only ? detail::select_sql : detail::upsert_sql, -1, &test, nullptr);
     detail::Statement statement(test);

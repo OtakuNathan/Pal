@@ -22,7 +22,9 @@ inline bool metadata(sqlite3* data, Documents* docs) noexcept {
   if(!query) return false;
   auto* row = query.get();
   int code;
-  while((code = sqlite3_step(row)) == SQLITE_ROW) {
+  for(;;) {
+    code = sqlite3_step(row);
+    if(code != SQLITE_ROW) break;
     Json meta = Json::object();
     for(int i = 0; i < sqlite3_column_count(row); ++i) {
       auto column = sqlite::column_text(row, i);
@@ -57,7 +59,9 @@ inline bool discover(sqlite3* data, std::string ref, Documents* docs, Frequencie
     int code;
     Ids hits;
     std::set<std::string> seen;
-    while((code = sqlite3_step(rows)) == SQLITE_ROW) {
+    for(;;) {
+      code = sqlite3_step(rows);
+      if(code != SQLITE_ROW) break;
       auto key = sqlite::column_text(rows, 0);
       if(!key.value) return false;
       if(seen.insert(*key.value).second) hits.push_back(*key.value);
@@ -164,7 +168,9 @@ inline Receipt discover_all(Json input) noexcept {
   std::set<std::string, std::less<>> removed, changed, affected;
   auto history = prepare(catalog.get(), "SELECT document_id,fingerprint,neighbors_json FROM dreaming_neighbors");
   if(!history) return failure();
-  while((code = sqlite3_step(history.get())) == SQLITE_ROW) {
+  for(;;) {
+    code = sqlite3_step(history.get());
+    if(code != SQLITE_ROW) break;
     auto ref = sqlite::column_text(history.get(), 0), key = sqlite::column_text(history.get(), 1), hits = sqlite::column_text(history.get(), 2);
     if(!ref.value || !key.value || !hits.value) return failure();
     auto list = Json::parse(*hits.value, nullptr, false);

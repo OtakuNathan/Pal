@@ -29,7 +29,7 @@ inline int profile_matches(sqlite3* db, metadata::Profile expected) {
   if(code != SQLITE_ROW) return code == SQLITE_DONE ? SQLITE_NOTFOUND : code;
   auto profile = sqlite::column_text(stmt.get(), 0);
   if(!profile.valid || !profile.value) return SQLITE_CORRUPT;
-  if((code = done(stmt.get())) != SQLITE_OK) return code;
+  if(code = done(stmt.get()); code != SQLITE_OK) return code;
   auto parsed = metadata::detail::parse_profile(db, std::exchange(*profile.value, {}));
   if(auto* error = std::get_if<int>(&parsed)) return *error;
   return std::get<metadata::Profile>(transfer::move(parsed)) == expected ? SQLITE_OK : SQLITE_CONSTRAINT;
@@ -108,7 +108,7 @@ struct Publication {
     auto current = active_fence::detail::selected(db, source, true);
     if(auto* error = std::get_if<int>(&current)) return finish(Stage::verify, 0, *error);
     if(std::get<bool>(current)) return finish(Stage::verify, 0, SQLITE_CONSTRAINT);
-    if((code = data::detail::registered(db, candidate, true)) != SQLITE_OK) return finish(Stage::verify, 0, code);
+    if(code = data::detail::registered(db, candidate, true); code != SQLITE_OK) return finish(Stage::verify, 0, code);
     auto binding = metadata::detail::read_binding(db, source);
     if(auto* error = std::get_if<int>(&binding)) return finish(Stage::verify, 0, *error);
     auto prior = std::get<std::optional<metadata::detail::Binding>>(transfer::move(binding));
@@ -129,7 +129,7 @@ struct Publication {
     }
     if(auto error = generation::detail::close(&target_db); error && !result.cleanup) result.cleanup = error;
     if(code != SQLITE_OK || result.cleanup) return finish(Stage::verify, 0, code);
-    if((code = validate_content(root + "/memory/generations/" + source + "/memory.sqlite3", target.path, &result)) != SQLITE_OK)
+    if(code = validate_content(root + "/memory/generations/" + source + "/memory.sqlite3", target.path, &result); code != SQLITE_OK)
       return finish(Stage::verify, 0, code);
     auto sealed = generation::detail::seal_locked(&target, true);
     result.candidate = sealed.candidate;
@@ -137,11 +137,16 @@ struct Publication {
     if(sealed.stage != generation::Stage::complete) return finish(Stage::seal, sealed.system, sealed.sqlite);
     using retention::detail::write;
     mutating = true;
-    if((code = write(db, "UPDATE generations SET published_at=?1 WHERE generation_id=?2 AND published_at IS NULL AND retired_at IS NULL AND collected=0",
-                     {stamp, candidate})) != SQLITE_OK ||
-       (code = write(db, "UPDATE generations SET retired_at=?1 WHERE generation_id=?2 AND retired_at IS NULL AND collected=0", {stamp, source})) != SQLITE_OK ||
-       (code = write(db, "INSERT INTO generation_bindings VALUES(?1,?2,?3)", {candidate, prior->provider, profile})) != SQLITE_OK ||
-       (code = write(db, "UPDATE memory_head SET generation_id=?1 WHERE singleton=1 AND generation_id=?2", {candidate, source})) != SQLITE_OK)
+    if(code = write(db, "UPDATE generations SET published_at=?1 WHERE generation_id=?2 AND published_at IS NULL AND retired_at IS NULL AND collected=0",
+                    {stamp, candidate});
+       code != SQLITE_OK)
+      return finish(Stage::write, 0, code);
+    if(code = write(db, "UPDATE generations SET retired_at=?1 WHERE generation_id=?2 AND retired_at IS NULL AND collected=0", {stamp, source});
+       code != SQLITE_OK)
+      return finish(Stage::write, 0, code);
+    if(code = write(db, "INSERT INTO generation_bindings VALUES(?1,?2,?3)", {candidate, prior->provider, profile}); code != SQLITE_OK)
+      return finish(Stage::write, 0, code);
+    if(code = write(db, "UPDATE memory_head SET generation_id=?1 WHERE singleton=1 AND generation_id=?2", {candidate, source}); code != SQLITE_OK)
       return finish(Stage::write, 0, code);
     auto verified = catalogue::detail::observed_head(db);
     if(auto* error = std::get_if<int>(&verified)) return finish(Stage::write, 0, *error);
@@ -151,7 +156,7 @@ struct Publication {
     auto actual = std::get<std::optional<metadata::detail::Binding>>(transfer::move(claimed));
     if(!actual || actual->provider != prior->provider || actual->json != profile) return finish(Stage::write, 0, SQLITE_CORRUPT);
     committing = true;
-    if((code = exec(db, "COMMIT")) != SQLITE_OK) return finish(Stage::commit, 0, code);
+    if(code = exec(db, "COMMIT"); code != SQLITE_OK) return finish(Stage::commit, 0, code);
     result.catalogue = Extent::committed;
     committing = false;
     return finish(Stage::complete, 0, 0);

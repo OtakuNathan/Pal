@@ -26,10 +26,11 @@ inline settings::Reply update_row(sqlite3* db, Row const* row, std::string times
   auto code = sqlite3_prepare_v2(db, "UPDATE llm_endpoints SET display_name=?1,notes=?2,priority=?3,updated_at=?4 WHERE endpoint_id=?5", -1, &stmt, nullptr);
   sqlite::Statement statement(stmt);
   if(code != SQLITE_OK) return settings::detail::sqlite_failure(sqlite3_extended_errcode(db));
-  if((code = sqlite::bind_optional(stmt, 1, row->display_name)) != SQLITE_OK || (code = sqlite::bind_optional(stmt, 2, row->notes)) != SQLITE_OK ||
-     (code = sqlite3_bind_int64(stmt, 3, row->priority)) != SQLITE_OK || (code = sqlite::bind_text(stmt, 4, timestamp)) != SQLITE_OK ||
-     (code = sqlite::bind_text(stmt, 5, row->endpoint_id)) != SQLITE_OK)
-    return settings::detail::sqlite_failure(code);
+  if(code = sqlite::bind_optional(stmt, 1, row->display_name); code != SQLITE_OK) return settings::detail::sqlite_failure(code);
+  if(code = sqlite::bind_optional(stmt, 2, row->notes); code != SQLITE_OK) return settings::detail::sqlite_failure(code);
+  if(code = sqlite3_bind_int64(stmt, 3, row->priority); code != SQLITE_OK) return settings::detail::sqlite_failure(code);
+  if(code = sqlite::bind_text(stmt, 4, timestamp); code != SQLITE_OK) return settings::detail::sqlite_failure(code);
+  if(code = sqlite::bind_text(stmt, 5, row->endpoint_id); code != SQLITE_OK) return settings::detail::sqlite_failure(code);
   if(sqlite3_step(stmt) != SQLITE_DONE) return settings::detail::sqlite_failure(sqlite3_extended_errcode(db));
   if(sqlite3_changes(db) != 1) return {settings::Code::stale};
   return {};

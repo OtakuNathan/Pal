@@ -145,7 +145,8 @@ struct Bucket {
       out.usage_anomaly.assign(usage->anomaly);
       out.cache_partition_reported = partition(&*usage);
     }
-    out.cache_hit_rate = out.token_cache_ratio = ratio(out.cached_input_tokens, out.input_tokens);
+    out.token_cache_ratio = ratio(out.cached_input_tokens, out.input_tokens);
+    out.cache_hit_rate = out.token_cache_ratio;
     out.cache_write_ratio = ratio(out.cache_write_input_tokens, out.input_tokens);
     return out;
   }

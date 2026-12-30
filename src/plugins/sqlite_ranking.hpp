@@ -77,7 +77,9 @@ inline std::optional<Scores> select(sqlite3* db, const char* sql, std::string_vi
      sqlite3_bind_int(raw, 2, limit) != SQLITE_OK)
     return {};
   Scores scores;
-  while((code = sqlite3_step(raw)) == SQLITE_ROW) {
+  for(;;) {
+    code = sqlite3_step(raw);
+    if(code != SQLITE_ROW) break;
     auto id = l3_inventory::detail::text_column(raw, 0);
     auto value = sqlite3_column_double(raw, 1);
     if(!id || !std::isfinite(value)) return {};

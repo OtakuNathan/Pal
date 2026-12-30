@@ -25,7 +25,7 @@ using InstalledChannelRoster = lease::access::shared_access<config::plugins::Ros
   auto code = sqlite3_open_v2((root + "/pal.sqlite3").c_str(), &raw, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_NOFOLLOW, nullptr);
   sqlite::Database db(raw);
   if(code != SQLITE_OK) return LocalSelectionFailure{C::storage, code};
-  if((code = sqlite3_exec(raw, "BEGIN", nullptr, nullptr, nullptr)) != SQLITE_OK) return LocalSelectionFailure{C::storage, code};
+  if(code = sqlite3_exec(raw, "BEGIN", nullptr, nullptr, nullptr); code != SQLITE_OK) return LocalSelectionFailure{C::storage, code};
   auto inventory = configuration::read(raw);
   if(auto* failure = std::get_if<configuration::Fault>(&inventory)) return LocalSelectionFailure{C::storage, failure->sqlite_code};
   auto rows = std::get<configuration::Inventory>(transfer::move(inventory));
@@ -168,8 +168,9 @@ using InstalledChannelRoster = lease::access::shared_access<config::plugins::Ros
     sqlite3_stmt* statement = nullptr;
     code = sqlite3_prepare_v2(raw, "SELECT binding_key FROM channel_endpoints WHERE endpoint_id=?1", -1, &statement, nullptr);
     sqlite::Statement query(statement);
-    if(code != SQLITE_OK || (code = sqlite::bind_text(statement, 1, row.id)) != SQLITE_OK || (code = sqlite3_step(statement)) != SQLITE_ROW)
-      return LocalSelectionFailure{C::storage, code};
+    if(code != SQLITE_OK) return LocalSelectionFailure{C::storage, code};
+    if(code = sqlite::bind_text(statement, 1, row.id); code != SQLITE_OK) return LocalSelectionFailure{C::storage, code};
+    if(code = sqlite3_step(statement); code != SQLITE_ROW) return LocalSelectionFailure{C::storage, code};
     auto binding = sqlite::column_text(statement, 0);
     if(!binding.valid || !binding.value) return LocalSelectionFailure{C::binding};
     if(row.kind == "socket") {
@@ -177,8 +178,8 @@ using InstalledChannelRoster = lease::access::shared_access<config::plugins::Ros
       if(!bindings.insert(*binding.value).second) return LocalSelectionFailure{C::ambiguous};
     }
     if(row.kind == "null" && *binding.value != "/dev/null") return LocalSelectionFailure{C::binding};
-    if((code = sqlite3_step(statement)) != SQLITE_DONE) return LocalSelectionFailure{C::storage, code};
-    if((code = sqlite3_finalize(query.release())) != SQLITE_OK) return LocalSelectionFailure{C::storage, code};
+    if(code = sqlite3_step(statement); code != SQLITE_DONE) return LocalSelectionFailure{C::storage, code};
+    if(code = sqlite3_finalize(query.release()); code != SQLITE_OK) return LocalSelectionFailure{C::storage, code};
     if(row.kind == "socket") selected.sockets.push_back({root, std::exchange(row.id, {}), *transfer::move(binding).value, 0, row.enabled, row.detached});
     else { selected.sinks.push_back({std::exchange(row.id, {}), sink.installed_version, sink.enabled, sink.default_enabled, row.enabled, row.detached}); }
   }
@@ -189,9 +190,9 @@ using InstalledChannelRoster = lease::access::shared_access<config::plugins::Ros
   }
   if(std::ranges::none_of(selected.sockets, &LocalSocketDeclaration::opens) && std::ranges::none_of(selected.external, &ExternalChannelDeclaration::opens))
     return LocalSelectionFailure{C::missing};
-  if((code = sqlite3_exec(raw, "COMMIT", nullptr, nullptr, nullptr)) != SQLITE_OK) return LocalSelectionFailure{C::storage, code};
+  if(code = sqlite3_exec(raw, "COMMIT", nullptr, nullptr, nullptr); code != SQLITE_OK) return LocalSelectionFailure{C::storage, code};
   auto* closing = db.release();
-  if((code = sqlite3_close(closing)) != SQLITE_OK) {
+  if(code = sqlite3_close(closing); code != SQLITE_OK) {
     sqlite3_close_v2(closing);
     return LocalSelectionFailure{C::storage, code};
   }

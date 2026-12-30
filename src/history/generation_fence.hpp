@@ -26,7 +26,7 @@ using metadata::detail::done;
 inline int begin(sqlite3* db) {
   auto code = sqlite3_busy_timeout(db, 250);
   if(code != SQLITE_OK) return code;
-  if((code = exec(db, "BEGIN IMMEDIATE")) != SQLITE_OK) return code;
+  if(code = exec(db, "BEGIN IMMEDIATE"); code != SQLITE_OK) return code;
   return sqlite3_busy_timeout(db, 0);
 }
 inline int change_guard(sqlite3* db, bool writable) {
@@ -94,11 +94,11 @@ class Owner final {
         if(code != SQLITE_OK) return code;
         auto current = selected(cat.db.get(), owner->id_, false);
         if(auto* error = std::get_if<int>(&current)) return *error;
-        if((code = begin(guard.get())) != SQLITE_OK) return code;
+        if(code = begin(guard.get()); code != SQLITE_OK) return code;
         auto observed = fence::detail::guard_state(guard.get());
         if(auto* error = std::get_if<int>(&observed)) return *error;
         if(std::get<std::optional<bool>>(observed) != false) return SQLITE_CONSTRAINT;
-        if((code = change_guard(guard.get(), true)) != SQLITE_OK) return code;
+        if(code = change_guard(guard.get(), true); code != SQLITE_OK) return code;
         auto final = exec(guard.get(), "COMMIT");
         if(final != SQLITE_OK) {
           rollback(guard.get(), &result.restored, &result, true, true);
@@ -158,7 +158,7 @@ class Owner final {
           auto owned = std::get<sqlite::Database>(transfer::move(opened));
           guard.reset(owned.release());
         }
-        if((code = begin(guard.get())) != SQLITE_OK) return settle(Stage::guard, 0, code);
+        if(code = begin(guard.get()); code != SQLITE_OK) return settle(Stage::guard, 0, code);
         auto observed = fence::detail::guard_state(guard.get());
         if(auto* error = std::get_if<int>(&observed)) return settle(Stage::guard, 0, *error);
         auto writable = std::get<std::optional<bool>>(observed);
@@ -166,14 +166,14 @@ class Owner final {
         bool change = freeze || (!retired && !*writable);
         if(change) {
           guard_mutation = true;
-          if((code = change_guard(guard.get(), !freeze)) != SQLITE_OK) return settle(Stage::guard, 0, code);
+          if(code = change_guard(guard.get(), !freeze); code != SQLITE_OK) return settle(Stage::guard, 0, code);
         }
         guard_commit = change;
-        if((code = exec(guard.get(), "COMMIT")) != SQLITE_OK) return settle(Stage::guard_commit, 0, code);
+        if(code = exec(guard.get(), "COMMIT"); code != SQLITE_OK) return settle(Stage::guard_commit, 0, code);
         guard_commit = false;
         if(change) result.guard = Extent::committed;
         catalogue_mutation = true;
-        if((code = marker(raw, owner->id_, freeze)) != SQLITE_OK) return settle(Stage::marker, 0, code);
+        if(code = marker(raw, owner->id_, freeze); code != SQLITE_OK) return settle(Stage::marker, 0, code);
         if(freeze) {
           auto verified = selected(raw, owner->id_, true);
           if(auto* error = std::get_if<int>(&verified)) return settle(Stage::marker, 0, *error);
@@ -184,7 +184,7 @@ class Owner final {
           if(std::get<fence::detail::Selection>(verified).frozen) return settle(Stage::marker, 0, SQLITE_CORRUPT);
         }
         catalogue_commit = true;
-        if((code = exec(raw, "COMMIT")) != SQLITE_OK) return settle(Stage::catalogue_commit, 0, code);
+        if(code = exec(raw, "COMMIT"); code != SQLITE_OK) return settle(Stage::catalogue_commit, 0, code);
         result.catalogue = Extent::committed;
         return settle(Stage::complete, 0, 0);
       }

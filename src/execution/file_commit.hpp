@@ -316,7 +316,7 @@ inline void transaction(State* state, Temporary* temporary) {
     error(state, Stage::parent_kind, UV_ENOTDIR);
     return;
   }
-  if((code = temporary->open(&state->temporary_pattern)) < 0) {
+  if(code = temporary->open(&state->temporary_pattern); code < 0) {
     error(state, Stage::temporary_open, code);
     return;
   }
@@ -333,11 +333,11 @@ inline void transaction(State* state, Temporary* temporary) {
     }
     offset += static_cast<std::size_t>(count);
   }
-  if((code = fs(uv_fs_fsync, temporary->descriptor.value)) < 0) {
+  if(code = fs(uv_fs_fsync, temporary->descriptor.value); code < 0) {
     error(state, Stage::temporary_sync, code);
     return;
   }
-  if((code = temporary->descriptor.close()) < 0) {
+  if(code = temporary->descriptor.close(); code < 0) {
     error(state, Stage::temporary_close, code);
     return;
   }
@@ -357,11 +357,11 @@ inline void transaction(State* state, Temporary* temporary) {
       error(state, mismatch, 0);
       return;
     }
-    if((code = stat(&input->path.value, &info)) < 0) {
+    if(code = stat(&input->path.value, &info); code < 0) {
       error(state, Stage::source_mode, code);
       return;
     }
-    if((code = fs(uv_fs_chmod, temporary->creation.path, static_cast<int>(info.st_mode & 07777))) < 0) {
+    if(code = fs(uv_fs_chmod, temporary->creation.path, static_cast<int>(info.st_mode & 07777)); code < 0) {
       error(state, Stage::temporary_mode, code);
       return;
     }
@@ -390,13 +390,13 @@ inline void transaction(State* state, Temporary* temporary) {
     return;
   }
   Descriptor parent(code);
-  if((code = fs(uv_fs_fsync, parent.value)) < 0) {
+  if(code = fs(uv_fs_fsync, parent.value); code < 0) {
     error(state, Stage::directory_sync, code);
     return;
   }
   state->result.directory_synced = true;
   require(state->phase.dispatch<Phase::Event::Sync>());
-  if((code = parent.close()) < 0) {
+  if(code = parent.close(); code < 0) {
     error(state, Stage::directory_close, code);
     return;
   }

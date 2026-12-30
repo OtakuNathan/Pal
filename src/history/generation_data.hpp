@@ -115,7 +115,7 @@ inline std::variant<sqlite::Database, int> open(std::string path, bool read_only
   auto db = std::get<sqlite::Database>(transfer::move(result));
   auto code = sqlite3_busy_timeout(db.get(), 250);
   if(code != SQLITE_OK) return code;
-  if((code = exec(db.get(), read_only ? "PRAGMA query_only=ON" : "PRAGMA foreign_keys=ON")) != SQLITE_OK) return code;
+  if(code = exec(db.get(), read_only ? "PRAGMA query_only=ON" : "PRAGMA foreign_keys=ON"); code != SQLITE_OK) return code;
   return db;
 }
 inline std::variant<std::uint64_t, int> cursor(sqlite3* db) {
@@ -126,7 +126,7 @@ inline std::variant<std::uint64_t, int> cursor(sqlite3* db) {
   if(code != SQLITE_ROW) return code;
   auto value = sqlite3_column_int64(stmt.get(), 0);
   if(sqlite3_column_type(stmt.get(), 0) != SQLITE_INTEGER || value < 0) return SQLITE_CORRUPT;
-  if((code = done(stmt.get())) != SQLITE_OK) return code;
+  if(code = done(stmt.get()); code != SQLITE_OK) return code;
   return static_cast<std::uint64_t>(value);
 }
 inline int schema_code(sqlite3* db, Table table) {
@@ -285,7 +285,9 @@ inline int digest(sqlite3* db, Receipt* receipt) {
       return SQLITE_OK;
     }
     int code;
-    while((code = sqlite3_step(stmt.get())) == SQLITE_ROW) {
+    for(;;) {
+      code = sqlite3_step(stmt.get());
+      if(code != SQLITE_ROW) break;
       if(!json_row(stmt.get(), &row)) return SQLITE_MISMATCH;
       if(!update(row)) {
         receipt->crypto = 1;
@@ -355,16 +357,17 @@ inline int replay_row(Prepared* p, std::string key, std::size_t count) {
   if(code != SQLITE_OK) return code;
   if(actual == SQLITE_ROW) {
     for(std::size_t i = 0; i < count; ++i)
-      if((code = sqlite3_bind_value(c, static_cast<int>(i + 1), sqlite3_column_value(a, static_cast<int>(i)))) != SQLITE_OK) return code;
-    if((code = done(c)) != SQLITE_OK) return code;
+      if(code = sqlite3_bind_value(c, static_cast<int>(i + 1), sqlite3_column_value(a, static_cast<int>(i))); code != SQLITE_OK) return code;
+    if(code = done(c); code != SQLITE_OK) return code;
     auto found = sqlite3_step(d);
     if(found != SQLITE_ROW) return found == SQLITE_DONE ? SQLITE_CORRUPT : found;
     for(std::size_t i = 0; i < count; ++i)
       if(!generation::detail::same(a, d, static_cast<int>(i))) return SQLITE_CORRUPT;
-    if((code = done(a)) != SQLITE_OK || (code = done(d)) != SQLITE_OK) return code;
-  } else if((code = done(d)) != SQLITE_OK) return code;
+    if(code = done(a); code != SQLITE_OK) return code;
+    if(code = done(d); code != SQLITE_OK) return code;
+  } else if(code = done(d); code != SQLITE_OK) return code;
   for(auto* stmt : {a, b, c, d})
-    if((code = reset(stmt)) != SQLITE_OK) return code;
+    if(code = reset(stmt); code != SQLITE_OK) return code;
   return SQLITE_OK;
 }
 inline int replay(sqlite3* source, sqlite3* dest, std::uint64_t after, std::uint64_t through, Receipt* receipt) {
@@ -373,10 +376,13 @@ inline int replay(sqlite3* source, sqlite3* dest, std::uint64_t after, std::uint
   if(auto* error = std::get_if<int>(&prepared)) return *error;
   auto changes = std::get<sqlite::Statement>(transfer::move(prepared));
   auto code = sqlite3_bind_int64(changes.get(), 1, static_cast<sqlite3_int64>(after));
-  if(code != SQLITE_OK || (code = sqlite3_bind_int64(changes.get(), 2, static_cast<sqlite3_int64>(through))) != SQLITE_OK) return code;
+  if(code != SQLITE_OK) return code;
+  if(code = sqlite3_bind_int64(changes.get(), 2, static_cast<sqlite3_int64>(through)); code != SQLITE_OK) return code;
   std::array<std::optional<Prepared>, tables.size()> statements;
   std::set<std::string> documents;
-  while((code = sqlite3_step(changes.get())) == SQLITE_ROW) {
+  for(;;) {
+    code = sqlite3_step(changes.get());
+    if(code != SQLITE_ROW) break;
     auto name = sqlite::column_text(changes.get(), 0), key = sqlite::column_text(changes.get(), 1);
     if(!name.valid || !name.value || !key.valid || !key.value || !utf8::valid_utf8(*key.value)) return SQLITE_CORRUPT;
     std::size_t i = 0;
@@ -451,20 +457,24 @@ inline Receipt run(std::string root, unsigned action, std::string source_id, std
   auto catalog = tx.catalogue.db.get();
   auto code = exec(catalog, reserve_new ? "BEGIN IMMEDIATE" : "BEGIN");
   if(code != SQLITE_OK) return tx.finish(Stage::catalogue, 0, code);
-  if(reserve_new && (code = sqlite3_busy_timeout(catalog, 0)) != SQLITE_OK) return tx.finish(Stage::catalogue, 0, code);
-  if((code = registered(catalog, source_id, false)) != SQLITE_OK) return tx.finish(Stage::catalogue, 0, code);
+  if(reserve_new) {
+    if(code = sqlite3_busy_timeout(catalog, 0); code != SQLITE_OK) return tx.finish(Stage::catalogue, 0, code);
+  }
+  if(code = registered(catalog, source_id, false); code != SQLITE_OK) return tx.finish(Stage::catalogue, 0, code);
   if(reserve_new) {
     tx.catalogue_mutation = true;
-    if((code = reserve(catalog, candidate_id, stamp)) != SQLITE_OK) return tx.finish(Stage::catalogue, 0, code);
+    if(code = reserve(catalog, candidate_id, stamp); code != SQLITE_OK) return tx.finish(Stage::catalogue, 0, code);
     tx.catalogue_commit = true;
-    if((code = exec(catalog, "COMMIT")) != SQLITE_OK) return tx.finish(Stage::commit, 0, code);
+    if(code = exec(catalog, "COMMIT"); code != SQLITE_OK) return tx.finish(Stage::commit, 0, code);
     tx.result.catalogue = Extent::committed;
     tx.catalogue_commit = false;
     tx.catalogue_mutation = false;
-    if((code = sqlite3_busy_timeout(catalog, 250)) != SQLITE_OK) return tx.finish(Stage::catalogue, 0, code);
+    if(code = sqlite3_busy_timeout(catalog, 250); code != SQLITE_OK) return tx.finish(Stage::catalogue, 0, code);
   } else {
-    if(writing && !workspace && (code = registered(catalog, candidate_id, true)) != SQLITE_OK) return tx.finish(Stage::catalogue, 0, code);
-    if((code = exec(catalog, "ROLLBACK")) != SQLITE_OK) return tx.finish(Stage::catalogue, 0, code);
+    if(writing && !workspace) {
+      if(code = registered(catalog, candidate_id, true); code != SQLITE_OK) return tx.finish(Stage::catalogue, 0, code);
+    }
+    if(code = exec(catalog, "ROLLBACK"); code != SQLITE_OK) return tx.finish(Stage::catalogue, 0, code);
   }
   if(auto error = tx.source_files.open(root, source_id, false)) return tx.finish(Stage::generation, error);
   if(auto error = tx.source_files.source_lock()) return tx.finish(Stage::lease, error);
@@ -479,15 +489,18 @@ inline Receipt run(std::string root, unsigned action, std::string source_id, std
   }
   // Reobserve catalogue identity after acquiring the exact filesystem
   // exclusion, not from the snapshot used to reserve the candidate.
-  if((code = exec(catalog, "BEGIN")) != SQLITE_OK || (code = registered(catalog, source_id, false)) != SQLITE_OK) return tx.finish(Stage::catalogue, 0, code);
-  if(writing && !workspace && (code = registered(catalog, candidate_id, true)) != SQLITE_OK) return tx.finish(Stage::catalogue, 0, code);
+  if(code = exec(catalog, "BEGIN"); code != SQLITE_OK) return tx.finish(Stage::catalogue, 0, code);
+  if(code = registered(catalog, source_id, false); code != SQLITE_OK) return tx.finish(Stage::catalogue, 0, code);
+  if(writing && !workspace) {
+    if(code = registered(catalog, candidate_id, true); code != SQLITE_OK) return tx.finish(Stage::catalogue, 0, code);
+  }
   auto opened = open(tx.source_files.path, true);
   if(auto* error = std::get_if<int>(&opened)) return tx.finish(Stage::open, 0, *error);
   {
     auto owned = std::get<sqlite::Database>(transfer::move(opened));
     tx.source.reset(owned.release());
   }
-  if((code = exec(tx.source.get(), "BEGIN")) != SQLITE_OK) return tx.finish(Stage::begin, 0, code);
+  if(code = exec(tx.source.get(), "BEGIN"); code != SQLITE_OK) return tx.finish(Stage::begin, 0, code);
   auto observed = cursor(tx.source.get());
   if(auto* error = std::get_if<int>(&observed)) return tx.finish(Stage::read, 0, *error);
   tx.result.cursor = std::get<std::uint64_t>(observed);
@@ -535,8 +548,8 @@ inline Receipt run(std::string root, unsigned action, std::string source_id, std
     if(auto* error = std::get_if<int>(&target_cursor)) return tx.finish(Stage::read, 0, *error);
     if(std::get<std::uint64_t>(target_cursor) != tx.result.cursor) return tx.finish(Stage::backup, 0, SQLITE_CORRUPT);
   }
-  if((code = exec(tx.candidate.get(), "BEGIN IMMEDIATE")) != SQLITE_OK || (code = sqlite3_busy_timeout(tx.candidate.get(), 0)) != SQLITE_OK)
-    return tx.finish(Stage::begin, 0, code);
+  if(code = exec(tx.candidate.get(), "BEGIN IMMEDIATE"); code != SQLITE_OK) return tx.finish(Stage::begin, 0, code);
+  if(code = sqlite3_busy_timeout(tx.candidate.get(), 0); code != SQLITE_OK) return tx.finish(Stage::begin, 0, code);
   auto guard = fence::detail::guard_state(tx.candidate.get());
   if(auto* error = std::get_if<int>(&guard)) return tx.finish(Stage::guard, 0, *error);
   auto writable = std::get<std::optional<bool>>(guard);
@@ -545,7 +558,7 @@ inline Receipt run(std::string root, unsigned action, std::string source_id, std
     if(!*writable) {
       tx.candidate_mutation = true;
       auto before = sqlite3_total_changes(tx.candidate.get());
-      if((code = exec(tx.candidate.get(), "UPDATE memory_generation_guard SET writable=1 WHERE singleton=1 AND writable=0")) != SQLITE_OK)
+      if(code = exec(tx.candidate.get(), "UPDATE memory_generation_guard SET writable=1 WHERE singleton=1 AND writable=0"); code != SQLITE_OK)
         return tx.finish(Stage::guard, 0, code);
       if(sqlite3_total_changes(tx.candidate.get()) != before + 1) return tx.finish(Stage::guard, 0, SQLITE_CORRUPT);
       auto observed = fence::detail::guard_state(tx.candidate.get());
@@ -554,10 +567,10 @@ inline Receipt run(std::string root, unsigned action, std::string source_id, std
     }
   } else {
     tx.candidate_mutation = true;
-    if((code = replay(tx.source.get(), tx.candidate.get(), after, tx.result.cursor, &tx.result)) != SQLITE_OK) return tx.finish(Stage::replay, 0, code);
+    if(code = replay(tx.source.get(), tx.candidate.get(), after, tx.result.cursor, &tx.result); code != SQLITE_OK) return tx.finish(Stage::replay, 0, code);
   }
   tx.candidate_commit = true;
-  if((code = exec(tx.candidate.get(), "COMMIT")) != SQLITE_OK) return tx.finish(Stage::commit, 0, code);
+  if(code = exec(tx.candidate.get(), "COMMIT"); code != SQLITE_OK) return tx.finish(Stage::commit, 0, code);
   tx.result.candidate = Extent::committed;
   tx.candidate_commit = false;
   return tx.finish(Stage::complete, 0, 0);

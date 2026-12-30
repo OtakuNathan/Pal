@@ -29,7 +29,8 @@ inline InstalledLanguagePlan installed_language_plan(std::string root, lease::ac
   auto code = sqlite3_open_v2((root + "/pal.sqlite3").c_str(), &raw, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_NOFOLLOW, nullptr);
   sqlite::Database database(raw);
   if(code != SQLITE_OK) return InstalledLanguageFailure{InstalledLanguageStage::preferences, code};
-  if((code = sqlite3_exec(raw, "BEGIN", nullptr, nullptr, nullptr)) != SQLITE_OK) return InstalledLanguageFailure{InstalledLanguageStage::preferences, code};
+  if(code = sqlite3_exec(raw, "BEGIN", nullptr, nullptr, nullptr); code != SQLITE_OK)
+    return InstalledLanguageFailure{InstalledLanguageStage::preferences, code};
   auto preferences = p::read_snapshot(raw, true);
   if(auto* fault = std::get_if<p::Fault>(&preferences)) return InstalledLanguageFailure{InstalledLanguageStage::preferences, fault->sqlite_code};
   auto desired = std::get<p::Snapshot>(transfer::move(preferences));
@@ -67,8 +68,9 @@ inline InstalledLanguagePlan installed_language_plan(std::string root, lease::ac
   auto memory_declarations = review_declarations(&roster);
   if(auto* failure = std::get_if<InstalledLanguageFailure>(&memory_declarations)) return *failure;
   auto memory_ports = std::get<std::vector<ReviewProviderRegistration>>(transfer::move(memory_declarations));
-  if((code = sqlite3_exec(raw, "COMMIT", nullptr, nullptr, nullptr)) != SQLITE_OK) return InstalledLanguageFailure{InstalledLanguageStage::preferences, code};
-  if((code = sqlite3_close(database.release())) != SQLITE_OK) {
+  if(code = sqlite3_exec(raw, "COMMIT", nullptr, nullptr, nullptr); code != SQLITE_OK)
+    return InstalledLanguageFailure{InstalledLanguageStage::preferences, code};
+  if(code = sqlite3_close(database.release()); code != SQLITE_OK) {
     sqlite3_close_v2(raw);
     return InstalledLanguageFailure{InstalledLanguageStage::cleanup, code};
   }

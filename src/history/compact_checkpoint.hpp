@@ -74,7 +74,8 @@ inline std::variant<ir::Json, std::string> extract_body(std::string_view raw) {
   if(start == text.npos) return std::string("output is not valid JSON");
   text.remove_prefix(start);
   std::size_t end = 0, depth = 0;
-  quoted = escaped = false;
+  escaped = false;
+  quoted = false;
   for(std::size_t i = 0; i < text.size(); ++i) {
     auto c = text[i];
     if(quoted) {

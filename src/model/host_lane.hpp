@@ -1567,7 +1567,8 @@ public:
   std::variant<HostCatalogUpdate, HostEndpointPolicyInventory> compile_persisted(HostEndpointPolicyQuery query, std::uint64_t expected) {
     auto inventory = read_endpoint_policies(transfer::move(query));
     switch_evidence::Edges grants;
-    if(!settings_.switch_edges(&inventory, &grants)) return endpoint_policy::refuse(HostEndpointPolicyCode::storage, {}, "model replay evidence could not be read");
+    if(!settings_.switch_edges(&inventory, &grants))
+      return endpoint_policy::refuse(HostEndpointPolicyCode::storage, {}, "model replay evidence could not be read");
     return compile_bound_catalogue(transfer::move(inventory), expected, transfer::move(grants));
   }
   HostTypedBindingPolicyReply typed_binding_policy(HostBindingPolicyQuery value) noexcept {
@@ -2672,7 +2673,8 @@ public:
     }
     auto limits = context->second;
     auto retained = (*transfer::move(context)).first;
-    retained.guard.check_route = retained.guard.check_payload = true;
+    retained.guard.check_payload = true;
+    retained.guard.check_route = true;
     limits.verify = false;
     prepare_owned_successor({input.attempt, std::exchange(input.mount, {}), std::exchange(retained.scope, {}), std::exchange(retained.boundary, {}),
                              transfer::move(retained).guard, limits, input.timeout_ms, input.poll},

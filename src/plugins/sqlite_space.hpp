@@ -44,7 +44,9 @@ inline bool seed_local(sqlite3* data, bootstrap::ReviewProviderSelection input, 
     auto code = sqlite3_prepare_v2(data, "SELECT document_id,search_text FROM memory_document_projection ORDER BY document_id", -1, &raw, nullptr);
     sqlite::Statement statement(raw);
     if(code != SQLITE_OK) return false;
-    while((code = sqlite3_step(raw)) == SQLITE_ROW) {
+    for(;;) {
+      code = sqlite3_step(raw);
+      if(code != SQLITE_ROW) break;
       auto ref = l3_inventory::detail::text_column(raw, 0), text = l3_inventory::detail::text_column(raw, 1);
       if(!ref || !text || !queue(data, *transfer::move(ref), *transfer::move(text), id)) return false;
     }

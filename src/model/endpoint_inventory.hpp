@@ -47,7 +47,9 @@ inline std::optional<InventoryFault> schema(sqlite3* db) {
   auto code = sqlite3_prepare_v2(db, "PRAGMA table_info('llm_endpoints')", -1, &raw, nullptr);
   sqlite::Statement columns(raw);
   if(code != SQLITE_OK) return failure();
-  while((code = sqlite3_step(columns.get())) == SQLITE_ROW) {
+  for(;;) {
+    code = sqlite3_step(columns.get());
+    if(code != SQLITE_ROW) break;
     auto name = sqlite::column_text(columns.get(), 1);
     if(!name.valid || !name.value || !names.insert(std::exchange(*name.value, {})).second) return invalid;
   }
@@ -73,7 +75,7 @@ inline std::optional<InventoryFault> schema(sqlite3* db) {
   code = sqlite3_prepare_v2(db, "SELECT sql FROM sqlite_master WHERE type='table' AND name='llm_endpoints'", -1, &raw, nullptr);
   sqlite::Statement definition(raw);
   if(code != SQLITE_OK) return failure();
-  if((code = sqlite3_step(definition.get())) != SQLITE_ROW) return code == SQLITE_DONE ? invalid : failure();
+  if(code = sqlite3_step(definition.get()); code != SQLITE_ROW) return code == SQLITE_DONE ? invalid : failure();
   auto ddl = sqlite::column_text(definition.get(), 0);
   // Keep the exact durable schema identity constraint in sync with the
   // legacy migration. This validates the storage schema, not provider policy.
@@ -86,16 +88,20 @@ inline std::optional<InventoryFault> schema(sqlite3* db) {
   code = sqlite3_prepare_v2(db, "SELECT name FROM pragma_index_list('llm_endpoints') WHERE \"unique\"=1 AND partial=0", -1, &raw, nullptr);
   sqlite::Statement indexes(raw);
   if(code != SQLITE_OK) return failure();
-  while((code = sqlite3_step(indexes.get())) == SQLITE_ROW) {
+  for(;;) {
+    code = sqlite3_step(indexes.get());
+    if(code != SQLITE_ROW) break;
     auto name = sqlite::column_text(indexes.get(), 0);
     if(!name.valid || !name.value) return invalid;
     raw = nullptr;
     auto prepared = sqlite3_prepare_v2(db, "SELECT name FROM pragma_index_info(?1) ORDER BY seqno", -1, &raw, nullptr);
     sqlite::Statement index(raw);
     if(prepared != SQLITE_OK) return failure();
-    if((prepared = sqlite::bind_text(index.get(), 1, *name.value)) != SQLITE_OK) return storage(InventoryStage::schema, prepared);
+    if(prepared = sqlite::bind_text(index.get(), 1, *name.value); prepared != SQLITE_OK) return storage(InventoryStage::schema, prepared);
     std::vector<std::string> fields;
-    while((prepared = sqlite3_step(index.get())) == SQLITE_ROW) {
+    for(;;) {
+      prepared = sqlite3_step(index.get());
+      if(prepared != SQLITE_ROW) break;
       auto field = sqlite::column_text(index.get(), 0);
       if(!field.valid) return invalid;
       fields.push_back(field.value.value_or(""));
@@ -140,12 +146,12 @@ inline InventoryOutcome inspect_persisted(std::string path, bool all) {
   auto code = sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nullptr);
   sqlite::Database db(raw);
   if(code != SQLITE_OK) return inventory_detail::storage(Stage::open, code);
-  if((code = sqlite3_busy_timeout(db.get(), 5000)) != SQLITE_OK) return inventory_detail::storage(Stage::open, code);
-  if((code = sqlite3_exec(db.get(), "BEGIN", nullptr, nullptr, nullptr)) != SQLITE_OK)
+  if(code = sqlite3_busy_timeout(db.get(), 5000); code != SQLITE_OK) return inventory_detail::storage(Stage::open, code);
+  if(code = sqlite3_exec(db.get(), "BEGIN", nullptr, nullptr, nullptr); code != SQLITE_OK)
     return inventory_detail::storage(Stage::begin, sqlite3_extended_errcode(db.get()));
   auto result = read_inventory(raw, all);
   if(std::holds_alternative<InventoryFault>(result)) return result;
-  if((code = sqlite3_exec(db.get(), "COMMIT", nullptr, nullptr, nullptr)) != SQLITE_OK)
+  if(code = sqlite3_exec(db.get(), "COMMIT", nullptr, nullptr, nullptr); code != SQLITE_OK)
     return inventory_detail::storage(Stage::finish, sqlite3_extended_errcode(db.get()));
   return result;
 }

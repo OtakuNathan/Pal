@@ -55,7 +55,7 @@ struct PendingUpdate {
     if(code != SQLITE_OK) return settings::detail::sqlite_failure(sqlite3_extended_errcode(db));
     int index = 1;
 #define PAL_ENDPOINT_BIND(expression)                                                                                                                          \
-  if((code = (expression)) != SQLITE_OK) return settings::detail::sqlite_failure(code);
+  if(code = (expression); code != SQLITE_OK) return settings::detail::sqlite_failure(code);
 #define PAL_ENDPOINT_TEXT(field) PAL_ENDPOINT_BIND(sqlite::bind_text(raw, index++, row.field))
 #define PAL_ENDPOINT_OPTIONAL_TEXT(field) PAL_ENDPOINT_BIND(sqlite::bind_optional(raw, index++, row.field))
 #define PAL_ENDPOINT_OPTIONAL_INT(field) PAL_ENDPOINT_BIND(row.field ? sqlite3_bind_int64(raw, index++, *row.field) : sqlite3_bind_null(raw, index++))
@@ -70,8 +70,8 @@ struct PendingUpdate {
 #undef PAL_ENDPOINT_INT
 #undef PAL_ENDPOINT_BOOL
 #undef PAL_ENDPOINT_JSON
-    if((code = sqlite::bind_text(raw, index++, timestamp)) != SQLITE_OK || (code = sqlite::bind_text(raw, index++, row.endpoint_id)) != SQLITE_OK)
-      return settings::detail::sqlite_failure(code);
+    if(code = sqlite::bind_text(raw, index++, timestamp); code != SQLITE_OK) return settings::detail::sqlite_failure(code);
+    if(code = sqlite::bind_text(raw, index++, row.endpoint_id); code != SQLITE_OK) return settings::detail::sqlite_failure(code);
     if(index - 1 != sqlite3_bind_parameter_count(raw)) return {settings::Code::invalid};
     if(sqlite3_step(raw) != SQLITE_DONE) return settings::detail::sqlite_failure(sqlite3_extended_errcode(db));
     if(sqlite3_changes(db) != 1) return {settings::Code::stale};

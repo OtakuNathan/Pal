@@ -16,7 +16,8 @@ using execution::Retry;
 using ir::Effect;
 inline ToolFacetInvokeReply receipt(std::string text, Json payload, Effect effect) {
   ToolFacetInvokeReply out;
-  out.transport_ok = out.ok = true;
+  out.ok = true;
+  out.transport_ok = true;
   out.provider_id.assign("execution");
   out.status.assign("ok");
   out.content.assign(transfer::move(text));

@@ -45,7 +45,9 @@ inline bool valid_identity(std::string_view value) noexcept {
   sqlite::Statement query(raw);
   if(code != SQLITE_OK) return Fault{code};
   Inventory rows;
-  while((code = sqlite3_step(raw)) == SQLITE_ROW) {
+  for(;;) {
+    code = sqlite3_step(raw);
+    if(code != SQLITE_ROW) break;
     if(rows.size() >= 65536) return Fault{SQLITE_TOOBIG};
     auto id = sqlite::column_text(raw, 0), kind = sqlite::column_text(raw, 1);
     if(!id.valid || !id.value || !valid_identity(*id.value) || !kind.valid || !kind.value || !valid_identity(*kind.value) ||
@@ -56,7 +58,7 @@ inline bool valid_identity(std::string_view value) noexcept {
     rows.push_back({*transfer::move(id).value, *transfer::move(kind).value, enabled != 0, sqlite3_column_int(raw, 3) != 0});
   }
   if(code != SQLITE_DONE) return Fault{code};
-  if((code = sqlite3_finalize(query.release())) != SQLITE_OK) return Fault{code};
+  if(code = sqlite3_finalize(query.release()); code != SQLITE_OK) return Fault{code};
   return rows;
 }
 [[nodiscard]] inline Read inspect(std::string path) {
@@ -68,7 +70,7 @@ inline bool valid_identity(std::string_view value) noexcept {
   auto result = read(raw);
   if(auto* failure = std::get_if<Fault>(&result)) return *failure;
   auto* closing = db.release();
-  if((code = sqlite3_close(closing)) != SQLITE_OK) {
+  if(code = sqlite3_close(closing); code != SQLITE_OK) {
     sqlite3_close_v2(closing);
     return Fault{code};
   }

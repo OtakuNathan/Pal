@@ -127,8 +127,8 @@ class Store final {
     auto code = sqlite3_open_v2(path, &raw, flags, nullptr);
     sqlite::Database candidate(raw);
     if(code != SQLITE_OK) return failure(code);
-    if((code = sqlite3_extended_result_codes(candidate.get(), 1)) != SQLITE_OK) return failure(code);
-    if((code = sqlite3_busy_timeout(candidate.get(), 30000)) != SQLITE_OK) return failure(code);
+    if(code = sqlite3_extended_result_codes(candidate.get(), 1); code != SQLITE_OK) return failure(code);
+    if(code = sqlite3_busy_timeout(candidate.get(), 30000); code != SQLITE_OK) return failure(code);
     if(auto status = sql(candidate.get(), "PRAGMA foreign_keys=ON"); !status.ok()) return status;
     return candidate;
   }
@@ -212,7 +212,7 @@ public:
       if(code != SQLITE_ROW) return failure(code);
       auto type = sqlite::column_text(statement.get(), 0);
       if(!type.valid || type.value != "table") return {Code::invalid};
-      if((code = sqlite3_step(statement.get())) != SQLITE_DONE) return failure(code);
+      if(code = sqlite3_step(statement.get()); code != SQLITE_DONE) return failure(code);
     } else {
       if(auto status = sql(candidate.get(), "BEGIN IMMEDIATE"); !status.ok()) return status;
       if(auto status = sql(candidate.get(), schema); !status.ok()) return rollback(candidate.get(), status, false);
@@ -246,7 +246,8 @@ public:
     if(active_) return {{Code::busy}};
     auto next = operation_target(operation_phase_, OperationPhase::Event::Leave);
     if(!next) return {{Code::invalid}};
-    operation_ = last_sequence_ = 0;
+    last_sequence_ = 0;
+    operation_ = 0;
     request_.clear();
     operation_phase_ = *next;
     return {{}, value.operation};
@@ -327,7 +328,8 @@ public:
       db_.reset();
       configuration_.reset();
     } else if(!configuration_->ephemeral) db_.reset();
-    active_ = active_sequence_ = 0;
+    active_sequence_ = 0;
+    active_ = 0;
     phase_ = *next;
     return {status, value.ticket};
   }

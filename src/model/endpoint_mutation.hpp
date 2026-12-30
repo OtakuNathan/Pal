@@ -21,8 +21,8 @@ inline settings::Reply erase_row(sqlite3* db, char const* sql, std::string key, 
   auto code = sqlite3_prepare_v2(db, sql, -1, &raw, nullptr);
   sqlite::Statement statement(raw);
   if(code != SQLITE_OK) return settings::detail::sqlite_failure(sqlite3_extended_errcode(db));
-  if((code = sqlite::bind_text(statement.get(), 1, key)) != SQLITE_OK) return settings::detail::sqlite_failure(code);
-  if((code = sqlite3_step(statement.get())) != SQLITE_DONE) return settings::detail::sqlite_failure(sqlite3_extended_errcode(db));
+  if(code = sqlite::bind_text(statement.get(), 1, key); code != SQLITE_OK) return settings::detail::sqlite_failure(code);
+  if(code = sqlite3_step(statement.get()); code != SQLITE_DONE) return settings::detail::sqlite_failure(sqlite3_extended_errcode(db));
   auto count = sqlite3_changes(db);
   if(count > 1 || (one && count != 1)) return {settings::Code::stale};
   return {};

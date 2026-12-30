@@ -30,9 +30,8 @@ inline Outcome swap_status(std::string root, p::Descriptor directory, SwapStatus
     auto code = sqlite3_open_v2((root + "/memory/archive.sqlite3").c_str(), &raw, flags, nullptr);
     sqlite::Database db(raw);
     if(code != SQLITE_OK) return Fault{Stage::catalogue, code};
-    if((code = sqlite3_busy_timeout(raw, 0)) != SQLITE_OK ||
-       (code = sqlite3_exec(raw, "PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;", nullptr, nullptr, nullptr)) != SQLITE_OK)
-      return Fault{Stage::catalogue, code};
+    if(code = sqlite3_busy_timeout(raw, 0); code != SQLITE_OK) return Fault{Stage::catalogue, code};
+    if(code = sqlite3_exec(raw, "PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;", nullptr, nullptr, nullptr); code != SQLITE_OK) return Fault{Stage::catalogue, code};
     return db;
   };
   auto opened = open();

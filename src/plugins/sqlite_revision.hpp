@@ -43,7 +43,9 @@ inline std::optional<Json> original(sqlite3* data, std::string ref) noexcept {
   sqlite::Statement statement(raw);
   if(code != SQLITE_OK || sqlite::bind_text(raw, 1, ref)) return {};
   Json rows = Json::array();
-  while((code = sqlite3_step(raw)) == SQLITE_ROW) {
+  for(;;) {
+    code = sqlite3_step(raw);
+    if(code != SQLITE_ROW) break;
     auto value = l3_inventory::detail::text_column(raw, 0);
     if(!value) return {};
     auto metadata = Json::parse(*value, nullptr, false);

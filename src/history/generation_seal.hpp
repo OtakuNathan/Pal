@@ -47,7 +47,7 @@ struct SealTransaction {
         stmt.reset();
         return finish(Stage::catalogue, 0, SQLITE_CONSTRAINT);
       }
-      if((code = metadata::detail::done(stmt.get())) != SQLITE_OK) {
+      if(code = metadata::detail::done(stmt.get()); code != SQLITE_OK) {
         stmt.reset();
         return finish(Stage::catalogue, 0, code);
       }

@@ -67,7 +67,8 @@ public:
     if(current->waiters.size() >= 28) return result(UV_EBUSY);
     current->waiters.push_back(transfer::move(result));
     if(!created) return;
-    auto link = current->id = owner_->issue();
+    current->id = owner_->issue();
+    auto link = current->id;
     if(!link) return settle(key.lookup(), link, UV_EOVERFLOW);
     current->consumer = client->attachment();
     current->client.emplace(client);

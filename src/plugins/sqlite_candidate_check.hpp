@@ -24,7 +24,9 @@ inline bool lexical_hit(sqlite3* data, Json const* terms, std::string ref, int l
   int rc = sqlite3_prepare_v2(data, "SELECT document_id FROM memories_fts WHERE memories_fts MATCH ?1 ORDER BY bm25(memories_fts) LIMIT ?2", -1, &raw, nullptr);
   sqlite::Statement rows(raw);
   if(rc != SQLITE_OK || sqlite::bind_text(raw, 1, query) != SQLITE_OK || sqlite3_bind_int(raw, 2, limit) != SQLITE_OK) return false;
-  while((rc = sqlite3_step(raw)) == SQLITE_ROW) {
+  for(;;) {
+    rc = sqlite3_step(raw);
+    if(rc != SQLITE_ROW) break;
     auto hit = db::text_column(raw, 0);
     if(!hit) return false;
     if(*hit == ref) return true;
@@ -44,7 +46,9 @@ inline bool ready(sqlite3* data, std::string ref, std::string hash, vectors::Ide
   sqlite::Statement rows(raw);
   if(rc != SQLITE_OK || sqlite::bind_text(raw, 1, ref) != SQLITE_OK) return false;
   bool primary = false;
-  while((rc = sqlite3_step(raw)) == SQLITE_ROW) {
+  for(;;) {
+    rc = sqlite3_step(raw);
+    if(rc != SQLITE_ROW) break;
     auto revision = sqlite::column_text(raw, 5);
     if(db::text_column(raw, 1) != "ready" || db::text_column(raw, 2) != hash || db::text_column(raw, 3) != id->provider ||
        db::text_column(raw, 4) != id->model || !revision.valid || revision.value != id->revision || db::text_column(raw, 6) != id->processing ||

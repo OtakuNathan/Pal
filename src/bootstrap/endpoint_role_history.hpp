@@ -196,7 +196,9 @@ template <class Receive> std::optional<RoleHistoryFailure> rows(sqlite3* databas
   auto code = sqlite3_prepare_v2(database, sql.c_str(), -1, &raw, nullptr);
   sqlite::Statement statement(raw);
   if(code != SQLITE_OK) return RoleHistoryFailure{RoleHistoryCode::database, sqlite3_extended_errcode(database)};
-  while((code = sqlite3_step(raw)) == SQLITE_ROW) {
+  for(;;) {
+    code = sqlite3_step(raw);
+    if(code != SQLITE_ROW) break;
     if(sqlite3_column_type(raw, 0) != SQLITE_TEXT || static_cast<std::size_t>(sqlite3_column_bytes(raw, 0)) > max_bytes * 2)
       return RoleHistoryFailure{RoleHistoryCode::schema};
     auto value = sqlite::column_text(raw, 0);
@@ -211,7 +213,9 @@ template <class Receive> std::optional<RoleHistoryFailure> checkpoint_rows(sqlit
   auto code = sqlite3_prepare_v2(database, sql.c_str(), -1, &raw, nullptr);
   sqlite::Statement statement(raw);
   if(code != SQLITE_OK) return RoleHistoryFailure{RoleHistoryCode::database, sqlite3_extended_errcode(database)};
-  while((code = sqlite3_step(raw)) == SQLITE_ROW) {
+  for(;;) {
+    code = sqlite3_step(raw);
+    if(code != SQLITE_ROW) break;
     if(sqlite3_column_type(raw, 0) != SQLITE_TEXT || sqlite3_column_type(raw, 1) != SQLITE_TEXT ||
        static_cast<std::size_t>(sqlite3_column_bytes(raw, 0)) > max_bytes || static_cast<std::size_t>(sqlite3_column_bytes(raw, 1)) > max_bytes * 2)
       return RoleHistoryFailure{RoleHistoryCode::schema};
@@ -238,8 +242,8 @@ inline RoleHistoryOutcome inspect_role_history(std::filesystem::path root) {
   auto code = sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_NOFOLLOW, nullptr);
   sqlite::Database db(raw);
   if(code != SQLITE_OK) return RoleHistoryFailure{RoleHistoryCode::database, code};
-  if((code = sqlite3_busy_timeout(raw, 5000)) != SQLITE_OK || (code = sqlite3_exec(raw, "BEGIN", nullptr, nullptr, nullptr)) != SQLITE_OK)
-    return RoleHistoryFailure{RoleHistoryCode::database, code};
+  if(code = sqlite3_busy_timeout(raw, 5000); code != SQLITE_OK) return RoleHistoryFailure{RoleHistoryCode::database, code};
+  if(code = sqlite3_exec(raw, "BEGIN", nullptr, nullptr, nullptr); code != SQLITE_OK) return RoleHistoryFailure{RoleHistoryCode::database, code};
   // All callbacks are synchronous SQLite row consumers. Keep their
   // scratch state and the unpublished result in the same owner.
   struct Scan {

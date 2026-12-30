@@ -30,15 +30,17 @@ inline InstalledRegistryObservation observe_installed_plugin_registry(std::strin
   auto code = sqlite3_open_v2((root + "/pal.sqlite3").c_str(), &raw, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_NOFOLLOW, nullptr);
   sqlite::Database database(raw);
   if(code != SQLITE_OK) return InstalledLanguageFailure{InstalledLanguageStage::preferences, code};
-  if((code = sqlite3_exec(raw, "BEGIN", nullptr, nullptr, nullptr)) != SQLITE_OK) return InstalledLanguageFailure{InstalledLanguageStage::preferences, code};
+  if(code = sqlite3_exec(raw, "BEGIN", nullptr, nullptr, nullptr); code != SQLITE_OK)
+    return InstalledLanguageFailure{InstalledLanguageStage::preferences, code};
   auto preferences = p::read_snapshot(raw, true);
   if(auto* fault = std::get_if<p::Fault>(&preferences)) return InstalledLanguageFailure{InstalledLanguageStage::preferences, fault->sqlite_code};
   auto roster = p::observe_roster(transfer::move(root), std::get<p::Snapshot>(transfer::move(preferences)));
   if(auto* fault = std::get_if<p::RosterFault>(&roster))
     return InstalledLanguageFailure{InstalledLanguageStage::plugin_roster, static_cast<int>(fault->stage), fault->system};
   auto result = std::get<p::Roster>(transfer::move(roster));
-  if((code = sqlite3_exec(raw, "COMMIT", nullptr, nullptr, nullptr)) != SQLITE_OK) return InstalledLanguageFailure{InstalledLanguageStage::preferences, code};
-  if((code = sqlite3_close(database.release())) != SQLITE_OK) {
+  if(code = sqlite3_exec(raw, "COMMIT", nullptr, nullptr, nullptr); code != SQLITE_OK)
+    return InstalledLanguageFailure{InstalledLanguageStage::preferences, code};
+  if(code = sqlite3_close(database.release()); code != SQLITE_OK) {
     sqlite3_close_v2(raw);
     return InstalledLanguageFailure{InstalledLanguageStage::cleanup, code};
   }

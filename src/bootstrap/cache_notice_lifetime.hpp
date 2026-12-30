@@ -152,7 +152,8 @@ public:
       return Code::stale;
     }
     if(ticket <= last_physical_) return Code::invalid;
-    delivery_ = last_physical_ = ticket;
+    last_physical_ = ticket;
+    delivery_ = ticket;
     advance<E::Deliver>();
     return Code::ok;
   }
@@ -194,7 +195,8 @@ public:
     if(!on_owner()) return Code::wrong_owner;
     if(state() != S::WithdrawalNeeded) return Code::wrong_phase;
     if(ticket <= last_physical_) return Code::invalid;
-    withdrawal_ = last_physical_ = ticket;
+    last_physical_ = ticket;
+    withdrawal_ = ticket;
     advance<E::Withdraw>();
     return Code::ok;
   }

@@ -101,7 +101,9 @@ inline std::optional<ranking::Scores> nearest(sqlite3* data, Identity id, Json q
      sqlite3_bind_int(raw, 2, limit) != SQLITE_OK)
     return {};
   Json distances = Json::object();
-  while((code = sqlite3_step(raw)) == SQLITE_ROW) {
+  for(;;) {
+    code = sqlite3_step(raw);
+    if(code != SQLITE_ROW) break;
     auto distance = sqlite3_column_double(raw, 1);
     if(!std::isfinite(distance) || sqlite3_column_type(raw, 1) == SQLITE_NULL) return {};
     wire_json::put(&distances, std::to_string(sqlite3_column_int64(raw, 0)), distance);
@@ -121,7 +123,9 @@ inline std::optional<ranking::Scores> nearest(sqlite3* data, Identity id, Json q
      (id.revision ? !bind(4, *id.revision) : sqlite3_bind_null(raw, 4) != SQLITE_OK) || !bind(5, id.processing))
     return {};
   ranking::Scores result;
-  while((code = sqlite3_step(raw)) == SQLITE_ROW) {
+  for(;;) {
+    code = sqlite3_step(raw);
+    if(code != SQLITE_ROW) break;
     auto key = l3_inventory::detail::text_column(raw, 0);
     if(!key) return {};
     result[*key] = std::max(result[*key], 1.0 / (1.0 + std::max(0.0, sqlite3_column_double(raw, 1))));

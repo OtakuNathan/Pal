@@ -39,13 +39,14 @@ public:
       sqlite3_stmt* raw = nullptr;
       auto code = sqlite3_prepare_v2(db_.get(), "SELECT endpoint_id FROM channel_endpoints WHERE channel_kind='socket' AND binding_key=?1", -1, &raw, nullptr);
       sqlite::Statement select(raw);
-      if(code != SQLITE_OK || (code = sqlite::bind_text(select.get(), 1, value.binding)) != SQLITE_OK) return failure(Stage::inspect, code);
+      if(code != SQLITE_OK) return failure(Stage::inspect, code);
+      if(code = sqlite::bind_text(select.get(), 1, value.binding); code != SQLITE_OK) return failure(Stage::inspect, code);
       code = sqlite3_step(select.get());
       if(code == SQLITE_ROW) {
         auto found = sqlite::column_text(select.get(), 0);
         if(!found.valid || !found.value || !configuration::valid_identity(*found.value)) return failure(Stage::identity, 0);
         value.endpoint.assign(*transfer::move(found).value);
-        if((code = sqlite3_step(select.get())) != SQLITE_DONE) return failure(Stage::identity, code);
+        if(code = sqlite3_step(select.get()); code != SQLITE_DONE) return failure(Stage::identity, code);
       } else if(code != SQLITE_DONE) return failure(Stage::inspect, code);
     }
     if(value.endpoint.empty()) {
@@ -58,7 +59,7 @@ public:
       if(code == SQLITE_ROW) {
         auto kind = sqlite::column_text(existing.get(), 0);
         if(!kind.valid || kind.value != "socket") return failure(Stage::identity, 0);
-        if((code = sqlite3_step(existing.get())) != SQLITE_DONE) return failure(Stage::identity, code);
+        if(code = sqlite3_step(existing.get()); code != SQLITE_DONE) return failure(Stage::identity, code);
       } else if(code != SQLITE_DONE) return failure(Stage::inspect, code);
     }
     auto changes = sqlite3_total_changes(db_.get());
@@ -76,10 +77,11 @@ public:
       sqlite3_stmt* raw = nullptr;
       auto code = sqlite3_prepare_v2(db_.get(), sql, -1, &raw, nullptr);
       sqlite::Statement write(raw);
-      if(code != SQLITE_OK || (code = sqlite::bind_text(write.get(), 1, value.endpoint)) != SQLITE_OK ||
-         (code = sqlite::bind_text(write.get(), 2, value.binding)) != SQLITE_OK || (code = sqlite::bind_text(write.get(), 3, timestamp)) != SQLITE_OK)
-        return failure(Stage::write, code);
-      if((code = sqlite3_step(write.get())) != SQLITE_DONE || sqlite3_changes(db_.get()) != 1) return failure(Stage::write, code);
+      if(code != SQLITE_OK) return failure(Stage::write, code);
+      if(code = sqlite::bind_text(write.get(), 1, value.endpoint); code != SQLITE_OK) return failure(Stage::write, code);
+      if(code = sqlite::bind_text(write.get(), 2, value.binding); code != SQLITE_OK) return failure(Stage::write, code);
+      if(code = sqlite::bind_text(write.get(), 3, timestamp); code != SQLITE_OK) return failure(Stage::write, code);
+      if(code = sqlite3_step(write.get()); code != SQLITE_DONE || sqlite3_changes(db_.get()) != 1) return failure(Stage::write, code);
     }
     // The actual write may not broaden the change through triggers.
     if(sqlite3_total_changes(db_.get()) - changes != 1) return failure(Stage::inventory, SQLITE_MISMATCH);
@@ -93,8 +95,9 @@ public:
           "FROM channel_endpoints WHERE endpoint_id=?1",
           -1, &raw, nullptr);
       sqlite::Statement query(raw);
-      if(code != SQLITE_OK || (code = sqlite::bind_text(raw, 1, value.endpoint)) != SQLITE_OK || (code = sqlite3_step(raw)) != SQLITE_ROW)
-        return failure(Stage::inventory, code);
+      if(code != SQLITE_OK) return failure(Stage::inventory, code);
+      if(code = sqlite::bind_text(raw, 1, value.endpoint); code != SQLITE_OK) return failure(Stage::inventory, code);
+      if(code = sqlite3_step(raw); code != SQLITE_ROW) return failure(Stage::inventory, code);
       auto kind = sqlite::column_text(raw, 0), binding = sqlite::column_text(raw, 1), metadata = sqlite::column_text(raw, 6),
            policy = sqlite::column_text(raw, 7), stamp = sqlite::column_text(raw, 8);
       auto exact_integer = [raw](int index, int expected) {
@@ -136,8 +139,8 @@ RecoveryConfigResult ensure_recovery_endpoint(std::string root) {
   auto code = sqlite3_open_v2((root + "/pal.sqlite3").c_str(), &raw, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_NOFOLLOW, nullptr);
   sqlite::Database db(raw);
   if(code != SQLITE_OK) return RecoveryConfigFailure{Stage::open, code};
-  if((code = sqlite3_busy_timeout(db.get(), 0)) != SQLITE_OK) return RecoveryConfigFailure{Stage::open, code};
-  if((code = sqlite3_exec(db.get(), "PRAGMA foreign_keys=ON", nullptr, nullptr, nullptr)) != SQLITE_OK) return RecoveryConfigFailure{Stage::open, code};
+  if(code = sqlite3_busy_timeout(db.get(), 0); code != SQLITE_OK) return RecoveryConfigFailure{Stage::open, code};
+  if(code = sqlite3_exec(db.get(), "PRAGMA foreign_keys=ON", nullptr, nullptr, nullptr); code != SQLITE_OK) return RecoveryConfigFailure{Stage::open, code};
   auto binding = root + "/pal.sock";
   Store store(transfer::move(db));
   return store.ensure({transfer::move(root), {}, transfer::move(binding)}, std::exchange(clock->recorded_at, {}));

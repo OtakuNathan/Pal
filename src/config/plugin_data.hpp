@@ -135,7 +135,7 @@ class Owner final {
     auto code = sqlite3_open_v2(path_.c_str(), &raw, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX, nullptr);
     sqlite::Database db(raw);
     if(code != SQLITE_OK) return failure(code);
-    if((code = sqlite3_busy_timeout(raw, 30000)) != SQLITE_OK) return failure(code);
+    if(code = sqlite3_busy_timeout(raw, 30000); code != SQLITE_OK) return failure(code);
     return db;
   }
   static Reply query(sqlite3* db, std::string where, Params values) {
@@ -150,7 +150,9 @@ class Owner final {
       auto* cursor = statement.get();
       Reply result;
       int code;
-      while((code = sqlite3_step(cursor)) == SQLITE_ROW) {
+      for(;;) {
+        code = sqlite3_step(cursor);
+        if(code != SQLITE_ROW) break;
         auto row = read_row(cursor);
         if(!row) return {{Code::invalid}};
         result.rows.push_back(*transfer::move(row));
@@ -170,7 +172,7 @@ class Owner final {
     if(!value.valid || !value.value || !persistence::legacy_display::parse(*value.value)) return {{Code::invalid}};
     Reply result;
     result.preference.emplace(*transfer::move(value).value);
-    if((code = sqlite3_step(stmt.get())) != SQLITE_DONE) return {failure(code)};
+    if(code = sqlite3_step(stmt.get()); code != SQLITE_DONE) return {failure(code)};
     return result;
   }
   static Status execute(sqlite3* db, std::string sql, Params values) {

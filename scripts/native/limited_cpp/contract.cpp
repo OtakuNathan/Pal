@@ -14,6 +14,11 @@ void other() { Other{}.exchange(1); }
 void callback(void (**fn)()) { std::exchange(*fn, nullptr)(); }
 
 void replace(Value* v, Value next) { *v = next; }
+int standalone(int a, int b) {
+  if(a = b; a != 0) return a;
+  return 0;
+}
+void chain(int a, int b) { a = b = 0; } // expected-error {{[LCPP005]}}
 struct Borrowed {
   int* address;
 };

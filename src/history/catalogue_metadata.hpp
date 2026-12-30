@@ -92,7 +92,9 @@ inline std::variant<sqlite::Statement, int> statement(sqlite3* db, char const* q
   auto code = sqlite3_prepare_v2(db, query, -1, &raw, nullptr);
   sqlite::Statement result(raw);
   if(code != SQLITE_OK) return code;
-  if(value && (code = sqlite::bind_text(raw, 1, *value)) != SQLITE_OK) return code;
+  if(value) {
+    if(code = sqlite::bind_text(raw, 1, *value); code != SQLITE_OK) return code;
+  }
   return result;
 }
 inline std::variant<sqlite::Statement, int> statement(sqlite3* db, char const* query) { return statement(db, query, {}); }
@@ -109,13 +111,15 @@ inline std::variant<Profile, int> parse_profile(sqlite3* db, std::string json) {
   if(code != SQLITE_ROW) return code;
   auto kind = sqlite::column_text(check.get(), 0);
   if(!kind.valid || kind.value != "object") return SQLITE_CORRUPT;
-  if((code = done(check.get())) != SQLITE_OK) return code;
+  if(code = done(check.get()); code != SQLITE_OK) return code;
   check.reset();
   auto prepared = statement(db, "SELECT key,value,type FROM json_each(?1)", transfer::move(json));
   if(auto* error = std::get_if<int>(&prepared)) return *error;
   auto stmt = std::get<sqlite::Statement>(transfer::move(prepared));
   Profile result;
-  while((code = sqlite3_step(stmt.get())) == SQLITE_ROW) {
+  for(;;) {
+    code = sqlite3_step(stmt.get());
+    if(code != SQLITE_ROW) break;
     auto key = sqlite::column_text(stmt.get(), 0), value = sqlite::column_text(stmt.get(), 1), type = sqlite::column_text(stmt.get(), 2);
     if(!key.valid || !key.value || !value.valid || !type.valid || (type.value != "text" && type.value != "null") ||
        !result.emplace(std::exchange(*key.value, {}), std::exchange(value.value, {})).second)
@@ -136,7 +140,7 @@ inline std::variant<std::optional<Binding>, int> read_binding(sqlite3* db, std::
   if(code != SQLITE_ROW) return code;
   auto provider = sqlite::column_text(stmt.get(), 0), profile = sqlite::column_text(stmt.get(), 1);
   if(!provider.valid || !provider.value || !profile.valid || !profile.value) return SQLITE_CORRUPT;
-  if((code = done(stmt.get())) != SQLITE_OK) return code;
+  if(code = done(stmt.get()); code != SQLITE_OK) return code;
   return std::optional<Binding>{{std::exchange(*provider.value, {}), std::exchange(*profile.value, {})}};
 }
 inline int read(sqlite3* db, Query query, std::string generation, Receipt* result) {
@@ -170,7 +174,7 @@ inline int read(sqlite3* db, Query query, std::string generation, Receipt* resul
     if(code != SQLITE_ROW) return code;
     auto kind = sqlite::column_text(stmt.get(), 0);
     if(!kind.valid || kind.value != "table") return SQLITE_CORRUPT;
-    if((code = done(stmt.get())) != SQLITE_OK) return code;
+    if(code = done(stmt.get()); code != SQLITE_OK) return code;
     sql = "SELECT EXISTS(SELECT 1 FROM memory_swap_jobs WHERE candidate_generation=?1 AND phase IN ('committed','indexing') "
           "AND NOT COALESCE(json_extract(state_json,'$.indexes_ready'),0))";
     break;
@@ -245,7 +249,7 @@ inline Receipt claim(std::string root, std::string generation, std::string provi
   auto raw = connection.db.get();
   auto code = exec(raw, "BEGIN IMMEDIATE");
   if(code != SQLITE_OK) return connection.finish(transfer::move(result), Stage::begin, code);
-  if((code = sqlite3_busy_timeout(raw, 0)) != SQLITE_OK) return connection.finish(transfer::move(result), Stage::begin, code);
+  if(code = sqlite3_busy_timeout(raw, 0); code != SQLITE_OK) return connection.finish(transfer::move(result), Stage::begin, code);
   auto incoming = parse_profile(raw, json);
   if(auto* error = std::get_if<int>(&incoming)) return connection.finish(transfer::move(result), Stage::profile, *error);
   auto binding = read_binding(raw, generation);
@@ -260,7 +264,7 @@ inline Receipt claim(std::string root, std::string generation, std::string provi
     result.profile.merge(std::get<Profile>(current));
     return connection.finish(transfer::move(result), Stage::complete, 0, false);
   }
-  if((code = update(raw, generation, provider, json)) != SQLITE_OK) {
+  if(code = update(raw, generation, provider, json); code != SQLITE_OK) {
     result.extent = Extent::unknown;
     // The transaction is still open or SQLite rolled it back; finish
     // performs the rollback and preserves a failed settlement.
@@ -271,7 +275,7 @@ inline Receipt claim(std::string root, std::string generation, std::string provi
   if(auto* error = std::get_if<int>(&observed)) return connection.finish(transfer::move(result), Stage::verify, *error, true);
   auto row = std::get<std::optional<Binding>>(transfer::move(observed));
   if(!row || row->provider != provider || row->json != json) return connection.finish(transfer::move(result), Stage::verify, SQLITE_CORRUPT, true);
-  if((code = exec(raw, "COMMIT")) != SQLITE_OK) return connection.finish(transfer::move(result), Stage::commit, code, true);
+  if(code = exec(raw, "COMMIT"); code != SQLITE_OK) return connection.finish(transfer::move(result), Stage::commit, code, true);
   result.extent = Extent::committed;
   result.profile.merge(std::get<Profile>(incoming));
   return connection.finish(transfer::move(result), Stage::complete, 0, false);

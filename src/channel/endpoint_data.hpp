@@ -173,7 +173,7 @@ class Owner final {
     auto code = sqlite3_open_v2(path_.c_str(), &raw, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX, nullptr);
     sqlite::Database db(raw);
     if(code != SQLITE_OK) return failure(code);
-    if((code = sqlite3_busy_timeout(raw, 30000)) != SQLITE_OK) return failure(code);
+    if(code = sqlite3_busy_timeout(raw, 30000); code != SQLITE_OK) return failure(code);
     return db;
   }
   static Reply query(sqlite3* db, std::string where, Params params) {
@@ -189,7 +189,9 @@ class Owner final {
     Reply collect() {
       Reply result;
       int code;
-      while((code = sqlite3_step(stmt.get())) == SQLITE_ROW) {
+      for(;;) {
+        code = sqlite3_step(stmt.get());
+        if(code != SQLITE_ROW) break;
         auto row = read(stmt.get());
         if(!row) return {{Code::invalid}};
         result.rows.push_back(transfer::move(row).value());

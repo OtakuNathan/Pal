@@ -42,9 +42,8 @@ inline std::variant<sqlite::Database, Fault> open_read(std::string path, Stage s
   auto code = sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nullptr);
   sqlite::Database db(raw);
   if(code != SQLITE_OK) return Fault{stage, code};
-  if((code = sqlite3_busy_timeout(raw, busy_ms)) != SQLITE_OK ||
-     (code = sqlite3_exec(raw, "PRAGMA query_only=ON; BEGIN;", nullptr, nullptr, nullptr)) != SQLITE_OK)
-    return Fault{stage, code};
+  if(code = sqlite3_busy_timeout(raw, busy_ms); code != SQLITE_OK) return Fault{stage, code};
+  if(code = sqlite3_exec(raw, "PRAGMA query_only=ON; BEGIN;", nullptr, nullptr, nullptr); code != SQLITE_OK) return Fault{stage, code};
   return db;
 }
 inline std::variant<sqlite::Database, Fault> open_read(std::string path, Stage stage) { return open_read(transfer::move(path), transfer::move(stage), 0); }
@@ -58,7 +57,7 @@ inline std::variant<ProviderSnapshot, Fault> committed_binding(sqlite3* db) {
                                  -1, &raw, nullptr);
   sqlite::Statement stmt(raw);
   if(code != SQLITE_OK) return Fault{Stage::catalogue, sqlite3_extended_errcode(db)};
-  if((code = sqlite3_step(raw)) != SQLITE_ROW) return Fault{Stage::binding, code == SQLITE_DONE ? 0 : sqlite3_extended_errcode(db)};
+  if(code = sqlite3_step(raw); code != SQLITE_ROW) return Fault{Stage::binding, code == SQLITE_DONE ? 0 : sqlite3_extended_errcode(db)};
   auto id = text_column(raw, 0), provider = text_column(raw, 1), published = text_column(raw, 2);
   if(!id || !generation_name(*id) || !provider || !memory::valid_provider_id(*provider) || !published || published->empty() ||
      sqlite3_column_type(raw, 3) != SQLITE_NULL || sqlite3_column_type(raw, 4) != SQLITE_INTEGER || sqlite3_column_int(raw, 4) != 0)
@@ -87,7 +86,7 @@ inline std::variant<Inventory, Fault> inventory(sqlite3* db, bool recent) {
   auto code = sqlite3_prepare_v2(db, sql.c_str(), -1, &raw, nullptr);
   sqlite::Statement stmt(raw);
   if(code != SQLITE_OK) return Fault{Stage::inventory, sqlite3_extended_errcode(db)};
-  if((code = sqlite3_step(raw)) != SQLITE_ROW) return Fault{Stage::inventory, code};
+  if(code = sqlite3_step(raw); code != SQLITE_ROW) return Fault{Stage::inventory, code};
   std::array<std::uint64_t, 8> counts{};
   for(int i = 0; i < 8; ++i) {
     if(sqlite3_column_type(raw, i) != SQLITE_INTEGER || sqlite3_column_int64(raw, i) < 0) return Fault{Stage::inventory};
@@ -104,7 +103,9 @@ inline std::variant<Inventory, Fault> inventory(sqlite3* db, bool recent) {
   code = sqlite3_prepare_v2(db, recent_sql.c_str(), -1, &raw, nullptr);
   stmt.reset(raw);
   if(code != SQLITE_OK) return Fault{Stage::inventory, sqlite3_extended_errcode(db)};
-  while((code = sqlite3_step(raw)) == SQLITE_ROW) {
+  for(;;) {
+    code = sqlite3_step(raw);
+    if(code != SQLITE_ROW) break;
     std::array<std::optional<std::string>, 7> fields;
     for(int i = 0; i < 7; ++i) {
       auto value = sqlite::column_text(raw, i);
@@ -165,7 +166,7 @@ inline std::optional<Fault> close_read(sqlite::Database db) {
   auto code = sqlite3_exec(db.get(), "COMMIT", nullptr, nullptr, nullptr);
   if(code != SQLITE_OK) return Fault{Stage::close, code};
   auto* raw = db.release();
-  if((code = sqlite3_close(raw)) != SQLITE_OK) {
+  if(code = sqlite3_close(raw); code != SQLITE_OK) {
     sqlite3_close_v2(raw);
     return Fault{Stage::close, code};
   }

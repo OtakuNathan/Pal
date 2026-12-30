@@ -28,7 +28,9 @@ inline std::optional<Json> settings(sqlite3* db) {
   if(!stmt) return {};
   Json values = {{"dreaming_config", nullptr}, {"dreaming_schedule", nullptr}, {"dreaming_next_due", nullptr}};
   int code;
-  while((code = sqlite3_step(stmt.get())) == SQLITE_ROW) {
+  for(;;) {
+    code = sqlite3_step(stmt.get());
+    if(code != SQLITE_ROW) break;
     auto key = text_at(stmt.get(), 0), value = text_at(stmt.get(), 1);
     if(!key || !value) return {};
     wire_json::put(&values, *key, *transfer::move(value));
@@ -125,7 +127,9 @@ inline Receipt reminders(sqlite3* db) {
   auto stmt = prepare(db, "SELECT run_id,status,report_json FROM dreaming_runs WHERE json_extract(report_json,'$.failure_reminder.scheduled')=0");
   if(!stmt) return failure(db);
   int code;
-  while((code = sqlite3_step(stmt.get())) == SQLITE_ROW) {
+  for(;;) {
+    code = sqlite3_step(stmt.get());
+    if(code != SQLITE_ROW) break;
     auto run = text_at(stmt.get(), 0), state = text_at(stmt.get(), 1), report = text_at(stmt.get(), 2);
     if(!run || !state || !report) return refused("invalid Dreaming failure reminder");
     rows.push_back({{"run_id", *run}, {"status", *state}, {"report_json", *report}});

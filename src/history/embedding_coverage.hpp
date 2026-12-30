@@ -35,7 +35,9 @@ inline std::variant<Sample, int> verify(sqlite3* db, metadata::Profile expected)
   auto stmt = std::get<sqlite::Statement>(transfer::move(prepared));
   std::optional<std::uint64_t> dimension;
   int code;
-  while((code = sqlite3_step(stmt.get())) == SQLITE_ROW) {
+  for(;;) {
+    code = sqlite3_step(stmt.get());
+    if(code != SQLITE_ROW) break;
     auto status = sqlite::column_text(stmt.get(), 0);
     if(!status.valid || status.value != "ready" || sqlite3_column_type(stmt.get(), 1) != SQLITE_BLOB || sqlite3_column_type(stmt.get(), 2) != SQLITE_INTEGER)
       return SQLITE_CONSTRAINT;
@@ -86,7 +88,7 @@ inline std::variant<Sample, int> verify(sqlite3* db, metadata::Profile expected)
   auto limit = sqlite3_column_int64(sample_statement.get(), 2);
   if(!document.valid || !document.value || !text.valid || !text.value || sqlite3_column_type(sample_statement.get(), 2) != SQLITE_INTEGER || limit < 0)
     return SQLITE_CORRUPT;
-  if((code = sqlite3_step(sample_statement.get())) != SQLITE_DONE) return code;
+  if(code = sqlite3_step(sample_statement.get()); code != SQLITE_DONE) return code;
   return Sample{std::exchange(*document.value, {}), std::exchange(*text.value, {}), static_cast<std::uint64_t>(std::max<std::int64_t>(1, limit))};
 }
 }

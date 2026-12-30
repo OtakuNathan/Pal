@@ -103,15 +103,15 @@ Result prepare(std::string path, std::string stamp) {
     sqlite::Database db(raw);
     if(code != SQLITE_OK) return {"schema_open", 0, code};
     auto ddl = schema();
-    if((code = sqlite3_exec(raw, "PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;", nullptr, nullptr, nullptr)) != SQLITE_OK) return {"schema_begin", 0, code};
-    if((code = sqlite3_exec(raw, ddl.c_str(), nullptr, nullptr, nullptr)) != SQLITE_OK) {
+    if(code = sqlite3_exec(raw, "PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;", nullptr, nullptr, nullptr); code != SQLITE_OK) return {"schema_begin", 0, code};
+    if(code = sqlite3_exec(raw, ddl.c_str(), nullptr, nullptr, nullptr); code != SQLITE_OK) {
       auto error = s::rollback_transaction(&db, s::detail::sqlite_failure(sqlite3_extended_errcode(raw)), false);
       return {"schema", 0, error.sqlite_code, error.cleanup_code};
     }
     auto commit = s::commit_transaction(&db);
     if(!commit) return {"schema_commit", 0, commit.sqlite_code, commit.cleanup_code};
     auto* closing = db.release();
-    if((code = sqlite3_close(closing)) != SQLITE_OK) {
+    if(code = sqlite3_close(closing); code != SQLITE_OK) {
       sqlite3_close_v2(closing);
       return {"schema_close", 0, code};
     }

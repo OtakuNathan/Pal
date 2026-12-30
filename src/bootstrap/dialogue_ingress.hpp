@@ -301,7 +301,8 @@ public:
     scanned_ = consumed_;
     if(consumed_ == bytes_.size()) {
       bytes_.clear();
-      scanned_ = consumed_ = 0;
+      consumed_ = 0;
+      scanned_ = 0;
     }
     if(!value.empty() && value.back() == '\r') value.pop_back();
     resume();

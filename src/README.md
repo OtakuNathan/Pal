@@ -75,7 +75,13 @@ target ownership, exception flags, Lease checks and assertion settings.
 It checks multiplicity so compiling a different source twice cannot replace
 a missing unit.
 
-The all-target option requires a Limited C++ checkout through **LCPP031**.
+Use [Limited C++](https://github.com/OtakuNathan/limited_cpp) with the
+standalone assignment policy from `78101b7` and all checks through **LCPP031**.
+Keep each assignment in its own statement. An `if` initializer such as
+`if (code = step(); code != SQLITE_OK)` keeps the update separate from the
+comparison. Preserve short-circuit order when splitting a chain of calls.
+Only pure-data POD structs qualify for the trivial assignment exemption.
+Pointer fields, including nested pointers, disqualify the whole struct.
 The SDK checks for discarded `std::exchange` results in the same pass as
 object assignment. Use extraction to take a pending value or call a detached
 callback. For replacement alone, construct a new value, fill a vacant slot

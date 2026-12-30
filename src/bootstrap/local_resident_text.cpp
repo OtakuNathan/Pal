@@ -1262,7 +1262,8 @@ class LocalResidentTextChannel::Impl {
     if(check_) {
       if(auto status = uv_check_stop(check_); status) {
         report_.system = status;
-        report_.cleanup_complete = report_.closed = false;
+        report_.closed = false;
+        report_.cleanup_complete = false;
       }
       retire_loop_handle(std::exchange(check_, nullptr));
     }
