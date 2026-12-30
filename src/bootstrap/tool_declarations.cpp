@@ -241,8 +241,9 @@ std::variant<DeclaredTools, std::string> parse_tool_facet_manifest(std::string r
   if(auto probes = doc.find("idle_probes"); probes != doc.end()) {
     if(!probes->is_object()) return std::string("invalid idle declarations");
     for(auto [id, aliases] : probes->items()) {
-      if(!aliases.is_array() || aliases.empty() || std::ranges::find(manifest.manageable, id) == manifest.manageable.end())
+      if(!aliases.is_array() || std::ranges::find(manifest.manageable, id) == manifest.manageable.end())
         return std::string("invalid idle owner");
+      manifest.idle_probes.try_emplace(id);
       for(auto name = aliases.cbegin(); name != aliases.cend(); ++name) {
         if(!name->is_string() || name->get_ptr<const std::string*>()->empty()) return std::string("invalid idle alias");
         manifest.idle_probes[id].push_back(name->get<std::string>());

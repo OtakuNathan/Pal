@@ -128,6 +128,7 @@ class Directory final {
     std::optional<CardKey> opened{};
   };
   std::map<std::string, Loan> loans_by_claim_;
+  std::map<Id, Notify> event_drains_;
   std::map<std::string, std::string> fragments_;
   std::size_t fragment_bytes_{};
   std::map<CardKey, Producer> actions_;
@@ -147,6 +148,7 @@ class Directory final {
     }
   }
   bool admit(std::string id, Id attachment, std::string part) {
+    if(event_drains_.contains(attachment)) return false;
     auto grant = installation_.grants.find(id);
     if(grant == installation_.grants.end()) return false;
     auto const* contract = &grant->second.spec.contract;
@@ -357,18 +359,41 @@ class Directory final {
     self->retire();
     uv_close(interop::uv_handle(signal), nullptr);
   }
-  Json withdrawal(std::string const* name, Id attachment) const {
+  Json withdrawal(std::string const* name, Id attachment) {
     Json message{{"op", "withdraw_events"}};
     for(auto it = loans_by_claim_.cbegin(); it != loans_by_claim_.cend(); ++it) {
       if(it->second.owner.attachment != attachment || it->second.owner.name != *name) continue;
-      auto queued = [it](TaskNotice const* notice) { return notice->claim == it->first; };
-      bool retained = read_range::any(inputs_.ready.cbegin(), inputs_.ready.cend(), queued) ||
-                      read_range::any(deliveries_.ready.cbegin(), deliveries_.ready.cend(), queued);
+      auto withdraw = [it](EventInbox* inbox) {
+        auto notice = read_range::first(inbox->ready.cbegin(), inbox->ready.cend(), [it](TaskNotice const* item) { return item->claim == it->first; });
+        if(notice == inbox->ready.cend()) return false;
+        inbox->ready.erase(notice);
+        return true;
+      };
+      bool retained = withdraw(&inputs_) || withdraw(&deliveries_);
       wire_json::put(&message, "claim", it->second.token);
       wire_json::put(&message, "disposition", static_cast<unsigned>(retained ? TaskDisposition::refused : TaskDisposition::uncertain));
+      loans_by_claim_.erase(it);
       break;
     }
     return message;
+  }
+  void close_events(std::string name, Notify done) noexcept {
+    auto grant = installation_.grants.find(name);
+    auto* session = sessions_.at(name).get();
+    if(grant == installation_.grants.end() || !grant->second.spec.contract.contains("post_events") || !session->active()) return done(0);
+    auto attachment = session->attachment();
+    if(event_drains_.contains(attachment)) return done(UV_EBUSY);
+    event_drains_.emplace(attachment, transfer::move(done));
+    auto request = withdrawal(&name, attachment);
+    session->request<sidecar::Configure>(request.dump(), 3000, transport::ResponsePort{[self = access_, name, attachment](transport::Response result) {
+                                           auto pending = self->owner_->event_drains_.extract(attachment);
+                                           auto* ack = std::get_if<sidecar::Receipt>(&result);
+                                           if(!ack || !ack->accepted || ack->body != "withdrawn") {
+                                             stdio::line(stderr, {"plugin ", name.c_str(), " event withdrawal unconfirmed"});
+                                             return pending.mapped()(UV_EPROTO);
+                                           }
+                                           pending.mapped()(0);
+                                         }});
   }
   void retire() noexcept {
     uv_timer_stop(&timer_);
@@ -378,22 +403,13 @@ class Directory final {
     inputs_.wake.reset();
     ++withdrawals_; // A refused request may complete inline during enumeration.
     for(auto it = sessions_.begin(); it != sessions_.end(); ++it) {
-      auto grant = installation_.grants.find(it->first);
-      if(grant == installation_.grants.end() || !grant->second.spec.contract.contains("post_events") || !it->second->active()) continue;
       ++withdrawals_;
-      auto request = withdrawal(&it->first, it->second->attachment());
-      it->second->request<sidecar::Configure>(request.dump(), 3000, transport::ResponsePort{[self = access_, name = it->first](transport::Response result) {
-                                                auto* ack = std::get_if<sidecar::Receipt>(&result);
-                                                if(!ack || !ack->accepted || ack->body != "withdrawn") {
-                                                  self->owner_->cleanup_ = UV_EPROTO;
-                                                  stdio::line(stderr, {"plugin ", name.c_str(), " event withdrawal unconfirmed"});
-                                                }
-                                                self->owner_->withdrawn();
-                                              }});
+      close_events(it->first, Notify{[self = access_](int status) { self->owner_->withdrawn(status); }});
     }
-    withdrawn();
+    withdrawn(0);
   }
-  void withdrawn() noexcept {
+  void withdrawn(int status) noexcept {
+    if(status) cleanup_ = status;
     if(--withdrawals_) return;
     links_.clear();
     observing_.clear();
@@ -965,6 +981,21 @@ class Directory final {
       answer->finish(ToolBindingIdle{gen, !rc});
     }});
   }
+  void release_session(std::string id, Id gen, BindReply reply, int withdrawal_status) noexcept {
+    links_.revoke(id);
+    sessions_.at(id)->retire(Notify{ff_static::bind_once(
+        [self = access_, id, gen, withdrawal_status](auto answer, int rc) {
+          auto finish = [id, rc, gen, withdrawal_status, answer = transfer::move(answer)](int cleanup) {
+            auto status = withdrawal_status ? withdrawal_status : rc ? rc : cleanup;
+            if(status) return answer->finish(std::string("plugin cleanup failed for ") + id + ": " + uv_strerror(status));
+            answer->finish(ToolBindingReleased{gen});
+          };
+          if(id == self->owner_->installation_.role_provider && self->owner_->installation_.model_access)
+            self->owner_->sessions_.at(".access")->retire(Notify{transfer::move(finish)});
+          else finish(0);
+        },
+        transfer::move(reply))});
+  }
   void change(ToolBindingRelease request, BindReply reply) noexcept {
     auto past = generations_.find(request.generation);
     if(past == generations_.end() || generations_.size() < 2) return reply->finish(std::string("tool generation not held"));
@@ -991,19 +1022,12 @@ class Directory final {
       }
       if(current || installation_.grants.at(id).physical) continue;
       if(builtin_.erase(id)) continue;
-      links_.revoke(id);
-      sessions_.find(id)->second->retire(Notify{ff_static::bind_once(
-          [self = access_, id = std::string(id), gen = request.generation](auto answer, int rc) {
-            auto finish = [id, rc, gen, answer = transfer::move(answer)](int cleanup) {
-              if(rc || cleanup) return answer->finish(std::string("plugin cleanup failed for ") + id + ": " + uv_strerror(rc ? rc : cleanup));
-              answer->finish(ToolBindingReleased{gen});
-            };
-            if(id == self->owner_->installation_.role_provider && self->owner_->installation_.model_access)
-              self->owner_->sessions_.at(".access")->retire(Notify{transfer::move(finish)});
-            else finish(0);
-          },
-          transfer::move(reply))});
-      return;
+      // A producer can become ready just after the idle probe. Stop its
+      // outlet while the retiring generation can still answer on Portal.
+      return close_events(id,
+                          Notify{ff_static::bind_once([self = access_, id, gen = request.generation](
+                                                          auto answer, int status) { self->owner_->release_session(id, gen, transfer::move(answer), status); },
+                                                      transfer::move(reply))});
     }
     reply->finish(ToolBindingReleased{request.generation});
   }

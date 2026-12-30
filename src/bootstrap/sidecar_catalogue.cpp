@@ -792,6 +792,9 @@ Compiled compile(Installation const* installation, std::map<std::string, Id> mem
     }
     auto const* table = &(merged.is_null() ? provider->spec.contract : merged);
     if(mounted) {
+      // An event-only device can hold a claim without owning a tool alias.
+      if(!provider->entry.empty() && table->contains("post_events"))
+        wire_json::put(&document["idle_probes"], entry->first, Json::array());
       if(table->contains("controls")) {
         auto exposed = (*table)["controls"];
         wire_json::put(&exposed, "binding", members.at(entry->first));

@@ -766,3 +766,91 @@ alarm.run()
             assert (root / "alarm_a").exists()
             assert (root / "alarm_b").exists()
             assert _send_socket_turn(root / "pal.sock", "/status")[-1]["type"] == "done"
+
+
+def test_hot_detach_with_an_event_crossing_the_idle_probe():
+    """An event-only device needs the probe and a final disposition before Drain."""
+    requests = []
+
+    def model(request):
+        requests.append(request)
+        if len(requests) == 1:
+            return _tool_calls_reply("detach", [("call1", "call_tool", {
+                "alias": "manage_plugin", "arguments": {"name": "edge", "operation": "detach"}})])
+        return _text_reply("done", "Done.")
+
+    server, url = _start_model_server(model)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            root = Path(tmp)
+            log = root / "events"
+
+            def fixture(directory):
+                here = directory / "edge"
+                here.mkdir()
+                manifest = (directory / "skill/plugin.toml").read_text().replace("skill", "edge")
+                (here / "plugin.toml").write_text(manifest)
+                declaration = {"protocol": "pal.sidecar.v1", "provider": "edge", "tools": [],
+                               "post_events": "notice.v1", "continuous": True}
+                (here / "sidecar.json").write_text(json.dumps(declaration))
+                (here / "sidecar.py").write_text(f"""
+import asyncio, json
+from pathlib import Path
+from pal.plugins.sidecar import Plugin, rpc
+
+def record(value):
+    with Path({str(log)!r}).open("a") as out:
+        print(json.dumps(value), file=out)
+
+class Producer(Plugin):
+    def describe(self):
+        return json.dumps({declaration!r}, separators=(",", ":")).encode()
+
+    async def post(self):
+        packet = ["one", "edge", "edge", "missing", "socket", "missing", "message"]
+        record(await self.peers.post_event(json.dumps(packet).encode()))
+
+    async def probe_idle(self):
+        record("probe")
+        self.offer = asyncio.create_task(self.post())
+        return True
+
+    async def operate(self, method, body):
+        if method in (rpc.Configure, rpc.Task):
+            msg = json.loads(body)
+            if msg["op"] == "withdraw_events":
+                await self.offer
+                record(msg)
+                return b"withdrawn"
+            if method == rpc.Task:
+                record(msg)
+                return b"1"
+            return b""
+        return await super().operate(method, body)
+
+    async def close(self):
+        record("closed")
+
+Producer("edge").run()
+""")
+
+            with installed_services(root, url, "edge", package_fixture=fixture, management=True):
+                _send_socket_turn(root / "pal.sock", "Detach.")
+            assert len(requests) == 2
+            raw = requests[-1]["messages"][-1]["content"]
+            text = raw if isinstance(raw, str) else "".join(part["text"] for part in raw)
+            receipt, _ = json.JSONDecoder().raw_decode(text)
+            assert receipt["status"] == "ok" and not receipt["attached"]
+            events = [json.loads(line) for line in log.read_text().splitlines()]
+            assert events[0] == "probe" and events[-1] == "closed"
+            assert events[-2]["op"] == "withdraw_events"
+            admitted, = [event for event in events if type(event) is bool]
+            settlements = [event for event in events if isinstance(event, dict) and "claim" in event]
+            if admitted:
+                outcome, = settlements
+                assert outcome["claim"] == "one" and outcome["disposition"] in (2, 3)
+            else:
+                assert not settlements
+    finally:
+        server.shutdown()
+        server.server_close()
