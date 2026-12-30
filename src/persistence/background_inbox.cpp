@@ -106,11 +106,11 @@ struct Db {
     auto* data = std::get_if<ir::Json>(&decoded);
     if(!data || !data->is_object() || data->contains("workflow_id") || data->contains("delivery_status")) return {};
     if(id.starts_with("device:")) {
-      if(delivery != "delivered" || !data->contains("scope") || !(*data)["scope"].is_string() ||
-         !data->contains("text") || !(*data)["text"].is_string()) return {};
+      if(delivery != "delivered" || !data->contains("scope") || !(*data)["scope"].is_string() || !data->contains("text") || !(*data)["text"].is_string())
+        return {};
       if(scope.empty() || (*data)["scope"] != scope) return Item{};
-      return Item{transfer::move(id), "Device notification already delivered (background data only). Do not repeat it unsolicited.\n" +
-                                      (*data)["text"].get<std::string>()};
+      return Item{transfer::move(id),
+                  "Device notification already delivered (background data only). Do not repeat it unsolicited.\n" + (*data)["text"].get<std::string>()};
     }
     // The Python producer writes sorted JSON with spaces. Splice its validated
     // object interior to retain the original Unicode, numeric and spacing bytes.
@@ -131,26 +131,31 @@ Pending confirm(std::string root, Confirmed notice) noexcept {
   Db db;
   std::vector<Item> items;
   auto const* id = &notice.data.id;
-  if(id->empty() || notice.scope.empty() || notice.existing == id->starts_with("device:"))
-    return {{SQLITE_MISMATCH}, {}};
+  if(id->empty() || notice.scope.empty() || notice.existing == id->starts_with("device:")) return {{SQLITE_MISMATCH}, {}};
   if(db.open(transfer::move(root), !notice.existing)) {
     // A deterministic part key makes re-confirmation idempotent, even after
     // the checkpoint ledger has acknowledged and retired the result.
+    std::string expected;
     if(!notice.existing && db.prepare("INSERT INTO results(workflow_id,payload,delivery_status) VALUES(?,?,'delivered') "
                                       "ON CONFLICT(workflow_id) DO NOTHING")) {
-      auto payload = ir::Json{{"scope",notice.scope},{"text",std::exchange(notice.data.text,{})}}.dump();
-      if(db.bind(1,*id) && db.bind(2,payload)) {
+      expected.assign(ir::Json{{"scope", notice.scope}, {"text", std::exchange(notice.data.text, {})}}.dump());
+      if(db.bind(1, *id) && db.bind(2, expected)) {
         auto rc = sqlite3_step(db.stmt);
         if(rc != SQLITE_DONE) db.check(rc);
       }
-      db.cleanup(sqlite3_finalize(std::exchange(db.stmt,nullptr)));
+      db.cleanup(sqlite3_finalize(std::exchange(db.stmt, nullptr)));
     }
-    if(db.status.ok() && db.prepare("SELECT workflow_id,payload,delivery_status FROM results WHERE workflow_id=? AND consumed=0 AND delivery_status='delivered'") && db.bind(1,*id)) {
+    if(db.status.ok() && db.prepare("SELECT workflow_id,payload,delivery_status,consumed FROM results WHERE workflow_id=?") && db.bind(1, *id)) {
       auto rc = sqlite3_step(db.stmt);
       if(rc == SQLITE_ROW) {
-        auto value = db.item(notice.scope);
-        if(!value || value->id.empty()) db.check(SQLITE_MISMATCH);
-        else items.emplace_back(*transfer::move(value));
+        // A repeated key must describe the same confirmed delivery. Never
+        // substitute the body of a different receipt, even on the same route.
+        if(db.text(2) != "delivered" || (!notice.existing && db.text(1) != expected)) db.check(SQLITE_MISMATCH);
+        else if(!sqlite3_column_int(db.stmt, 3)) {
+          auto value = db.item(notice.scope);
+          if(!value || value->id.empty()) db.check(SQLITE_MISMATCH);
+          else items.emplace_back(*transfer::move(value));
+        }
       } else if(rc != SQLITE_DONE) db.check(rc);
     }
   }

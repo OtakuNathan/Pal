@@ -121,14 +121,15 @@ class Directory final {
     std::string name;
     Id attachment;
   };
+  using CardKey = std::tuple<std::string, std::string, std::string, std::string>;
   struct Loan {
     Producer owner;
     std::string token;
+    std::optional<CardKey> opened{};
   };
   std::map<std::string, Loan> loans_by_claim_;
   std::map<std::string, std::string> fragments_;
   std::size_t fragment_bytes_{};
-  using CardKey = std::tuple<std::string, std::string, std::string, std::string>;
   std::map<CardKey, Producer> actions_;
   EventInbox deliveries_, inputs_;
 
@@ -222,11 +223,14 @@ class Directory final {
     auto claim = std::to_string(ticket);
     auto token = std::exchange(notice->claim, claim);
     if(!(origin ? inputs_ : deliveries_).offer(std::exchange(*notice, {}))) return false;
+    // Pin the return path before presentation. A definitive refusal
+    // withdraws only the mapping acquired by this offer, never a prior card.
+    Loan loan{{id, attachment}, transfer::move(token)};
     if(action) {
       if(resolve) actions_.erase(*action);
-      else actions_.emplace(*action, Producer{id, attachment});
+      else if(actions_.emplace(*action, Producer{id, attachment}).second) loan.opened.emplace(std::exchange(action, {}).value());
     }
-    loans_by_claim_.emplace(claim, Loan{{transfer::move(id), attachment}, transfer::move(token)});
+    loans_by_claim_.emplace(claim, transfer::move(loan));
     return true;
   }
   port::Owner<TaskEventSource> source(bool input) noexcept {
@@ -250,6 +254,10 @@ class Directory final {
     } else if(!job.claim.empty()) {
       auto pending = loans_by_claim_.extract(job.claim);
       if(pending.empty()) return done({});
+      if(job.disposition == TaskDisposition::refused && pending.mapped().opened) {
+        auto it = actions_.find(*pending.mapped().opened);
+        if(it != actions_.end() && it->second.attachment == pending.mapped().owner.attachment) actions_.erase(it);
+      }
       target.emplace(std::exchange(pending.mapped().owner, {}));
       job.claim.assign(std::exchange(pending.mapped().token, {}));
     } else return done((input ? inputs_ : deliveries_).take(job.background));
