@@ -18,6 +18,7 @@
 #include "memory_history.hpp"
 #include "memory_commit.hpp"
 #include "memory_dreaming.hpp"
+#include "memory_maintenance.hpp"
 #include "failure_observation.hpp"
 #include "model_observation.hpp"
 #include "plugin_observation.hpp"
@@ -236,15 +237,17 @@ class CommonTextService final {
     for(auto mount = detached_review_mounts_.cbegin(); mount != detached_review_mounts_.cend(); ++mount) append(mount->provider, mount->membership);
     return plugin_observation::Snapshot{*transfer::move(declarations), transfer::move(live), scan_catalogue_.status, scan_catalogue_.errors};
   }
-  Enqueue dreaming_control(std::string owner, ir::Json args, PluginControlDone done, PluginControlDone preview) {
-    if(!review_port_ || !review_bound() || review_selection_->provider != "sqlite_vec_l3") return Enqueue::closed;
+  std::string maintenance_id_;
+  Enqueue maintenance_control(std::string owner, ir::Json args, PluginControlDone done, PluginControlDone preview) {
+    if(owner.empty() || owner != maintenance_id_ || !review_port_ || !review_bound() || !memory_maintenance::compatible(review_selection_->provider))
+      return Enqueue::closed;
     if(swap_busy()) return Enqueue::full;
     return review_port_(transfer::move(owner), transfer::move(args), transfer::move(done), transfer::move(preview));
   }
   std::optional<memory_history::Binding> history_binding() {
     if(!review_bound() || swap_busy()) return {};
     auto const* selected = &*review_selection_;
-    if(selected->provider != "sqlite_vec_l3") return {};
+    if(!memory_maintenance::compatible(selected->provider)) return {};
     return memory_history::Binding{selected->root, selected->provider, selected->generation, review_provider_->archive_tokenizer()};
   }
   std::optional<memory_observation::Snapshot> inspect_memory() {
@@ -943,8 +946,8 @@ class CommonTextService final {
   }
   Enqueue schedule_review(std::string run, std::string source, ControlReviewStart start, ControlTextJoin done) {
     using Background = swap_work::GenerationBackground;
-    if(!review_bound() || !generation_background_ || swap_busy() || review_selection_->provider != "sqlite_vec_l3" || source != review_selection_->generation ||
-       !start || !done)
+    if(!review_bound() || !generation_background_ || swap_busy() || !memory_maintenance::compatible(review_selection_->provider) ||
+       source != review_selection_->generation || !start || !done)
       return Enqueue::invalid;
     auto facet = generation_facet(review_selection_->provider);
     if(!facet) return Enqueue::invalid;
@@ -1810,6 +1813,10 @@ public:
       auto ready = std::get<InstalledLanguageReady>(transfer::move(plan));
       owners.emplace(std::exchange(ready.owners, {}));
       plugins_.discover(&owners->declarations);
+      if(!plugins_.unambiguous()) {
+        report({{"event", "error"}, {"stage", "ambiguous_device_grant"}});
+        return false;
+      }
       if(ready.language) {
         language_.emplace(*std::exchange(ready.language, {}));
         lease::access::make_rw(external_factory_.kinds).assign(std::exchange(language_->kinds, {}));
@@ -2041,49 +2048,39 @@ public:
           return result;
         });
         tool_options.preference_database.assign((std::filesystem::path(root_) / "pal.sqlite3").string());
-        // Memory dependencies are proven by the committed mount, outside the
-        // tool dependency graph. Never manufacture a sqlite_vec_l3 tool owner.
-        if(plugins_.has_dreaming() && review_bound() && review_selection_->provider == "sqlite_vec_l3") {
+        if(review_bound() && language_) {
           auto registration = language_->review(review_selection_->provider);
-          if(registration && registration->plugin == "sqlite_vec_l3" && registration->module == "pal.plugins.l3.native_review_facade" &&
-             registration->version == "0.1.1" && registration->index_refresh) {
-            plugins_.bind_dreaming();
-            tool_options.control_reviews.emplace(
-                "dreaming", ControlReviewBinding{"memory_dreaming",
-                                                 [port = callback_](std::string run, std::string source, ControlReviewStart start, ControlTextJoin done) {
-                                                   return port->call<&CommonTextService::schedule_review>(transfer::move(run), transfer::move(source),
-                                                                                                          transfer::move(start), transfer::move(done));
-                                                 }});
-            tool_options.control_text.emplace("dreaming", [this](ControlTextAccess input, ControlTextJoin joined) -> int {
-              if(!configuration_loop_ || !language_ || !language_->ports || !review_bound() || (swap_busy() && !input.maintenance) ||
-                 review_selection_->provider != "sqlite_vec_l3" || input.endpoints.empty() || input.endpoints.size() > 2)
-                return UV_EBUSY;
-              auto port = language_->ports->create_text(input.token);
-              auto scope = "memory:dreaming:" + input.token;
-              std::vector<PluginTextGrant> grants{{scope, "memory_dreaming_merge", input.endpoints.front()},
-                                                  {scope, "memory_dreaming_review", input.endpoints.back()}};
-              return attach_text_exchange(configuration_loop_, input.reader, transfer::move(port), lease::access::make_rw(effects_), transfer::move(grants),
-                                          [joined = transfer::move(joined)](TextExchangeJoin result) {
-                                            if(result.code == TextExchangeCode::joined && !result.cleanup && !result.disconnect && result.outstanding.empty())
-                                              return joined({});
-                                            joined(ControlTextFault{"Text exchange failed (" + std::to_string(static_cast<int>(result.code)) + "," +
-                                                                    std::to_string(result.system) + "," + std::to_string(result.cleanup) + "," +
-                                                                    std::to_string(result.disconnect) + "). Submission may be unknown."});
-                                          });
-            });
-            tool_options.control_captures.emplace("dreaming", [this](std::optional<std::string> preferred, ControlTextDone done) {
-              return effects_.capture_text_endpoint({transfer::move(preferred)}, [done = transfer::move(done)](TextCaptureResult result) {
-                if(auto* failure = std::get_if<Fault>(&result))
-                  return done(ControlTextFault{"Endpoint capture failed (" + std::to_string(static_cast<int>(failure->kind)) + ")."});
-                if(auto* failure = std::get_if<DialogueFault>(&result))
-                  return done(ControlTextFault{"Endpoint observation failed (" + std::to_string(static_cast<int>(failure->code)) + ")."});
-                auto receipt = std::get<m::HostTextEndpointReceipt>(transfer::move(result));
-                if(receipt.code == m::HostCatalogCode::invalid) return done(ControlTextMissing{});
-                if(receipt.code != m::HostCatalogCode::ok || !receipt.endpoint)
-                  return done(ControlTextFault{"Model catalogue unavailable (" + std::to_string(static_cast<int>(receipt.code)) + ")."});
-                done(ControlTextEndpoint{std::exchange(receipt.endpoint->binding, {}), std::exchange(receipt.endpoint->public_metadata, {})});
-              });
-            });
+          if(registration && memory_maintenance::accepts(&*registration)) {
+            if(auto owner = plugins_.bind_maintenance(registration->plugin)) {
+              maintenance_id_.assign(*owner);
+              memory_maintenance::bind(
+                  &tool_options, *transfer::move(owner),
+                  [port = callback_](std::string run, std::string source, ControlReviewStart start, ControlTextJoin done) {
+                    return port->call<&CommonTextService::schedule_review>(transfer::move(run), transfer::move(source), transfer::move(start),
+                                                                           transfer::move(done));
+                  },
+                  [this](ControlTextAccess input, std::vector<PluginTextGrant> grants, ControlTextJoin joined) {
+                    if(!configuration_loop_ || !language_ || !language_->ports || !review_bound() || (swap_busy() && !input.maintenance) ||
+                       !memory_maintenance::compatible(review_selection_->provider))
+                      return int{UV_EBUSY};
+                    auto port = language_->ports->create_text(input.token);
+                    return attach_text_exchange(configuration_loop_, input.reader, transfer::move(port), lease::access::make_rw(effects_),
+                                                transfer::move(grants), memory_maintenance::join(transfer::move(joined)));
+                  },
+                  [this](std::optional<std::string> preferred, ControlTextDone done) {
+                    return effects_.capture_text_endpoint({transfer::move(preferred)}, [done = transfer::move(done)](TextCaptureResult result) {
+                      if(auto* failure = std::get_if<Fault>(&result))
+                        return done(ControlTextFault{"Endpoint capture failed (" + std::to_string(static_cast<int>(failure->kind)) + ")."});
+                      if(auto* failure = std::get_if<DialogueFault>(&result))
+                        return done(ControlTextFault{"Endpoint observation failed (" + std::to_string(static_cast<int>(failure->code)) + ")."});
+                      auto receipt = std::get<m::HostTextEndpointReceipt>(transfer::move(result));
+                      if(receipt.code == m::HostCatalogCode::invalid) return done(ControlTextMissing{});
+                      if(receipt.code != m::HostCatalogCode::ok || !receipt.endpoint)
+                        return done(ControlTextFault{"Model catalogue unavailable (" + std::to_string(static_cast<int>(receipt.code)) + ")."});
+                      done(ControlTextEndpoint{std::exchange(receipt.endpoint->binding, {}), std::exchange(receipt.endpoint->public_metadata, {})});
+                    });
+                  });
+            }
           }
         }
         auto mount = plugins_.prepare(&tool_options);
@@ -2106,10 +2103,10 @@ public:
           for(auto query : {channel_observation::Query::state, channel_observation::Query::list})
             tool_options.native_tools.push_back(channel_observation::declaration(query, [target] { return target->channel_inventory(); }, root_));
           tool_options.native_tools.push_back(memory_dreaming::declaration(
-              root_,
+              root_, maintenance_id_,
               [port = callback_](std::string owner, ir::Json args, PluginControlDone done, PluginControlDone preview) {
-                return port->call<&CommonTextService::dreaming_control>(transfer::move(owner), transfer::move(args), transfer::move(done),
-                                                                        transfer::move(preview));
+                return port->call<&CommonTextService::maintenance_control>(transfer::move(owner), transfer::move(args), transfer::move(done),
+                                                                           transfer::move(preview));
               },
               [port = callback_](PluginControlReply result) {
                 port->call<&CommonTextService::report>(Json{{"event", "dreaming_preview_finished"}, {"ok", result.ok}});
@@ -2353,8 +2350,8 @@ public:
       return false;
     }
     socket->bind_observations(transfer::move(background), [port = callback_] { return port->call<&CommonTextService::peek_package>(); });
-    if(int rc=socket->bind_inputs(transfer::move(device_inputs))) {
-      report({{"event","error"},{"stage","device_inbox_start"},{"system",rc}});
+    if(int rc = socket->bind_inputs(transfer::move(device_inputs))) {
+      report({{"event", "error"}, {"stage", "device_inbox_start"}, {"system", rc}});
       return false;
     }
     if(service_requested_ && !arm_service(1)) return false;

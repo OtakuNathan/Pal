@@ -25,6 +25,13 @@ struct ManifestFacts {
   bool enabled_default = true;
   std::vector<std::string> requires_plugins{}, requires_ports{}, channel_types{};
   std::optional<NativeMemoryManifest> native_memory{};
+  std::vector<std::string> interfaces{};
+  [[nodiscard]] bool offers(std::string_view interface) const noexcept { return std::ranges::find(interfaces, interface) != interfaces.end(); }
+  // No resource grants beyond these are available to ordinary services.
+  [[nodiscard]] bool ordinary_service() const noexcept {
+    return source == Source::first_party && id == module && channel_types.empty() && interfaces.empty() && !native_memory &&
+           (requires_ports.empty() || (requires_ports.size() == 1 && requires_ports.front() == "core:control"));
+  }
   [[nodiscard]] bool provides_channel(std::string_view kind) const noexcept { return std::ranges::find(channel_types, kind) != channel_types.end(); }
 };
 enum class EnabledSource { manifest_default, first_party_preference, installed_preference, retained_preference };

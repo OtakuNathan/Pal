@@ -14,8 +14,9 @@ namespace pal::native_v1::bootstrap {
 class PluginHub final {
   ToolServiceProviders tool_services_;
   std::vector<std::string> default_disabled_tool_plugins_;
-  std::optional<bool> dreaming_enabled_;
-  std::string role_provider_;
+  std::optional<ToolServiceProviders::Candidate> maintenance_;
+  std::string role_provider_, maintenance_dependency_;
+  bool conflicting_review_{}, conflicting_store_{};
 
 public:
   PluginHub() = default;
@@ -39,22 +40,31 @@ public:
         tool_services_.candidates.push_back({m->id, m->version, row->enabled, m->requires_plugins, false, true});
         continue;
       }
-      if(!row->removal_pending && m->source == config::plugins::Source::first_party && m->id == "bunshin" && m->module == "bunshin" && m->version == "0.1.0" &&
-         m->requires_plugins.empty() && m->requires_ports == std::vector<std::string>{"core:control"} && m->channel_types.empty() && !m->native_memory) {
+      if(row->removal_pending || m->source != config::plugins::Source::first_party || !m->channel_types.empty() || m->native_memory) continue;
+      if(m->offers("workflows.background.v1") && m->id == m->module && m->requires_plugins.empty() &&
+         m->requires_ports == std::vector<std::string>{"core:control"}) {
+        // The review and model authority ports have a unique owner. They do
+        // not select the producer of ordinary notices or tool observations.
+        if(!role_provider_.empty()) {
+          conflicting_review_ = true;
+          continue;
+        }
         role_provider_.assign(m->id);
-        tool_services_.candidates.push_back({m->id, m->version, row->enabled, {}, true});
+        tool_services_.candidates.push_back({m->id, m->version, row->enabled, {}, true, false, false, true});
         continue;
       }
-      if(!row->removal_pending && m->source == config::plugins::Source::first_party && m->id == "dreaming" && m->module == "memory.dreaming" &&
-         m->version == "1.0.0" && m->requires_plugins == std::vector<std::string>{"sqlite_vec_l3"} &&
-         m->requires_ports == std::vector<std::string>{"core:control", "memory:memory", "llm:llm", "l3.sqlite_vec_l3:provider:sqlite_vec_l3"} &&
-         m->channel_types.empty() && !m->native_memory) {
-        dreaming_enabled_.emplace(row->enabled);
+      if(m->offers("memory.maintenance.v1") && m->requires_plugins.size() == 1 &&
+         m->requires_ports == std::vector<std::string>{"core:control", "memory:memory", "llm:llm",
+                                                       "l3." + m->requires_plugins.front() + ":provider:" + m->requires_plugins.front()}) {
+        if(maintenance_) {
+          conflicting_store_ = true;
+          continue;
+        }
+        maintenance_dependency_.assign(m->requires_plugins.front());
+        maintenance_.emplace(ToolServiceProviders::Candidate{m->id, m->version, row->enabled, {}, true, false, false, false, true});
         continue;
       }
-      if(m->id == "dreaming" || row->removal_pending || m->source != config::plugins::Source::first_party || m->id != m->module ||
-         (!m->requires_ports.empty() && m->requires_ports != std::vector<std::string>{"core:control"}) || !m->channel_types.empty() || m->native_memory)
-        continue;
+      if(!m->ordinary_service()) continue;
       tool_services_.candidates.push_back({m->id, m->version, row->enabled, m->requires_plugins, !m->requires_ports.empty()});
     }
     // The roster already validated cycles and produced a dependency-first order.
@@ -64,9 +74,12 @@ public:
         [order](std::string_view lhs, std::string_view rhs) { return std::ranges::find(order, lhs) < std::ranges::find(order, rhs); },
         &ToolServiceProviders::Candidate::id);
   }
-  bool has_dreaming() const noexcept { return dreaming_enabled_.has_value(); }
-  void bind_dreaming() {
-    if(dreaming_enabled_) tool_services_.candidates.push_back({"dreaming", "1.0.0", *dreaming_enabled_, {}, true});
+  bool unambiguous() const noexcept { return !conflicting_review_ && !conflicting_store_; }
+  std::optional<std::string> bind_maintenance(std::string_view provider) {
+    if(!maintenance_ || maintenance_dependency_ != provider) return {};
+    auto id = maintenance_->id;
+    tool_services_.candidates.push_back(std::exchange(maintenance_, {}).value());
+    return id;
   }
   ToolFacetMount prepare(NativeToolHostOptions* tool_options) {
     lease::access::make_rw(tool_options->default_disabled_tool_plugins).assign(std::exchange(default_disabled_tool_plugins_, {}));
@@ -86,7 +99,7 @@ public:
     return {role_provider_.empty() ? std::string{} : "pal.plugins_builtin." + role_provider_ + ".native_tools", std::exchange(tool_services_, {})};
   }
   port::Owner<ReviewSourceOperation> review_source(LanguagePortFactory* ports, std::string root) const noexcept {
-    return !role_provider_.empty() ? ports->create_bunshin_review_source(transfer::move(root)) : nullptr;
+    return !role_provider_.empty() ? ports->create_workflow_review_source(transfer::move(root)) : nullptr;
   }
 };
 }

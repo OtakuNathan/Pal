@@ -131,6 +131,11 @@ ManifestRead read_manifest(fs::path path, Source source) {
     return invalid_manifest(source, transfer::move(id));
   if(table->contains("channel") && (!(*table)["channel"].is_table() || !strings((*table)["channel"]["endpoint_types"], &result.channel_types, true)))
     return invalid_manifest(source, transfer::move(id));
+  if(table->contains("device")) {
+    auto* device = (*table)["device"].as_table();
+    if(!device || device->size() != 1 || !device->contains("interfaces") || !strings((*device)["interfaces"], &result.interfaces, true))
+      return invalid_manifest(source, transfer::move(id));
+  }
   if(table->contains("native_memory")) {
     auto* declaration = (*table)["native_memory"].as_table();
     if(!declaration || declaration->size() != 3) return invalid_manifest(source, transfer::move(id));

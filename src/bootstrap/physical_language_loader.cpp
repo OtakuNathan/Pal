@@ -216,9 +216,9 @@ public:
     if(!has_native_review_image(module, selection.provider)) return ports_->create_review(transfer::move(module), transfer::move(selection), index_refresh);
     return mounted_review::mount(transfer::move(selection), index_refresh, ports_->archive_tokenizer());
   }
-  port::Owner<ReviewSourceOperation> create_bunshin_review_source(std::string root) noexcept {
+  port::Owner<ReviewSourceOperation> create_workflow_review_source(std::string root) noexcept {
     if(!initialize()) return {};
-    return ports_->create_bunshin_review_source(transfer::move(root));
+    return ports_->create_workflow_review_source(transfer::move(root));
   }
   std::function<bool(std::string)> observation_port(std::string root) noexcept {
     if(!initialize()) return {};

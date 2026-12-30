@@ -149,15 +149,14 @@ class Directory final {
     auto grant = installation_.grants.find(id);
     if(grant == installation_.grants.end()) return false;
     auto const* contract = &grant->second.spec.contract;
-    if(!contract->contains("post_events") || part.empty() || (part.front() != 0 && part.front() != 1) ||
-       (!part.front() && part.size() != 524289)) return false;
+    if(!contract->contains("post_events") || part.empty() || (part.front() != 0 && part.front() != 1) || (!part.front() && part.size() != 524289)) return false;
     auto* buffer = &fragments_[id];
     auto size = part.size() - 1;
     if(size > 32 * 1024 * 1024 - buffer->size() || size > 64 * 1024 * 1024 - fragment_bytes_) {
       forget_fragments(&id);
       return false;
     }
-    buffer->append(part.data()+1, size);
+    buffer->append(part.data() + 1, size);
     fragment_bytes_ += size;
     if(!part.front()) return true;
     auto packet = Json::parse(*buffer, nullptr, false);
@@ -168,18 +167,18 @@ class Directory final {
     }
     bool origin = (*contract)["post_events"] == "origin.v1";
     std::string part_id = "primary", summary, reference;
-    if(!origin && packet.is_array() && packet.size()==8) {
+    if(!origin && packet.is_array() && packet.size() == 8) {
       auto* trace = &packet.back();
-      if(!trace->is_array() || trace->size()!=3 ||
-         !read_range::all(trace->cbegin(),trace->cend(),[](Json const* field) {
+      if(!trace->is_array() || trace->size() != 3 || !read_range::all(trace->cbegin(), trace->cend(), [](Json const* field) {
            auto* text = field->get_ptr<std::string const*>();
-           return text && text->size()<=1024 && text->find('\0')==text->npos;
-         })) return false;
+           return text && text->size() <= 1024 && text->find('\0') == text->npos;
+         }))
+        return false;
       part_id.assign((*trace)[0].get<std::string>());
       summary.assign((*trace)[1].get<std::string>());
       reference.assign((*trace)[2].get<std::string>());
-      if(part_id.empty() || (!reference.empty() && (id!=installation_.role_provider || reference.starts_with("device:")))) return false;
-      packet.erase(packet.end()-1);
+      if(part_id.empty() || (!reference.empty() && (id != installation_.role_provider || reference.starts_with("device:")))) return false;
+      packet.erase(packet.end() - 1);
     }
     auto response = read_event(transfer::move(packet), false, origin ? &origins_[id] : nullptr, true);
     auto* notice = std::get_if<TaskNotice>(&response.read);
@@ -188,8 +187,9 @@ class Directory final {
       sessions_.at(id)->port()->protocol_error(attachment);
       return false;
     }
-    if(loans_by_claim_.size() >= 64 || read_range::any(loans_by_claim_.cbegin(), loans_by_claim_.cend(),
-        [attachment](auto const* row){return row->second.owner.attachment == attachment;})) return false;
+    if(loans_by_claim_.size() >= 64 ||
+       read_range::any(loans_by_claim_.cbegin(), loans_by_claim_.cend(), [attachment](auto const* row) { return row->second.owner.attachment == attachment; }))
+      return false;
     if(std::holds_alternative<TaskProposal>(notice->content) && id != installation_.role_provider) return false;
     auto ticket = loop_->issue();
     if(!ticket) return false;
@@ -199,17 +199,17 @@ class Directory final {
     if(card) {
       auto view = Json::parse(card->projection, nullptr, false);
       if(!view.is_object() || !view.contains("interaction_id") || !view["interaction_id"].is_string()) return false;
-      action.emplace(view["interaction_id"].get<std::string>(),notice->route.endpoint,notice->route.channel,notice->route.scope);
+      action.emplace(view["interaction_id"].get<std::string>(), notice->route.endpoint, notice->route.channel, notice->route.scope);
       auto old = actions_.find(*action);
       if(old != actions_.end() && old->second.attachment != attachment) return false;
       if(old == actions_.end() && actions_.size() >= 1024) return false;
     }
     if(!origin && !std::holds_alternative<TaskObservation>(notice->content)) {
-      if(notice->id.size()>1024) return false;
+      if(notice->id.size() > 1024) return false;
       bool existing = !reference.empty();
       if(existing && (!payload || !std::holds_alternative<std::string>(*payload))) return false;
       if(!existing) {
-        reference.assign("device:" + Json::array({id,notice->id,part_id}).dump());
+        reference.assign("device:" + Json::array({id, notice->id, part_id}).dump());
         if(payload && std::holds_alternative<std::string>(*payload)) summary.assign(std::get<std::string>(*payload));
         else if(payload && std::holds_alternative<TaskAttachment>(*payload)) {
           auto const* file = &std::get<TaskAttachment>(*payload);
@@ -244,8 +244,8 @@ class Directory final {
     std::optional<Producer> target;
     if(job.selection) {
       auto* pick = &*job.selection;
-      auto action = actions_.find({pick->id,pick->route.endpoint,pick->route.channel,pick->route.scope});
-      if(action == actions_.end()) return done({TaskPoll::advanced,TaskDecision::refused});
+      auto action = actions_.find({pick->id, pick->route.endpoint, pick->route.channel, pick->route.scope});
+      if(action == actions_.end()) return done({TaskPoll::advanced, TaskDecision::refused});
       target.emplace(action->second);
     } else if(!job.claim.empty()) {
       auto pending = loans_by_claim_.extract(job.claim);
@@ -494,7 +494,7 @@ class Directory final {
                 }
                 auto const* definition = &self->owner_->installation_.grants.at(id);
                 auto const* service = &definition->spec;
-                if(!definition->entry.empty() && !service->scoped_manifest && !service->contract.contains("execution_surface")) {
+                if(!definition->entry.empty() && !service->scoped_manifest) {
                   self->owner_->unavailable_.insert(id);
                   stdio::line(stderr, {"plugin ", id.c_str(), " startup handshake failed (", uv_strerror(code), "), left detached for repair"});
                   self->owner_->sessions_.at(id)->retire(Notify{[self, id](int retired) {
@@ -627,7 +627,7 @@ class Directory final {
       // Consume the one-shot call, never arguments or an alias supplied by the reply.
       auto const* grant = &installation_.grants.at(id).replacement;
       if(!call.empty() && call.mapped().origin && origins_.contains(id)) origins_.at(id).values.erase(call.mapped().origin);
-      if(!*grant || call.empty() || !call.mapped().original || !port->active() || port->attachment()!=call.mapped().attachment ||
+      if(!*grant || call.empty() || !call.mapped().original || !port->active() || port->attachment() != call.mapped().attachment ||
          !generations_.contains(call.mapped().original->generation) || call.mapped().interrupted || !builtin_.contains((*grant)->base))
         return done->finish(failure(id, "invalid_delegation", "No active grant for this call. Check provider state before retrying.", true));
       return builtin_.at((*grant)->base)->start(std::exchange(call.mapped().original, {}).value(), transfer::move(done));
@@ -672,14 +672,15 @@ class Directory final {
   void deny(Call key, std::string id, ToolReplyOwner done, Consent result) noexcept {
     auto call = calls_.extract(key);
     if(!call.empty()) {
-      if(!call.mapped().serial) if(call.mapped().origin && origins_.contains(id)) origins_.at(id).values.erase(call.mapped().origin);
+      if(!call.mapped().serial)
+        if(call.mapped().origin && origins_.contains(id)) origins_.at(id).values.erase(call.mapped().origin);
       call.mapped().endpoint->release();
     }
     done->finish(*invocation_failure("approval_" + std::string(decision_text(result)), transfer::move(id), {}));
   }
   void resume(Call key, std::string id, Endpoint endpoint, ToolReplyOwner done, Id serial, Consent answer) noexcept {
     if(!live(&key)) return deny(key, transfer::move(id), transfer::move(done), Consent::cancelled);
-    if(auto it=calls_.find(key); it!=calls_.end()) it->second.original.reset();
+    if(auto it = calls_.find(key); it != calls_.end()) it->second.original.reset();
     auto payload = Json{{"op", "resume"}, {"serial", serial}, {"decision", decision_text(answer)}}.dump();
     endpoint->request<sidecar::Decision>(transfer::move(payload), std::nullopt,
                                          transport::ResponsePort{ff_static::bind_once(
@@ -979,7 +980,8 @@ public:
   }
   void device(DeviceCall call, DeviceDone done) noexcept {
     if(call.method == sidecar::Review::id) {
-      if(!call.key.empty() || installation_.role_provider.empty() || std::ranges::find(mounted_, installation_.role_provider) == mounted_.end()) return done({});
+      if(!call.key.empty() || installation_.role_provider.empty() || std::ranges::find(mounted_, installation_.role_provider) == mounted_.end())
+        return done({});
       call.key.assign(installation_.role_provider);
     }
     if(call.method == sidecar::Text::id) {
@@ -1153,38 +1155,39 @@ public:
     if(!endpoint->active()) return deadline(generation, transfer::move(wire), transfer::move(reply), next + 1, retry);
     bool destinations = installation_.grants.at(*name).spec.contract.contains("turn_destinations");
     endpoint->begin_sweep();
-    prepare_links(*name, &current->second.installed,
-                  Notify{ff_static::bind_once(
-                      [self = access_, endpoint, generation, next, earliest, retry, destinations, attachment = endpoint->attachment()](auto wire, auto done, int rc) {
-                        if(rc || !endpoint->active() || attachment != endpoint->attachment()) {
-                          endpoint->end_sweep();
-                          stdio::line(stderr, {"plugin ",endpoint->identity()," deadline peer unavailable"});
+    prepare_links(
+        *name, &current->second.installed,
+        Notify{ff_static::bind_once(
+            [self = access_, endpoint, generation, next, earliest, retry, destinations, attachment = endpoint->attachment()](auto wire, auto done, int rc) {
+              if(rc || !endpoint->active() || attachment != endpoint->attachment()) {
+                endpoint->end_sweep();
+                stdio::line(stderr, {"plugin ", endpoint->identity(), " deadline peer unavailable"});
+                return self->owner_->deadline(generation, transfer::move(wire), transfer::move(done), next + 1, retry);
+              }
+              auto body = destinations ? wire : std::string("[]");
+              endpoint->request<sidecar::Deadline>(
+                  transfer::move(body), 30000,
+                  transport::ResponsePort{ff_static::bind_once(
+                      [self, endpoint, generation, next, earliest, retry, attachment](auto wire, auto done, transport::Response result) {
+                        endpoint->end_sweep();
+                        auto* value = std::get_if<sidecar::Receipt>(&result);
+                        if(!value || !value->accepted || attachment != endpoint->attachment()) {
+                          stdio::line(stderr, {"plugin ", endpoint->identity(), " deadline unconfirmed"});
                           return self->owner_->deadline(generation, transfer::move(wire), transfer::move(done), next + 1, retry);
                         }
-                        auto body = destinations ? wire : std::string("[]");
-                        endpoint->request<sidecar::Deadline>(
-                            transfer::move(body), 30000,
-                            transport::ResponsePort{ff_static::bind_once(
-                                [self, endpoint, generation, next, earliest, retry, attachment](auto wire, auto done, transport::Response result) {
-                                  endpoint->end_sweep();
-                                  auto* value = std::get_if<sidecar::Receipt>(&result);
-                                  if(!value || !value->accepted || attachment != endpoint->attachment()) {
-                                    stdio::line(stderr, {"plugin ",endpoint->identity()," deadline unconfirmed"});
-                                    return self->owner_->deadline(generation, transfer::move(wire), transfer::move(done), next + 1, retry);
-                                  }
-                                  int delay = -1;
-                                  auto end = value->body.data() + value->body.size();
-                                  auto parsed = std::from_chars(value->body.data(), end, delay);
-                                  if(parsed.ec != std::errc{} || parsed.ptr != end || delay < 0) {
-                                    endpoint->protocol_error(attachment);
-                                    return self->owner_->deadline(generation, transfer::move(wire), transfer::move(done), next + 1, retry);
-                                  }
-                                  const auto wake = delay && (!earliest || delay < earliest) ? delay : earliest;
-                                  self->owner_->deadline(generation, transfer::move(wire), transfer::move(done), next + 1, wake);
-                                },
-                                transfer::move(wire), transfer::move(done))});
+                        int delay = -1;
+                        auto end = value->body.data() + value->body.size();
+                        auto parsed = std::from_chars(value->body.data(), end, delay);
+                        if(parsed.ec != std::errc{} || parsed.ptr != end || delay < 0) {
+                          endpoint->protocol_error(attachment);
+                          return self->owner_->deadline(generation, transfer::move(wire), transfer::move(done), next + 1, retry);
+                        }
+                        const auto wake = delay && (!earliest || delay < earliest) ? delay : earliest;
+                        self->owner_->deadline(generation, transfer::move(wire), transfer::move(done), next + 1, wake);
                       },
-                      transfer::move(wire), transfer::move(reply))});
+                      transfer::move(wire), transfer::move(done))});
+            },
+            transfer::move(wire), transfer::move(reply))});
   }
   void start_deadline(Id generation, channel::TaskDestinations defaults, DeadlineReplyOwner reply) noexcept {
     deadline(generation, routes(&defaults).dump(), transfer::move(reply), 0, 0);
@@ -1200,7 +1203,7 @@ public:
        !installation_.grants.at(pos->first).spec.contract.contains("controls"))
       return reply->finish({});
     auto const* declaration = &installation_.grants.at(pos->first).spec.contract;
-    if(!declaration->contains("post_events") || (*declaration)["post_events"]!="notice.v1") data.erase("control_scope");
+    if(!declaration->contains("post_events") || (*declaration)["post_events"] != "notice.v1") data.erase("control_scope");
     auto port = sessions_.find(pos->first)->second->port();
     struct ControlStart {
       Bus self;
@@ -1481,7 +1484,7 @@ public:
     if(!tokens) return {};
     return mounted_review::mount(transfer::move(selection), refresh, transfer::move(tokens));
   }
-  port::Owner<ReviewSourceOperation> create_bunshin_review_source(std::string root) noexcept {
+  port::Owner<ReviewSourceOperation> create_workflow_review_source(std::string root) noexcept {
     if(!directory_ || root != root_) return {};
     return port::make<ReviewSourceOperation, ProducerProof>(device());
   }

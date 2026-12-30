@@ -106,8 +106,9 @@ bool authorized(Json const* row, std::string_view id, bool trusted) noexcept {
          std::ranges::find((*row)["consumes"], value) == (*row)["consumes"].end())
         return false;
     } else if(field == "replaces" && trusted) {
-      if(!value.is_object() || value.size()!=2 || !value.contains("group") || value["group"] != "execution.v1" ||
-         !text(&value,"surface",256) || !row->contains("post_events") || (*row)["post_events"] != "origin.v1") return false;
+      if(!value.is_object() || value.size() != 2 || !value.contains("group") || value["group"] != "execution.v1" || !text(&value, "surface", 256) ||
+         !row->contains("post_events") || (*row)["post_events"] != "origin.v1")
+        return false;
     } else if(field == "controls") {
       if(!value.is_object() || !value.contains("owner") || value["owner"] != id) return false;
     } else if(trusted && (field == "developer_guides" || field == "deadline" || field == "turn_destinations")) {
@@ -129,13 +130,17 @@ struct LaunchPaths {
       return "obsolete pull event contract, upgrade plugin before attachment: " + *id;
     if(!desc || !authorized(&*desc, *id, !third || installed.execution_extension)) return "missing or invalid pal.sidecar.v1 declaration: " + *id;
     if(desc->contains("controls") && !installed.controls) return "command contribution not granted: " + *id;
-    if(third && desc->contains("post_events") && (*desc)["post_events"] != "origin.v1")
-      return "unauthorized device event scope";
+    if(third && desc->contains("post_events") && (*desc)["post_events"] != "origin.v1") return "unauthorized device event scope";
     if(installed.execution_extension != desc->contains("replaces")) return "missing or unexpected tool group declaration";
     if(physical && (!desc->contains("continuous") || !(*desc)["tools"].empty())) return "invalid channel contract: " + *id;
     if(!settings.is_object()) return "invalid host grant: " + *id;
     bool workflow_memory = false, scheduled_archive = false;
-    if(!physical && !third && desc->contains("provides") && std::ranges::find((*desc)["provides"], Json("workflows.background.v1")) != (*desc)["provides"].end()) {
+    bool workflows = !physical && !third && desc->contains("provides") &&
+                     std::ranges::find((*desc)["provides"], Json("workflows.background.v1")) != (*desc)["provides"].end();
+    if(installed.workflow_store != workflows) return "workflow service grant mismatch: " + *id;
+    if(installed.maintenance_store && (third || physical || !desc->contains("controls") || !desc->contains("deadline")))
+      return "missing maintenance controls: " + *id;
+    if(workflows) {
       for(auto key : {"workflow_memory", "scheduled_archive"}) {
         auto field = settings.find(key);
         if(field == settings.end()) continue;
@@ -216,7 +221,8 @@ struct LaunchPaths {
     if(!sandbox) cmd.environment.assign({"PATH=" + path, "HOME=" + store, "PAL_PLUGIN_STATE=" + store, "LC_ALL=C.UTF-8"});
     // Only the admitted task owner gets the durable result exchange. It
     // cannot read the rest of the resident's data directory through this mount.
-    if(!physical && !third && desc->contains("provides") && std::ranges::find((*desc)["provides"], Json("workflows.background.v1")) != (*desc)["provides"].end()) {
+    if(!physical && !third && desc->contains("provides") &&
+       std::ranges::find((*desc)["provides"], Json("workflows.background.v1")) != (*desc)["provides"].end()) {
       auto inbox = root + "/sidecars/.inbox";
       if(!private_folder(inbox)) return "background receipt directory unavailable";
       struct stat previous{};
@@ -237,7 +243,7 @@ struct LaunchPaths {
     }
     // Dreaming maintains the store. The task owner needs the catalogue for
     // generation pins only when explicitly enabled. Neither gets pal.sqlite3.
-    if((!physical && !third && *id == "dreaming") || workflow_memory) {
+    if(installed.maintenance_store || workflow_memory) {
       auto storage = root + "/memory";
       if(!launch::canonical_source(storage)) return "memory workspace unavailable";
       if(sandbox) grants.mounts.push_back({storage, "/pal/memory", true});
@@ -275,7 +281,7 @@ struct LaunchPaths {
     spec.on_request.merge(deferred);
     // Only this installed owner has the Manager's 600 s durable drain.
     // Upgrade the deadline after the transport confirms Shutdown.
-    if(!physical && !third && spec.contract.contains("provides") && std::ranges::find(spec.contract["provides"], Json("workflows.background.v1")) != spec.contract["provides"].end()) spec.shutdown_timeout = 605000;
+    if(workflows) spec.shutdown_timeout = 605000;
     return Provider{transfer::move(spec), (third ? "pal.community." : "pal.plugins_builtin.") + *id + ".native_tools",
                     std::exchange(installed.dependencies, {}), !third, installed.enabled};
   }
@@ -562,8 +568,7 @@ Inventory discover(std::string root, LanguageRuntimeOptions runtime, ToolFacetMo
     auto value = paths.prepare(*entry, grant, false);
     if(std::holds_alternative<std::string>(value)) return std::get<std::string>(transfer::move(value));
     auto candidate = std::get<Provider>(transfer::move(value));
-    if(!compatible_tools(&candidate.spec.contract) &&
-       (entry->execution_extension || candidate.spec.contract.contains("post_events")))
+    if(!compatible_tools(&candidate.spec.contract) && (entry->execution_extension || candidate.spec.contract.contains("post_events")))
       return "plugin " + id + " requires tool_result_api 3";
     if(entry->execution_extension) {
       if(!result.grants.contains("execution")) return "missing tool group owner";
@@ -576,8 +581,7 @@ Inventory discover(std::string root, LanguageRuntimeOptions runtime, ToolFacetMo
       if(!launch::canonical_source(file)) return "invalid execution extension resource path";
       candidate.replacement.emplace("execution", *transfer::move(host), transfer::move(file), execution_delegates());
     }
-    if(!mount.owned_provider.empty() && mount.owned_provider == candidate.entry)
-      result.role_provider.assign(id);
+    if(entry->workflow_store) result.role_provider.assign(id);
     result.grants.emplace(id, transfer::move(candidate));
   }
   if(config->contains("role_models")) {
@@ -675,7 +679,7 @@ Compiled compile(Installation const* installation, std::map<std::string, Id> mem
                    {"idle_probes", Json::object()},
                    {"dormant", Json::array()}};
   std::set<std::string> claimed;
-  std::map<std::string,std::set<std::string>> replaced;
+  std::map<std::string, std::set<std::string>> replaced;
   for(auto entry = installation->grants.cbegin(); entry != installation->grants.cend(); ++entry) {
     if(!entry->second.replacement) continue;
     auto const* slot = &*entry->second.replacement;
@@ -717,9 +721,8 @@ Compiled compile(Installation const* installation, std::map<std::string, Id> mem
     if(auto group = replaced.find(entry->first); group != replaced.end()) {
       wire_json::replace(&merged, provider->spec.contract);
       auto const* removed = &group->second;
-      remove_rows(&merged["tools"], [removed](Json const* tool) {
-        return (*tool)["mode"] == "direct" && removed->contains(*(*tool)["alias"].get_ptr<std::string const*>());
-      });
+      remove_rows(&merged["tools"],
+                  [removed](Json const* tool) { return (*tool)["mode"] == "direct" && removed->contains(*(*tool)["alias"].get_ptr<std::string const*>()); });
       remove_rows(&merged["search_rank"][2], [removed](Json const* row) {
         return row->is_array() && !row->empty() && (*row)[0].is_string() && removed->contains(*(*row)[0].get_ptr<std::string const*>());
       });

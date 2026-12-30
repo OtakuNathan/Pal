@@ -2120,7 +2120,7 @@ struct NativeToolExecutionHost::Impl {
           transfer::move(finish),
           make_error_result(
               {req.call_id, req.tool_name}, "provider_unavailable",
-              "The replacement failed after retirement. Inspect plugin status and explicitly reattach the enhanced provider or detach it to select the basic one.",
+              "The replacement is unavailable. Inspect plugin status and explicitly reattach the enhanced provider or detach it to select the basic one.",
               "reconcile_first", "native.execution", ir::Effect::not_started));
     if(management && (*management)->unavailable(normalized))
       return schedule_deferred(
@@ -2267,7 +2267,7 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
       if(item->second.version.empty() || !channels.change || item->first.empty() || std::ranges::find(installed, item->first) != installed.end())
         return ToolHostError{ToolHostCode::invalid_manifest, "ambiguous channel management target"};
     auto endpoints = Management::Ports{transfer::move(channels), transfer::move(publisher), transfer::move(resolver),
-                                       transfer::move(captures),    transfer::move(text),     transfer::move(reviews)};
+                                       transfer::move(captures), transfer::move(text),      transfer::move(reviews)};
     auto management = storage::try_owner<Management>(lease::access::make_rw(*host), host->generation(), transfer::move(endpoints));
     if(!management || !management->state) return ToolHostError{ToolHostCode::invalid_manifest, "plugin management allocation failed"};
     lease::access::make_rw(host->management_).assign(transfer::move(management));
@@ -2290,6 +2290,9 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
     auto* registry = &*host->management_->state;
     for(auto offer = offers.begin(); offer != offers.end(); ++offer) {
       auto active = registry->entries.find(offer->id);
+      // A failed boot handshake cannot silently expose the basic provider.
+      // Keep these aliases unavailable until a successful repair or detach.
+      if(active != registry->entries.end() && active->second.enabled && !active->second.attached) registry->failed_withdrawals.insert(offer->id);
       auto [group, fresh] = registry->groups.try_emplace(offer->id);
       if(!fresh || active == registry->entries.end() || active->second.attached != probes.contains(offer->id) ||
          !group->second.initialize(std::exchange(*offer, {}), host->generation(), active->second.attached))
@@ -3004,7 +3007,7 @@ Enqueue NativeToolExecutionHost::submit_control(PluginControlInput input, std::s
                    {"argv", std::exchange(call.arguments, {})},
                    {"text", call.from_panel ? std::string{} : transfer::move(text)},
                    {"source", call.from_panel ? "interaction" : "channel"}};
-  if(!call.control_scope.empty()) wire_json::put(&request,"control_scope",std::exchange(call.control_scope,{}));
+  if(!call.control_scope.empty()) wire_json::put(&request, "control_scope", std::exchange(call.control_scope, {}));
   if(call.interaction_slot) {
     wire_json::put(&request, "operation", "interaction");
     wire_json::put(&request, "slot", call.interaction_slot);

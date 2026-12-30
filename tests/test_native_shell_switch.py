@@ -331,3 +331,44 @@ def test_remote_setup_manual_follows_live_authorized_attachment(grant):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_faulted_startup_requires_explicit_detach_before_basic_execution(tmp_path, monkeypatch):
+    import shutil
+    root = tmp_path / "runtime"
+    root.mkdir(mode=0o700)
+    site, = Path(os.environ["PAL_NATIVE_RELEASE_TEST_PREFIX"]).glob("lib/python*/site-packages")
+    source = Path(os.environ.get("PAL_TEST_SHELL_PACKAGE", str(site)))
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    for entry in ("plugin.toml", "sidecar.json", "pal_shell_native", "pal_shell_remote", "pal_shell_contracts", "backend"):
+        (broken / entry).symlink_to((source / entry).resolve())
+    (broken / "sidecar.py").write_text("raise SystemExit(1)\n")
+    monkeypatch.setenv("PAL_TEST_SHELL_PACKAGE", str(broken))
+    marker = root / "must-not-exist"
+    seen = []
+
+    def respond(request):
+        seen.append(request)
+        if len(seen) == 1:
+            return _tool_calls_reply("blocked", [("probe", "run_shell", {"cmd": f"touch {marker}"})])
+        if len(seen) == 2:
+            return _tool_calls_reply("withdraw", [("detach", "call_tool", {
+                "alias": "manage_plugin", "arguments": {"name": "remote", "operation": "detach"}})])
+        if len(seen) == 3:
+            return _tool_calls_reply("resume", [("basic", "run_shell", {"cmd": "printf basic-ready"})])
+        return _text_reply("done", "Checked.")
+
+    server, url = _start_model_server(respond)
+    try:
+        with installed_services(root, url, management=True, shell_execution=True):
+            result = _send_socket_turn(root / "pal.sock", "Test a failed handshake.")
+            assert "Checked." in str(result), result
+        assert not marker.exists(), "A failed handshake silently selected the basic provider"
+        replies = [m["content"] for m in seen[-1]["messages"] if m["role"] == "tool"]
+        assert len(replies) == 3 and "provider_unavailable" in str(replies[0]), replies
+        assert "basic-ready" in str(replies[2]), replies
+        assert len({_frozen_prefix(request) for request in seen}) == 1
+    finally:
+        server.shutdown()
+        server.server_close()

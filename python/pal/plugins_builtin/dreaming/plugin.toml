@@ -10,3 +10,6 @@ reload_modules = ["pal.memory.dreaming"]
 
 [native_tools]
 registration = "service.v1"
+
+[device]
+interfaces = ["memory.maintenance.v1"]

@@ -16,3 +16,6 @@ reload_modules = [
     "pal.bunshin.workflow_capabilities",
     "pal.bunshin.service",
 ]
+
+[device]
+interfaces = ["workflows.background.v1"]

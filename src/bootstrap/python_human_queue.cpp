@@ -1584,7 +1584,7 @@ public:
       return {};
     return port::create<ReviewProviderFactory, PythonReviewFactory>(transfer::move(module), transfer::move(selection), index_refresh);
   }
-  port::Owner<ReviewSourceOperation> create_bunshin_review_source(std::string root) noexcept {
+  port::Owner<ReviewSourceOperation> create_workflow_review_source(std::string root) noexcept {
     if(!initialize()) return {};
     return port::create<ReviewSourceOperation, PythonReviewSource>(transfer::move(root));
   }

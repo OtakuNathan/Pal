@@ -23,6 +23,10 @@ struct ToolServiceProviders {
     bool controls = false;
     bool community_observer = false;
     bool execution_extension = false;
+    // Granted by the installed roster. The device must independently
+    // declare the corresponding interface on its Portal attachment.
+    bool workflow_store = false;
+    bool maintenance_store = false;
   };
   std::vector<Candidate> candidates;
 };
@@ -40,7 +44,7 @@ class LanguagePortFactory {
     std::function<bool(std::string)> (*observation_port)(Self*, std::string) noexcept;
     ArchiveTokenizer (*archive_tokenizer)(Self*) noexcept;
     port::Owner<ReviewProviderFactory> (*create_review)(Self*, std::string, ReviewProviderSelection, bool) noexcept;
-    port::Owner<ReviewSourceOperation> (*create_bunshin_review_source)(Self*, std::string) noexcept;
+    port::Owner<ReviewSourceOperation> (*create_workflow_review_source)(Self*, std::string) noexcept;
     ToolFacetScope (*create_tool_facet)(Self*, std::string, ToolFacetMount) noexcept;
     port::Owner<PluginTextPort> (*create_text)(Self*, std::string) noexcept;
     bool (*retire)(Self*, bool) noexcept;
@@ -60,7 +64,7 @@ class LanguagePortFactory {
             .observation_port = Box::template method<&Impl::observation_port>(),
             .archive_tokenizer = Box::template method<&Impl::archive_tokenizer>(),
             .create_review = Box::template method<&Impl::create_review>(),
-            .create_bunshin_review_source = Box::template method<&Impl::create_bunshin_review_source>(),
+            .create_workflow_review_source = Box::template method<&Impl::create_workflow_review_source>(),
             .create_tool_facet = Box::template method<&Impl::create_tool_facet>(),
             .create_text = Box::template method<&Impl::create_text>(),
             .retire = Box::template method<&Impl::retire>(),
@@ -85,8 +89,8 @@ public:
   port::Owner<ReviewProviderFactory> create_review(std::string module, ReviewProviderSelection selection, bool index_refresh) noexcept {
     return ops_->create_review(this, transfer::move(module), transfer::move(selection), transfer::move(index_refresh));
   }
-  port::Owner<ReviewSourceOperation> create_bunshin_review_source(std::string root) noexcept {
-    return ops_->create_bunshin_review_source(this, transfer::move(root));
+  port::Owner<ReviewSourceOperation> create_workflow_review_source(std::string root) noexcept {
+    return ops_->create_workflow_review_source(this, transfer::move(root));
   }
   ToolFacetScope create_tool_facet(std::string root, ToolFacetMount mount) noexcept {
     return ops_->create_tool_facet(this, transfer::move(root), transfer::move(mount));

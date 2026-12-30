@@ -171,9 +171,7 @@ inline std::optional<batch::Step> publish(lease::access::exclusive_access<Catalo
     if(auto found = previous.find(m->id); found != previous.end() && found->second != m->source)
       return reject(transfer::move(catalogue), transfer::move(tx), {{"code", "plugin_source_changed"}, {"plugin", m->id}});
     if(m->source == p::Source::first_party) ++first;
-    if(m->source == p::Source::first_party && !previous.contains(m->id) && !prior.live.contains(m->id) && m->id == m->module && !m->native_memory &&
-       m->channel_types.empty() && !row->removal_pending && m->id != "dreaming" && m->id != "bunshin" &&
-       (m->requires_ports.empty() || m->requires_ports == std::vector<std::string>{"core:control"}) &&
+    if(m->ordinary_service() && !previous.contains(m->id) && !prior.live.contains(m->id) && !row->removal_pending &&
        m->id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") == m->id.npos)
       candidates.push_back({m->id, row->enabled, m->enabled_default, {m->version, m->requires_plugins, !m->requires_ports.empty()}});
     if(!tx->request.attach) continue;
