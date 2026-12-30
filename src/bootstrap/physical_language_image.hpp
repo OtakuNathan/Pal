@@ -104,7 +104,7 @@ struct LanguageRuntimeOptions {
   std::string python_executable;
   std::vector<std::string> search_paths;
 };
-inline constexpr std::uint32_t physical_language_abi = 86;
+inline constexpr std::uint32_t physical_language_abi = 87;
 struct PhysicalLanguageImage {
   std::uint32_t abi, size;
   port::Owner<LanguagePortFactory> (*make)(LanguageRuntimeOptions) noexcept;
