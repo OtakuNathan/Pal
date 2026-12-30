@@ -204,6 +204,10 @@ class Queue final {
       if(!(*flags)[i].is_boolean()) return false;
       if((*flags)[i].get<bool>()) advertised = advertised | queue_flag_order[i];
     }
+    if(auto only = info.find("current_turn_final_only"); only != info.end()) {
+      if(!only->is_boolean()) return false;
+      if(only->get<bool>()) advertised = advertised | ChannelCapabilities::current_turn_final_only;
+    }
     if(!valid_queue_capabilities(advertised)) return false;
     if(flags->size() == queue_flag_order.size() + 1) {
       auto const* d = &flags->back();

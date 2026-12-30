@@ -204,6 +204,7 @@ def native_registration() -> PhysicalRegistration:
         WebSocketBridgePhysical,
         lifecycle_seconds=15.0,
         task_notice=True,
+        current_turn_final_only=True,
         task_destination=_task_destination,
     )
 

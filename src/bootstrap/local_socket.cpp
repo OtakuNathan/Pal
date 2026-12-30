@@ -1441,6 +1441,13 @@ class LocalHumanSocket::Impl {
   struct NullSlot {
     channel::PhysicalHubMount hub;
     bool manageable = false, loaded = false, accepts = true, detached = false;
+    channel::MessageAdmission accept_text(Directory::ro_type directory,channel::ActiveMessage const* message) const noexcept {
+      using A=channel::MessageAdmission;
+      if(!hub.admitted(directory)) return A::unavailable;
+      if(!accepts) return A::disabled;
+      if(message->text.empty() || message->text.size()>max_wire || message->text.find('\0')!=message->text.npos || !utf8::valid_utf8(message->text)) return A::invalid;
+      return A::accepted;
+    }
     [[nodiscard]] bool settled(Directory::ro_type directory) const noexcept {
       if(hub.admitted(directory)) return true;
       auto facts = hub.lifecycle(transfer::move(directory));
@@ -2200,7 +2207,11 @@ channel::HubObservation LocalHumanSocket::channel_inventory(std::string detail) 
     }
     if(id->kind == "socket" || id->kind == "null") {
       item.paired.emplace(attached);
-      if(id->kind == "null" && !impl_->sinks_.empty()) item.accepts = impl_->sinks_.front()->accepts;
+      if(id->kind == "null") {
+        auto sink=read_range::first(impl_->sinks_.begin(),impl_->sinks_.end(),[id](auto const* candidate){return (*candidate)->hub.endpoint()==id->endpoint;});
+        if(sink==impl_->sinks_.end())return {C::stale};
+        item.accepts=(*sink)->accepts;
+      }
       item.has_destination = attached && item.accepts && id->kind == "null";
     } else if(attached) {
 
@@ -2338,6 +2349,29 @@ channel::TaskDestinations LocalHumanSocket::task_destinations(bool include_unbou
     }
   }
   return result;
+}
+LocalHumanSocket::ActiveAdmission LocalHumanSocket::active_message(channel::ActiveMessage msg,std::optional<HumanReplyRoute> origin) {
+    using A=channel::MessageAdmission;
+    auto view = channel_inventory(msg.endpoint);
+    if(view.code != channel::HubCode::ok) return A::unavailable;
+    if(view.rows.empty()) return A::missing;
+    if(view.rows.size() != 1 || !view.rows.front().attached) return A::unavailable;
+    if(!view.rows.front().accepts) return A::disabled;
+    if(origin && endpoint(*origin) == msg.endpoint && supports(capabilities(*origin),ChannelCapabilities::current_turn_final_only))
+      return A::peer_reply;
+    auto destinations = task_destinations(true);
+    for(auto route = destinations.routes.begin(); route != destinations.routes.end(); ++route) {
+      if(route->endpoint != msg.endpoint || route->channel != view.rows.front().kind) continue;
+      if(route->channel == "null") {
+        for(auto sink=impl_->sinks_.cbegin();sink!=impl_->sinks_.cend();++sink)
+          if((*sink)->hub.endpoint()==msg.endpoint) return (*sink)->accept_text(impl_->directory_.borrow_ro(),&msg);
+        return A::unavailable;
+      }
+      if(route->scope.empty()) return A::unsupported;
+      auto id = std::exchange(msg.id, {});
+      return task_notice(std::exchange(*route, {}), transfer::move(id), TaskContent{transfer::move(msg).text});
+    }
+    return A::unavailable;
 }
 LocalDeliveryAdmission LocalHumanSocket::task_notice(channel::UserRoute route, std::string id, TaskContent content) noexcept {
   if(!impl_->on_owner() || impl_->factory_retired_ || impl_->transport_fault_) return {LocalDeliveryCode::wrong_route, {}};

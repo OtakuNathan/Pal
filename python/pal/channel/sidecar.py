@@ -128,6 +128,7 @@ class Channel(Plugin):
             self.streams[ticket] = mount
             return _encode({"flags": flags, "echo": mount.echo_fd >= 0,
                             "activity": provider.channel_tool_activity(ticket) == 1,
+                            "current_turn_final_only": provider.current_turn_final_only(ticket),
                             "auth": provider.channel_auth_fields(ticket)})
         finally:
             if ticket not in self.streams:

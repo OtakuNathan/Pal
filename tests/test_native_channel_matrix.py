@@ -32,6 +32,7 @@ def test_websocket_bridge_never_promotes_peer_text_to_local_control(text):
 
 def test_websocket_bridge_registers_default_active_message_destination():
     registration = bridge()
+    assert registration.current_turn_final_only is True
     assert registration.task_notice is True
     assert registration.task_destination is not None
     provider = SimpleNamespace(binding=SimpleNamespace(endpoint="petra"))

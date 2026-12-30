@@ -188,6 +188,10 @@ def channel_tool_activity(ticket: str) -> int:
     return -1 if package is None else package.registry.tool_activity(ticket)
 
 
+def current_turn_final_only(ticket: str) -> bool:
+    return _attempts[ticket].registry.current_turn_final_only(ticket)
+
+
 def channel_auth_fields(ticket: str) -> str:
     """Return names only for the exact physical instance. Missing tickets fail closed."""
     try:

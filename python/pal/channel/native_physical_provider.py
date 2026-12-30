@@ -101,6 +101,7 @@ class PhysicalRegistration:
     task_card: bool = False
     task_destination: Callable[[PhysicalProvider], TaskDestination | None] | None = None
     menu_update: MenuUpdate | None = None
+    current_turn_final_only: bool = False
     # Exact required set of nonempty, trimmed credential strings. Empty disables rotation.
     auth_fields: tuple[str, ...] = ()
 
@@ -330,6 +331,7 @@ class PhysicalProviderRegistry:
                 or not registration.provider or not registration.version or not registration.kinds
                 or (registration.task_destination is not None and
                     (not registration.task_notice or not callable(registration.task_destination)))
+                or type(registration.current_turn_final_only) is not bool
                 or type(registration.task_notice) is not bool
                 or type(registration.task_card) is not bool or (registration.task_card and not registration.task_notice)
                 or type(registration.task_attachment) is not bool or (registration.task_attachment and not registration.task_notice)
@@ -428,6 +430,10 @@ class PhysicalProviderRegistry:
         if owner is None or owner.echo is None:
             return -1
         return int(owner.echo.activity)
+
+    def current_turn_final_only(self, ticket: str) -> bool:
+        binding = self._instances[ticket].binding
+        return self._registrations[binding.provider].current_turn_final_only
 
     def echo_fd(self, ticket: str) -> int:
         owner = self._instances.get(ticket)

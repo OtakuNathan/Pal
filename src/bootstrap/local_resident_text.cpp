@@ -1565,36 +1565,25 @@ public:
   channel::MessageAdmission send_message(channel::ActiveMessage msg) {
     using A = channel::MessageAdmission;
     if(!on_owner() || !socket_ || phase_.state() != S::Serving) return A::unavailable;
-    auto view = socket_->channel_inventory(msg.endpoint);
-    if(view.code != channel::HubCode::ok) return A::unavailable;
-    if(view.rows.empty()) return A::missing;
-    if(view.rows.size() != 1 || !view.rows.front().attached) return A::unavailable;
-    if(!view.rows.front().accepts) return A::disabled;
-    if(view.rows.front().kind == "websocket_bridge" && pending_ && pending_->message == msg.turn && socket_->endpoint(pending_->route) == msg.endpoint)
-      return A::peer_reply;
-    auto destinations = socket_->task_destinations(true);
-    for(auto route = destinations.routes.begin(); route != destinations.routes.end(); ++route) {
-      if(route->endpoint != msg.endpoint || route->channel != view.rows.front().kind) continue;
-      if(route->channel == "null") return A::accepted;
-      if(route->scope.empty()) return A::unsupported;
-      auto id = std::exchange(msg.id, {});
-      auto sent = socket_->task_notice(std::exchange(*route, {}), transfer::move(id), TaskContent{transfer::move(msg).text});
-      admission(sent);
-      switch(sent.code) {
-      case LocalDeliveryCode::ok:
-        return A::accepted;
-      case LocalDeliveryCode::wrong_route:
-        return A::unsupported;
-      case LocalDeliveryCode::busy:
-        return A::busy;
-      case LocalDeliveryCode::invalid_frame:
-      case LocalDeliveryCode::frame_limit:
-        return A::invalid;
-      default:
-        return A::uncertain;
-      }
+    std::optional<HumanReplyRoute> origin;
+    if(pending_ && pending_->message == msg.turn) origin.emplace(pending_->route);
+    auto result = socket_->active_message(transfer::move(msg), transfer::move(origin));
+    if(auto* immediate=std::get_if<A>(&result)) return *immediate;
+    auto sent=std::get<LocalDeliveryAdmission>(transfer::move(result));
+    admission(sent);
+    switch(sent.code) {
+    case LocalDeliveryCode::ok:
+      return A::accepted;
+    case LocalDeliveryCode::wrong_route:
+      return A::unsupported;
+    case LocalDeliveryCode::busy:
+      return A::busy;
+    case LocalDeliveryCode::invalid_frame:
+    case LocalDeliveryCode::frame_limit:
+      return A::invalid;
+    default:
+      return A::uncertain;
     }
-    return A::unavailable;
   }
   channel::HubObservation channel_inventory(std::string detail) const {
     if(!on_owner() || !socket_) return {channel::HubCode::unavailable};

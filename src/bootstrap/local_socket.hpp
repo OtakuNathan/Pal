@@ -7,6 +7,7 @@
 #include "../persistence/background_inbox.hpp"
 #include "cache_notice_projection.hpp"
 #include "../channel/recovery_endpoint.hpp"
+#include "../channel/active_message.hpp"
 #include "../channel/hub_mount.hpp"
 #include "../channel/human_presentation.hpp"
 #include "../channel/tool_echo.hpp"
@@ -309,6 +310,8 @@ public:
   [[nodiscard]] LocalDeliveryAdmission present_delta(HumanReplyRoute, std::string text);
   [[nodiscard]] LocalDeliveryAdmission deliver(HumanReplyRoute, std::string request_id, channel::HumanFrames frames);
   [[nodiscard]] std::optional<LocalDeliveryReceipt> take_delivery();
+  using ActiveAdmission = std::variant<channel::MessageAdmission,LocalDeliveryAdmission>;
+  [[nodiscard]] ActiveAdmission active_message(channel::ActiveMessage message,std::optional<HumanReplyRoute> origin);
   [[nodiscard]] channel::HubObservation channel_inventory(std::string detail) const;
   [[nodiscard]] channel::TaskDestinations task_destinations(bool include_unbound) const noexcept;
   [[nodiscard]] LocalDeliveryAdmission task_notice(channel::UserRoute, std::string delivery_id, TaskContent content) noexcept;
