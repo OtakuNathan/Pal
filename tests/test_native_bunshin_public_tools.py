@@ -238,6 +238,7 @@ def _verify_primary(service, workflow_id, request_id=None, *, lost=False, file=F
 def _replay_task_question(root, client, peer, stream, *, before_click=None, edited=None):
     from pal.bunshin.role_gateway import RoleAssignmentGateway
     from pal.bunshin.service import BunshinWorkflowService
+    from dataclasses import replace
     from tests.test_bunshin_checkpoint_lifecycle import launch, write_initial, write_parked
     from tests.test_bunshin_role_protocol import BunshinRoleProtocolTests
 
@@ -250,7 +251,10 @@ def _replay_task_question(root, client, peer, stream, *, before_click=None, edit
     with repo.database.write_connection() as db:
         db.execute("UPDATE bunshin_aggregate_snapshots SET payload_json = json_set(payload_json,"
                    "'$.task_id',?,'$.owner','pal') WHERE aggregate_type='workflow' AND aggregate_id='workflow-router'", (task_id,))
-    _, attempt, fence, token = launch(role)
+    # The test owns this simulated worker. A production effect lets the live Manager
+    # recover its queued assignment before the fixture claims the lease.
+    request = replace(role.request(), execution_spec={"effect_type": "fixture_question"})
+    _, attempt, fence, token = launch(role, request=request)
     output, _ = write_initial(role, attempt, fence)
     wait_id = "clarification_private"
     write_parked(role, output, fence, wait_id, kind="clarification")

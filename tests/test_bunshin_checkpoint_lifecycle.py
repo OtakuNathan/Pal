@@ -47,8 +47,8 @@ def restart(role):
     role.repository.database.ensure_schema()
 
 
-def launch(role):
-    assignment = role.repository.role_assignments.create_role_assignment(role.request())
+def launch(role, *, request=None):
+    assignment = role.repository.role_assignments.create_role_assignment(role.request() if request is None else request)
     attempt, fence = role.start_attempt(assignment["assignment_id"], harness_id="pal")
     token = role.repository.role_access.issue_role_attempt_access_token(
         assignment_id=assignment["assignment_id"], attempt_id_value=attempt["attempt_id"],

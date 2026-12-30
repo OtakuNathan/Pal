@@ -135,7 +135,8 @@ def _exercise_commit(plugin_inspector, lose_settlement):
                            BEGIN SELECT RAISE(ABORT,'fixture'); END""")
         if lose_settlement:
             failed = commit()
-            assert "unconfirmed" in failed and "unknown" in failed and "reconcile_first" in failed
+            assert "[settlement_unconfirmed]" in failed and "/memory_review" in failed
+            assert "Outcome unconfirmed. Check the affected state before retrying." in failed
             assert _rows(root)[batch]["status"] == "authorized"
             committed = _provider_rows(root)
             with sqlite3.connect(catalog) as db:
