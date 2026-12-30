@@ -13,8 +13,12 @@ Value take(Value* v) { return std::exchange(*v, {}); }
 void other() { Other{}.exchange(1); }
 void callback(void (**fn)()) { std::exchange(*fn, nullptr)(); }
 
-void replace(Value* v, Value next) { *v = next; } // expected-error {{[LCPP005]}}
-void bad(Value* v) { std::exchange(*v, {}); }     // expected-error {{[LCPP019]}}
+void replace(Value* v, Value next) { *v = next; }
+struct Borrowed {
+  int* address;
+};
+void replace(Borrowed* v, Borrowed next) { *v = next; } // expected-error {{[LCPP005]}}
+void bad(Value* v) { std::exchange(*v, {}); }           // expected-error {{[LCPP019]}}
 void branch(Value* v) {
   if(v->x) (void)std::exchange(*v, {}); // expected-error {{[LCPP019]}}
 }
