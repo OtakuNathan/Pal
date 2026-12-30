@@ -611,7 +611,17 @@ def test_installed_channel_message_uses_only_mounted_destination(plugin_inspecto
         body = "  hello /reset\n"
         result = json.loads(send(" second ", body))
         assert result["channel_id"] == "second" and result["status"] == "accepted"
-        assert '"status":"ok"' in invoke("manage_plugin", name="fixture-provider", operation="detach")
+        # Acceptance queues the message. The physical receipt may still own the
+        # route at the next turn. Only an explicit, pre-withdrawal busy refusal
+        # permits another detach. Never resubmit the message.
+        deadline = time.monotonic() + 5
+        while True:
+            disposition = invoke("manage_plugin", name="fixture-provider", operation="detach")
+            if '"status":"ok"' in disposition:
+                break
+            assert '"attached":true' in disposition and '"logical_unload_committed":false' in disposition, disposition
+            assert "busy" in disposition and time.monotonic() < deadline, disposition
+            time.sleep(.02)
         assert "channel_not_found" in send("second", "too late")
         notices = [json.loads(line) for line in (root / "notices").read_text().splitlines()]
         assert notices == [["second", ["task_notice", "scope-second", result["message_id"], body]]]
