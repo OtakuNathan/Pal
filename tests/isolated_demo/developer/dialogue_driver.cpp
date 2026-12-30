@@ -2591,7 +2591,8 @@ void passive_snapshot_custody() {
     std::string hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
     first.digest.assign(hash);
     second.digest.assign(hash);
-    first.size_bytes = second.size_bytes = 3;
+    first.size_bytes = 3;
+    second.size_bytes = 3;
     wire_json::put(&next.value["result_snapshots"], "refs", p::Json::array({b::snapshot_row(&first), b::snapshot_row(&second), b::snapshot_row(&unrelated)}));
     wire_json::put(&modules["execution"], "payload", next.value);
     auto pending = take<std::unique_ptr<b::PassiveCheckpointModules>>(restore(modules, {}, {}), std::source_location::current());

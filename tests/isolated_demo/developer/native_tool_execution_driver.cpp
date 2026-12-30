@@ -1068,7 +1068,7 @@ void test_snapshot_spill_and_native_read_result_snapshot(std::string lib_dir) {
                                          {"typo", "read_result_snapshot", R"({"snapshot_id":")" + captured_id + R"(","private_misspelled_offset":195})"}});
       }
       unsigned invalid = 0;
-      for(std::size_t pos = 0; (pos = body.find("invalid_arguments", pos)) != std::string::npos; ++pos) ++invalid;
+      for(auto pos = body.find("invalid_arguments"); pos != std::string::npos; pos = body.find("invalid_arguments", pos + 1)) ++invalid;
       CHECK(invalid == 5);
       CHECK(body.find("offset must be a nonnegative integer") != std::string::npos);
       CHECK(body.find("limit must be an integer from 1 to 32768") != std::string::npos);
@@ -1330,7 +1330,9 @@ class ReloadFacet final {
 public:
   static b::ToolFacetManifest manifest(std::uint64_t generation, bool weather) {
     auto m = take<b::ToolFacetManifest>(RankedFacet(0).describe(), std::source_location::current());
-    m.generation = m.catalog.generation = m.dispatch.generation = generation;
+    m.generation = generation;
+    m.catalog.generation = generation;
+    m.dispatch.generation = generation;
     m.success_hints.try_emplace("facet_math", decltype(m.success_hints)::mapped_type{{"facet_weather", "Check the forecast."}});
     m.catalog.rows.back().contract.assign(R"({"alias":"facet_weather","input_schema":{"type":"object"}})");
     if(weather) m.transform_routes.push_back({"facet_weather", "plugin:weather.report", {512, 0.7}});
@@ -1900,7 +1902,12 @@ void test_facet_search_rank() {
     CHECK(uv_loop_init(&loop) == 0);
     b::NativeToolHostOptions options;
     RankedFacet facet(1);
-    if(mismatch == 0) facet.generation = facet.dispatch_generation = facet.catalog_generation = facet.rank_generation = 0;
+    if(mismatch == 0) {
+      facet.generation = 0;
+      facet.dispatch_generation = 0;
+      facet.catalog_generation = 0;
+      facet.rank_generation = 0;
+    }
     if(mismatch == 1) facet.dispatch_generation = 2;
     if(mismatch == 2) facet.catalog_generation = 2;
     if(mismatch == 3) facet.rank_generation = 2;
