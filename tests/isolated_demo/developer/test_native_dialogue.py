@@ -1678,7 +1678,11 @@ print(json.dumps([manager.status(job) for job in json.load(sys.stdin)], ensure_a
                             request = await first.send("first question")
                             iterator = first.stream_response(request)
                             preview = await asyncio.wait_for(iterator.__anext__(), 30)
-                            assert preview["type"] == "text_delta" and socket_preview_sent.is_set()
+                            # The reader can receive the bytes before the server thread
+                            # resumes from flush() to publish its notification.
+                            assert preview["type"] == "text_delta"
+                            assert await asyncio.to_thread(socket_preview_sent.wait, 5)
+                            assert not socket_preview_release.is_set()
                             update_identity_profile(db)
                             # The exact same live projection is reachable during
                             # a held model stream; inspect never reads new data.

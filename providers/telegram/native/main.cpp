@@ -149,6 +149,9 @@ class Server {
       return true;
     }
     if(q.method == api::Configure::id && op == "release") return reply(!mount, "0");
+    // A refused open can already have released its physical resources (e.g.
+    // getMe failed). The Hub still closes the attempted ticket before release.
+    if(q.method == api::Configure::id && op == "close" && !mount && !text(row, "ticket").empty()) return reply(true, "0");
     if(q.method == api::Menu::id && mount) return reply(mount->menu(row["menu"]), "0");
     if(!mount || mount->ticket != text(row, "ticket")) return reply(false);
     auto& m = *mount;
