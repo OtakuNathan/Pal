@@ -34,10 +34,22 @@ the provider into the existing roster. Preserve the other grants.
 
 The approved roster and grants are cold configuration. The installed package
 needs a matching `plugin.toml`, `sidecar.json`, entrypoint and worker binaries.
-The native slot compares its `execution_surface` with the frozen declaration.
+The package declares `"post_events":"origin.v1"` and
+`"replaces":{"group":"execution.v1","surface":"pal_shell_native/native_direct.json"}`.
+The Hub checks the complete group against the host copy. An old pull-based
+package stays detached for repair. If enabled, a broken replacement reserves
+the group until a successful attach or an explicit detach.
 The base file authority survives generation changes. Target selection,
 sessions and worker RPC belong to the enhanced provider. Its working root is
 `sidecars/remote`, including `config/remote.toml` and any local worker settings.
+
+Enhanced Shell receives the four aliases together. Only its implementation
+interprets `target`. A local file request can return `original.v1` once,
+after admission. The Hub consumes the saved invocation, including the exact
+arguments, generation and call identity. Its base grant covers only file
+operations. This preserves exact edit comparisons and existing-file overwrite
+checks across a switch. A remote request or a command cannot acquire another
+target through the reply.
 
 When both Skill and enhanced Shell are selected, the supplied host plan
 includes a link from `skill` to `remote` for `pal.declared-skills.v1`. A
@@ -53,7 +65,7 @@ the host plan.
 2. The native management transaction checks the generation and dispatches
    the idle probe via Portal to the current attachment. Active sessions,
    unacknowledged work or an inconclusive probe prevent retirement.
-3. The native slot compares the packaged declaration to the frozen surface.
+3. Execution checks the packaged group against the frozen surface.
    The facet validates the actual handlers. On explicit detach the original
    base routes return as a group. Attach publishes the enhanced group.
    Rejection before withdrawal preserves the incumbent. A failed load after

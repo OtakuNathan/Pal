@@ -40,6 +40,13 @@ byte-stable across an ordinary reload. The launcher binds the installed Pal SDK,
 then resolves the plugin's own imports from its package before interpreter-wide
 wheels. Check module origins inside the new attachment if a stale build appears.
 
+Check the installed descriptor for device event and replacement grants.
+Upgrade old tasks, tool_observations or execution_surface declarations before
+attachment. A legacy or failed enhanced device can leave its group unavailable
+while unrelated plugins keep running. Inspect the diagnostic, repair the
+package and reload once. Only an intentional detach or disable selects the
+basic group. Check for unconfirmed effects before repeating work.
+
 For enhanced Shell, use the selected runtime's `sidecars/remote` for state,
 including `config/remote.toml` and `config/local-worker.toml`. With Skill
 attached, the host may grant Skill the `pal.declared-skills.v1` service
@@ -691,6 +698,14 @@ on the plugin's own loop. Grant emotion.renderers.v1 separately when
 publishing a renderer. Keep _pal_native_resident out of the process.
 
 ## Native tool provider
+
+A device with post_events=origin.v1 sends asynchronous tool receipts on its
+own Portal connection. Bind the opaque invocation origin. Keep the claim
+until settlement and preserve each item's budget and acknowledgement.
+Trusted notices use notice.v1. Supply a public summary for a card and keep
+private tokens out of it. A confirmed delivery can enter the matching
+conversation without waking the model. Public observations are a separate,
+loss-tolerant subscription. See docs/native_sidecar_migration.md.
 
 A community tool lives under `plugins/community/<id>/`. Its own process
 serves `pal.sidecar.v1` over Portal. Execution routes admitted calls and
@@ -1512,6 +1527,13 @@ The matching sidecar.json must use the same provider ID.
 ```json
 {"protocol":"pal.sidecar.v1","provider":"example_channel","tools":[],"continuous":true,"observations":true}
 ```
+
+For a composite device, instantiate pal.channel.sidecar.Channel once,
+register indirect tools on that object, then call its run method. Regenerate
+sidecar.json with --describe and request tools=true in the matching host
+channels grant before activation. Use one manage_plugin reload for a code
+change with the same contract. Check that all endpoint tickets and the tool
+share a single process. Never start a tool-only copy of the channel.
 
 Keep the channel resident. Its private root is sidecars/channel.example_channel.
 The host projects endpoint configuration and authorizes each peer service.

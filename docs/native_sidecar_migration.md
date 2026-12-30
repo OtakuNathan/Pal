@@ -189,6 +189,51 @@ It uses a disposable plugin, a system Python virtualenv and read-only code.
 The independent process tests cover transport and delivery. They do not
 exercise the resident's published routes.
 
+## Device events and composite providers
+
+The host grants capabilities independently. A reverse `PostEvent` and a peer
+acquisition share the same Portal attachment and serial sequence. The device
+owns its wake descriptor. It sends ordered chunks of at most 512 KiB. One
+complete offer can be outstanding per attachment. The Hub bounds the total
+fragment storage to 64 MiB and routes each claim by an opaque ticket. Two
+devices may use identical claim strings. A malformed offer can retire its
+sender without consuming the next device's credit.
+
+| Declaration | Destination and receipt |
+| --- | --- |
+| `post_events: origin.v1` | A tool sends results against an opaque call origin. The resident admits a foreground insertion or a background turn. Each batch member retains its own output budget, snapshot and settlement. |
+| `post_events: notice.v1` | A trusted device addresses a user notification. The channel owns presentation. Physical delivery settles independently of admission. |
+| `observations: true` | A subscriber consumes best-effort public runtime snapshots and events. This stream carries no private delivery authority. |
+
+An offer accepted by the Hub still needs an explicit disposition. Only the
+originating attachment can receive it. Lost replies leave effects unconfirmed.
+After confirmed delivery, the background inbox records the public text, a file
+reference or the card summary. Private routing, button tokens and file paths
+stay out of the model text. Existing workflow results keep their original ID.
+A matching active conversation can take the item at a round boundary. Otherwise
+the next ordinary turn reads the inbox. A notification alone never starts a
+model turn. The checkpoint ledger controls consumption. Replaying a known key
+cannot replace its content or acknowledge another route.
+
+A channel may also publish indirect tools when its host grant in
+`config/native_tool_providers.json` includes `"channels":{"example":{"tools":true}}`.
+Use the same provider identity, one `sidecar.json` and one entrypoint. The
+declared tools require `tool_result_api: 3`. The channel retains its physical
+streams and its provider process services tool calls as well. All endpoint
+tickets must resolve to one live attachment. A single `manage_plugin` operation
+withdraws or restores the tool table with the channel. An offline endpoint
+cannot start a second copy through a tool call. An altered channel tool
+contract needs coordinated host activation. See the two-endpoint exercise in
+`tests/test_native_channel_management.py`.
+
+Upgrade old `tasks`, `tool_observations` and `execution_surface` descriptors
+before attachment. The Hub reserves a retired replacement's direct aliases
+and leaves dependent services suspended. Use the
+[group replacement procedure](native_plugin_switch.md) to switch back.
+The `workflows.background.v1` and `memory.maintenance.v1` device interfaces
+require matching first-party roster entries and explicit host grants. An
+ordinary event declaration cannot grant access to a model or memory store.
+
 ## Ownership at runtime
 
 | Owner | Responsibility |
