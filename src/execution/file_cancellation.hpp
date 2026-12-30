@@ -6,8 +6,11 @@ enum class Kind : std::uint64_t { none, soft, hard };
 using interop::cancel::Control;
 using interop::cancel::make;
 inline Kind kind(Control const* control) noexcept {
-  if(!*control) return Kind::none;
-  const auto state = (*control)->cancel_state();
-  return state == ff::runner_cancel::hard ? Kind::hard : state == ff::runner_cancel::soft ? Kind::soft : Kind::none;
+    if (!*control)
+        return Kind::none;
+    const auto state = (*control)->cancel_state();
+    return state == ff::runner_cancel::hard   ? Kind::hard
+           : state == ff::runner_cancel::soft ? Kind::soft
+                                              : Kind::none;
 }
 }

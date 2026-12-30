@@ -7,73 +7,102 @@
 namespace pal::native_v1::model::endpoints {
 enum class PresentationStage { input, open, begin, catalogue, missing, endpoint, verify, commit };
 struct PresentationFault {
-  PresentationStage stage;
-  settings::Reply storage;
+    PresentationStage stage;
+    settings::Reply storage;
 };
 struct PresentationReceipt {
-  settings::Reply storage;
+    settings::Reply storage;
 };
 using PresentationOutcome = std::variant<PresentationReceipt, PresentationFault>;
 
 inline bool valid_presentation(PresentationPatch const* patch) {
-  auto valid = [](auto const* value) { return !*value || !**value || (ir::valid_utf8(***value) && (***value).find('\0') == (***value).npos); };
-  return !patch->empty() && valid(&patch->display_name) && valid(&patch->notes);
+    auto valid = [](auto const* value) {
+        return !*value || !**value ||
+               (ir::valid_utf8(***value) && (***value).find('\0') == (***value).npos);
+    };
+    return !patch->empty() && valid(&patch->display_name) && valid(&patch->notes);
 }
 
 namespace presentation_detail {
 inline settings::Reply update_row(sqlite3* db, Row const* row, std::string timestamp) {
-  sqlite3_stmt* stmt = nullptr;
-  auto code = sqlite3_prepare_v2(db, "UPDATE llm_endpoints SET display_name=?1,notes=?2,priority=?3,updated_at=?4 WHERE endpoint_id=?5", -1, &stmt, nullptr);
-  sqlite::Statement statement(stmt);
-  if(code != SQLITE_OK) return settings::detail::sqlite_failure(sqlite3_extended_errcode(db));
-  if(code = sqlite::bind_optional(stmt, 1, row->display_name); code != SQLITE_OK) return settings::detail::sqlite_failure(code);
-  if(code = sqlite::bind_optional(stmt, 2, row->notes); code != SQLITE_OK) return settings::detail::sqlite_failure(code);
-  if(code = sqlite3_bind_int64(stmt, 3, row->priority); code != SQLITE_OK) return settings::detail::sqlite_failure(code);
-  if(code = sqlite::bind_text(stmt, 4, timestamp); code != SQLITE_OK) return settings::detail::sqlite_failure(code);
-  if(code = sqlite::bind_text(stmt, 5, row->endpoint_id); code != SQLITE_OK) return settings::detail::sqlite_failure(code);
-  if(sqlite3_step(stmt) != SQLITE_DONE) return settings::detail::sqlite_failure(sqlite3_extended_errcode(db));
-  if(sqlite3_changes(db) != 1) return {settings::Code::stale};
-  return {};
+    sqlite3_stmt* stmt = nullptr;
+    auto code = sqlite3_prepare_v2(
+        db,
+        "UPDATE llm_endpoints SET display_name=?1,notes=?2,priority=?3,updated_at=?4 WHERE endpoint_id=?5",
+        -1, &stmt, nullptr);
+    sqlite::Statement statement(stmt);
+    if (code != SQLITE_OK)
+        return settings::detail::sqlite_failure(sqlite3_extended_errcode(db));
+    if (code = sqlite::bind_optional(stmt, 1, row->display_name); code != SQLITE_OK)
+        return settings::detail::sqlite_failure(code);
+    if (code = sqlite::bind_optional(stmt, 2, row->notes); code != SQLITE_OK)
+        return settings::detail::sqlite_failure(code);
+    if (code = sqlite3_bind_int64(stmt, 3, row->priority); code != SQLITE_OK)
+        return settings::detail::sqlite_failure(code);
+    if (code = sqlite::bind_text(stmt, 4, timestamp); code != SQLITE_OK)
+        return settings::detail::sqlite_failure(code);
+    if (code = sqlite::bind_text(stmt, 5, row->endpoint_id); code != SQLITE_OK)
+        return settings::detail::sqlite_failure(code);
+    if (sqlite3_step(stmt) != SQLITE_DONE)
+        return settings::detail::sqlite_failure(sqlite3_extended_errcode(db));
+    if (sqlite3_changes(db) != 1)
+        return {settings::Code::stale};
+    return {};
 }
 }
 
 // The caller holds the offline runtime lease. The exact persisted row and
 // all unrelated rows/settings remain the source of truth. Only these three
 // fields and updated_at may change; no model image is loaded or selected.
-inline PresentationOutcome update_presentation(std::string path, std::string endpoint, PresentationPatch patch) {
-  auto timestamp = insert_detail::timestamp();
-  if(!timestamp || path.empty() || path.find('\0') != path.npos || endpoint.empty() || !ir::valid_utf8(endpoint) || endpoint.find('\0') != endpoint.npos ||
-     !valid_presentation(&patch))
-    return PresentationFault{PresentationStage::input, {settings::Code::invalid}};
-  OfflineWrite<PresentationStage, PresentationFault> write;
-  if(auto failed = write.begin(transfer::move(path))) return *transfer::move(failed);
-  auto* raw = write.get();
-  auto before = read_inventory(raw, true);
-  if(auto* error = std::get_if<InventoryFault>(&before)) return write.reject(PresentationStage::catalogue, {error->code, error->sqlite_code});
-  auto expected = std::get<PersistedInventory>(transfer::move(before));
-  auto row = std::ranges::find(expected.rows, endpoint, &Row::endpoint_id);
-  if(row == expected.rows.end()) return write.reject(PresentationStage::missing, {settings::Code::invalid});
-  if(patch.display_name) {
-    if(*patch.display_name) row->display_name.emplace(std::exchange(**patch.display_name, {}));
-    else row->display_name.reset();
-  }
-  if(patch.notes) {
-    if(*patch.notes) row->notes.emplace(std::exchange(**patch.notes, {}));
-    else row->notes.reset();
-  }
-  if(patch.priority) row->priority = *patch.priority;
-  auto changes = sqlite3_total_changes(raw);
-  auto updated = presentation_detail::update_row(raw, &*row, *transfer::move(timestamp));
-  if(!updated) return write.reject(PresentationStage::endpoint, transfer::move(updated));
-  // Reject extra trigger effects even if the endpoint row itself looks right.
-  if(sqlite3_total_changes(raw) - changes != 1) return write.reject(PresentationStage::verify, {settings::Code::stale});
-  auto after = read_inventory(raw, true);
-  if(auto* error = std::get_if<InventoryFault>(&after)) return write.reject(PresentationStage::verify, {error->code, error->sqlite_code});
-  auto observed = std::get<PersistedInventory>(transfer::move(after));
-  expected.sort();
-  if(!expected.matches(&observed)) return write.reject(PresentationStage::verify, {settings::Code::stale});
-  auto status = write.commit();
-  if(!status || status.extent != settings::Extent::committed) return PresentationFault{PresentationStage::commit, transfer::move(status)};
-  return PresentationReceipt{transfer::move(status)};
+inline PresentationOutcome update_presentation(std::string path, std::string endpoint,
+                                               PresentationPatch patch) {
+    auto timestamp = insert_detail::timestamp();
+    if (!timestamp || path.empty() || path.find('\0') != path.npos || endpoint.empty() ||
+        !ir::valid_utf8(endpoint) || endpoint.find('\0') != endpoint.npos ||
+        !valid_presentation(&patch))
+        return PresentationFault{PresentationStage::input, {settings::Code::invalid}};
+    OfflineWrite<PresentationStage, PresentationFault> write;
+    if (auto failed = write.begin(transfer::move(path)))
+        return *transfer::move(failed);
+    auto* raw = write.get();
+    auto before = read_inventory(raw, true);
+    if (auto* error = std::get_if<InventoryFault>(&before))
+        return write.reject(PresentationStage::catalogue, {error->code, error->sqlite_code});
+    auto expected = std::get<PersistedInventory>(transfer::move(before));
+    auto row = std::ranges::find(expected.rows, endpoint, &Row::endpoint_id);
+    if (row == expected.rows.end())
+        return write.reject(PresentationStage::missing, {settings::Code::invalid});
+    if (patch.display_name) {
+        if (*patch.display_name)
+            row->display_name.emplace(std::exchange(**patch.display_name, {}));
+        else
+            row->display_name.reset();
+    }
+    if (patch.notes) {
+        if (*patch.notes)
+            row->notes.emplace(std::exchange(**patch.notes, {}));
+        else
+            row->notes.reset();
+    }
+    if (patch.priority)
+        row->priority = *patch.priority;
+    auto changes = sqlite3_total_changes(raw);
+    auto updated = presentation_detail::update_row(raw, &*row, *transfer::move(timestamp));
+    if (!updated)
+        return write.reject(PresentationStage::endpoint, transfer::move(updated));
+    // Reject extra trigger effects even if the endpoint row itself looks right.
+    if (sqlite3_total_changes(raw) - changes != 1)
+        return write.reject(PresentationStage::verify, {settings::Code::stale});
+    auto after = read_inventory(raw, true);
+    if (auto* error = std::get_if<InventoryFault>(&after))
+        return write.reject(PresentationStage::verify, {error->code, error->sqlite_code});
+    auto observed = std::get<PersistedInventory>(transfer::move(after));
+    expected.sort();
+    if (!expected.matches(&observed))
+        return write.reject(PresentationStage::verify, {settings::Code::stale});
+    auto status = write.commit();
+    if (!status || status.extent != settings::Extent::committed)
+        return PresentationFault{PresentationStage::commit, transfer::move(status)};
+    return PresentationReceipt{transfer::move(status)};
 }
 }
