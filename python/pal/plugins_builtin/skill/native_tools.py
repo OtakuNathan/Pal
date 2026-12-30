@@ -6,6 +6,9 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from pal.control.contracts import ControlAction, ControlCommandInvocation, ControlCommandSpec
+from pal.core.control_action_registry import ControlActionSpec
+from pal.plugins.native_controls import reply
 from pal.skill.guidance import SKILL_GUIDE
 from pal.core.module_registry import MODULE_TIER_DETACHABLE
 from pal.execution.native_tool_facet import (
@@ -122,6 +125,24 @@ def _mount(register: FacetRegister, runtime_root: Path, set_approval_policy: Cal
         finally:
             owner.close()
 
-    return FacetToolSession(close=close, events=reviews.events if reviews and bind else None, search_records=session.search_records, publication=publication,
+    def parse(invocation: ControlCommandInvocation) -> ControlAction:
+        return ControlAction("skill_review", "skill", args={"origin": invocation.control_scope, "argv": invocation.argv})
+
+    async def reopen(action: ControlAction) -> None:
+        argv, origin = action.args["argv"], action.args["origin"]
+        if len(argv) > 1:
+            await reply(action, "Usage: /skill_review [candidate_id]")
+        elif not reviews or len(origin) != 3:
+            await reply(action, "Open /skill_review on the original interactive channel.")
+        elif reviews.select(("task_card_skill_list", "reopen", argv[0] if argv else None, *origin)) == 1:
+            await reply(action, "Skill review requested.")
+        else:
+            await reply(action, "No matching pending Skill review in this conversation.")
+
+    return FacetToolSession(close=close,
+                            control_commands=(ControlCommandSpec(name="skill_review", handler=parse,
+                                description="Reopen a pending Skill review", usage="/skill_review [candidate_id]"),) if reviews and bind else (),
+                            control_action_handlers={"skill_review": ControlActionSpec(reopen)} if reviews and bind else {},
+                            events=reviews.events if reviews and bind else None, search_records=session.search_records, publication=publication,
                             developer_guides=(FacetDeveloperGuide("skill_guide", "Skill Guide", SKILL_GUIDE, 72),),
                             observer=FacetObserver(TOPIC, delivery.declarations.bind) if delivery else None)

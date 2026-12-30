@@ -1968,7 +1968,7 @@ public:
       return false;
     }
     ticket_.emplace(transferred->ticket);
-    port::Owner<TaskEventSource> events, observations;
+    DeviceInputs device_inputs;
     auto attachment = effects_.attach_sink<LocalResidentTextChannel>(loop, std::exchange(transferred->owner, {}), transferred->generation,
                                                                      std::exchange(transferred->recipe, {}));
     if(!attachment) {
@@ -2093,8 +2093,7 @@ public:
           return false;
         }
         observe_language = true;
-        lease::access::make_rw(events).assign(std::exchange(scope.events, {}));
-        lease::access::make_rw(observations).assign(std::exchange(scope.observations, {}));
+        lease::access::make_rw(device_inputs).assign(std::exchange(scope.inbox, {}));
         lease::access::make_rw(tool_options.facet).assign(std::exchange(scope.facet, {}));
         if(installed) {
           tool_options.native_tools.push_back(
@@ -2354,17 +2353,9 @@ public:
       return false;
     }
     socket->bind_observations(transfer::move(background), [port = callback_] { return port->call<&CommonTextService::peek_package>(); });
-    if(observations) {
-      if(int rc = socket->bind_tool_observations(transfer::move(observations))) {
-        report({{"event", "error"}, {"stage", "tool_observation_source"}, {"system", rc}});
-        return false;
-      }
-    }
-    if(events) {
-      if(int rc = socket->change_events(transfer::move(events))) {
-        report({{"event", "error"}, {"stage", "native_event_source_start"}, {"system", rc}});
-        return false;
-      }
+    if(int rc=socket->bind_inputs(transfer::move(device_inputs))) {
+      report({{"event","error"},{"stage","device_inbox_start"},{"system",rc}});
+      return false;
     }
     if(service_requested_ && !arm_service(1)) return false;
     if(!report({{"event", "ready"},

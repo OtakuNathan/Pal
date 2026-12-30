@@ -49,6 +49,8 @@ struct PluginCommandCall {
   bool from_panel = false;
   std::string interaction_key{}, interaction_id{};
   std::uint64_t interaction_slot = 0;
+  // Private action origin, with no reply target, credential or authority.
+  std::vector<std::string> control_scope{};
 };
 struct PluginActionQuery {
   PluginCommandCall source;

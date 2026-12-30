@@ -131,7 +131,8 @@ class Callbacks:
 
     def parse(self, slot: int, request: dict[str, Any]) -> str:
         spec = self.commands[slot - 1]
-        invocation = ControlCommandInvocation(request["name"], tuple(request["argv"]), request["text"], source_kind=request["source"])
+        invocation = ControlCommandInvocation(request["name"], tuple(request["argv"]), request["text"], source_kind=request["source"],
+                                              control_scope=tuple(request.get("control_scope", ())))
         return self._encode_action(spec.handler(invocation))
 
     def interact(self, slot: int, request: dict[str, Any]) -> str:

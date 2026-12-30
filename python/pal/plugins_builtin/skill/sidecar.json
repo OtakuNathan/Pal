@@ -1402,12 +1402,35 @@
       "priority": 72
     }
   ],
+  "controls": {
+    "owner": "skill",
+    "binding": 1,
+    "commands": [
+      {
+        "confirm": false,
+        "name": "skill_review",
+        "aliases": [],
+        "usage": "/skill_review [candidate_id]",
+        "description": "Reopen a pending Skill review",
+        "public": false,
+        "interaction": "",
+        "label": ""
+      }
+    ],
+    "actions": [
+      {
+        "kind": "skill_review",
+        "access": "shared",
+        "maintenance": false
+      }
+    ],
+    "interactions": []
+  },
   "turn_destinations": [
     "prepare_skill_candidate",
     "inspect_skill_state"
   ],
   "continuous": true,
   "post_events": "notice.v1",
-  "reopen_card": "task_card_skill_list",
   "tool_result_api": 3
 }

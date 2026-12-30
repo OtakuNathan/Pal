@@ -261,7 +261,7 @@ public:
 struct ToolFacetScope {
   port::Owner<ToolFacet> facet;
   port::Owner<ToolFacetRetirement> retirement;
-  port::Owner<TaskEventSource> events{}, observations{};
+  DeviceInputs inbox{};
 };
 
 // Pure C++ native tool registration (works with zero Python interpreter).

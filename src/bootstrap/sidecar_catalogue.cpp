@@ -84,7 +84,6 @@ bool authorized(Json const* row, std::string_view id, bool trusted) noexcept {
   for(auto [field, value] : row->items()) {
     if(field == "tool_result_api" && value.is_number_unsigned()) continue;
     if(field == "tools" || field == "protocol" || field == "provider") continue;
-    if(field == "reopen_card" && trusted && row->contains("post_events") && text(row, field, 128)) continue;
     if(field == "post_events") {
       if(value != "origin.v1" && (!trusted || value != "notice.v1")) return false;
       continue;
@@ -130,7 +129,7 @@ struct LaunchPaths {
       return "obsolete pull event contract, upgrade plugin before attachment: " + *id;
     if(!desc || !authorized(&*desc, *id, !third || installed.execution_extension)) return "missing or invalid pal.sidecar.v1 declaration: " + *id;
     if(desc->contains("controls") && !installed.controls) return "command contribution not granted: " + *id;
-    if(third && (desc->contains("reopen_card") || (desc->contains("post_events") && (*desc)["post_events"] != "origin.v1")))
+    if(third && desc->contains("post_events") && (*desc)["post_events"] != "origin.v1")
       return "unauthorized device event scope";
     if(installed.execution_extension != desc->contains("replaces")) return "missing or unexpected tool group declaration";
     if(physical && (!desc->contains("continuous") || !(*desc)["tools"].empty())) return "invalid channel contract: " + *id;

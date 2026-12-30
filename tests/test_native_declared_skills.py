@@ -37,10 +37,10 @@ def test_mount_order_withdrawal_rollback_and_stale_declarations(first):
     with TemporaryDirectory(dir="/tmp") as d:
         root = Path(d)
         _server(root)
-        candidates = (("skill", "1.0.0"), ("web_fetch", "0.2.0"), ("lsp", "0.1.0"), ("mcp", "0.1.0"))
+        candidates = (("skill", "1.0.0", True, (), True), ("web_fetch", "0.2.0"), ("lsp", "0.1.0"), ("mcp", "0.1.0"))
         if not first:
             candidates = tuple(reversed(candidates))
-        for name, _ in candidates:
+        for name, *_ in candidates:
             PluginSettings(root).set(f"plugin.enabled:{name}", True)
         owner = PalV2Database(root / "pal.sqlite3")
         owner.initialize([SkillModel])
@@ -52,7 +52,7 @@ def test_mount_order_withdrawal_rollback_and_stale_declarations(first):
             owner.close()
         (root / "config").mkdir(exist_ok=True)
         (root / "config/native_tool_providers.json").write_text(json.dumps({
-            "modules": [f"pal.plugins_builtin.{name}.native_tools" for name, _ in candidates],
+            "modules": [f"pal.plugins_builtin.{name}.native_tools" for name, *_ in candidates],
         }))
         assert facet.open_installed_tool_facet(d, "", candidates) == 0
         try:
@@ -126,7 +126,7 @@ def test_declared_edit_requires_delivery_and_is_bound_to_its_producer(tmp_path):
     PluginSettings(tmp_path).set("plugin.enabled:skill", True)
     (tmp_path / "config").mkdir(exist_ok=True)
     (tmp_path / "config/native_tool_providers.json").write_text(json.dumps({"modules": [SKILL, BROWSER]}))
-    candidates = (("skill", "1.0.0"), ("web_fetch", "0.2.0"))
+    candidates = (("skill", "1.0.0", True, (), True), ("web_fetch", "0.2.0"))
 
     def title(generation=1):
         result = _invoke(root, generation, "read_skill", {"name": "pal.self.maintenance"})
@@ -169,7 +169,7 @@ def test_foreign_declaration_rolls_back_provider_and_manager(monkeypatch):
         PluginSettings(root).set("plugin.enabled:skill", True)
         (root / "config").mkdir(exist_ok=True)
         (root / "config/native_tool_providers.json").write_text(json.dumps({"modules": [SKILL, mcp.__name__]}))
-        candidates = (("skill", "1.0.0"), ("mcp", "0.1.0"))
+        candidates = (("skill", "1.0.0", True, (), True), ("mcp", "0.1.0"))
         client = McpManagerClient(root)
         publish = mcp.publish_declarations
         with monkeypatch.context() as patch:
@@ -230,12 +230,12 @@ finally:
             [sys.executable, "-I", "-c", script, str(Path(legacy).resolve())], cwd=root, text=True,
         ))
         _server(root)
-        candidates = (("skill", "1.0.0"), ("web_fetch", "0.2.0"), ("lsp", "0.1.0"), ("mcp", "0.1.0"))
-        for name, _ in candidates:
+        candidates = (("skill", "1.0.0", True, (), True), ("web_fetch", "0.2.0"), ("lsp", "0.1.0"), ("mcp", "0.1.0"))
+        for name, *_ in candidates:
             PluginSettings(root).set(f"plugin.enabled:{name}", True)
         (root / "config").mkdir(exist_ok=True)
         (root / "config/native_tool_providers.json").write_text(json.dumps({
-            "modules": [f"pal.plugins_builtin.{name}.native_tools" for name, _ in candidates],
+            "modules": [f"pal.plugins_builtin.{name}.native_tools" for name, *_ in candidates],
         }))
         assert facet.open_installed_tool_facet(d, "", candidates) == 0
         try:
@@ -294,7 +294,7 @@ def test_native_maintenance_manual_and_provider_example(tmp_path, monkeypatch):
     (tmp_path / "config").mkdir()
     (tmp_path / "config/native_tool_providers.json").write_text(json.dumps({"modules": [SKILL, "demo_native"]}))
     PluginSettings(tmp_path).set("plugin.enabled:skill", True)
-    assert facet.open_installed_tool_facet(root, "", (("skill", "1.0.0"),)) == 0
+    assert facet.open_installed_tool_facet(root, "", (("skill", "1.0.0", True, (), True),)) == 0
     try:
         for name, marker in (
             ("pal.self.maintenance", "Keep the resident running"),

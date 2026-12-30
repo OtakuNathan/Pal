@@ -124,11 +124,11 @@ struct EventJob {
   std::string root{};
   EventReply run() noexcept {
     if(selection) {
-      auto decision = received ? received->decision.value_or(TaskDecision::uncertain) : source->select(std::exchange(selection, {}).value());
+      auto decision = received->decision.value_or(TaskDecision::uncertain);
       return {std::exchange(source, {}), TaskPoll::advanced, decision};
     }
     const bool settling = !claim.empty();
-    TaskRead result = received ? std::exchange(received, {}).value().read : settling ? source->settle(std::exchange(claim, {}), disposition) : source->take();
+    TaskRead result = std::exchange(received, {}).value().read;
     if(settling) {
       auto* poll = std::get_if<TaskPoll>(&result);
       if((poll && (*poll == TaskPoll::empty || *poll == TaskPoll::retained)) || (!poll && disposition != TaskDisposition::accepted))
@@ -149,9 +149,7 @@ struct EventJob {
       // Keep the original with its provider. Never ACK data we failed to save.
       stdio::line(stderr, {"pal-diag {\"event\":\"observation_snapshot_failed\"}"});
       auto claim = std::exchange(notice.claim, {});
-      if(source->asynchronous()) return {std::exchange(source, {}), transfer::move(notice), {}, {}, transfer::move(claim)};
-      auto refused = source->settle(transfer::move(claim), TaskDisposition::refused);
-      return {std::exchange(source, {}), transfer::move(refused)};
+      return {std::exchange(source, {}), transfer::move(notice), {}, {}, transfer::move(claim)};
     }
     notice.content.emplace<TaskContent>(std::exchange(receipt->text, {}));
     return {std::exchange(source, {}), transfer::move(notice), {}, transfer::move(receipt).value().capture};
@@ -163,8 +161,7 @@ EventReply execute(EventJob job) noexcept {
   // settlement must not cause a second send or erase a confirmed delivery.
   if(job.confirmation) {
     auto persisted = background::confirm(std::exchange(job.root,{}), std::exchange(job.confirmation,{}).value());
-    result.confirmed.status = persisted.status;
-    lease::access::make_rw(result.confirmed.items).assign(transfer::move(persisted).items);
+    lease::access::make_rw(result.confirmed).assign(transfer::move(persisted));
   }
   return result;
 }
@@ -194,7 +191,7 @@ public:
   // channel loop before scheduling any snapshot work in the worker pool.
   int submit() noexcept {
     if constexpr(std::is_same_v<Job, EventJob>) {
-      if(job_->source->asynchronous()) {
+      {
         struct Completion {
           uv_async_t ready{};
           ChannelWork* owner;
@@ -463,10 +460,8 @@ class LocalResidentTextChannel::Impl {
   port::Owner<TaskEventSource> events_;
   TaskEventWatch event_watch_;
   bool event_job_ = false;
-  bool event_retained_ = true;
   bool event_deferred_ = false;
   std::optional<TaskSelection> task_selection_;
-  bool skill_selection_ = false;
   void event_error(int status) noexcept {
     if(!report_.system) report_.system = status;
     stop_admission();
@@ -537,15 +532,10 @@ class LocalResidentTextChannel::Impl {
     }
     if(reply.decision && control_route_) {
       auto code = *reply.decision;
-      catalogue_reply(control_route_->route,
-                      skill_selection_ ? (code == TaskDecision::accepted
-                                              ? control_reply("Skill review action received.")
-                                              : error_reply(code == TaskDecision::refused ? "Invalid or expired Skill review. Reopen with /skill_review."
-                                                                                          : "Review unconfirmed. Check /skill_review."))
-                      : code == TaskDecision::accepted
-                          ? control_reply("Bunshin response recorded.")
-                          : error_reply(code == TaskDecision::refused ? "Bunshin request is invalid or no longer active."
-                                                                      : "Bunshin response unconfirmed. Check task status before retrying."));
+      catalogue_reply(control_route_->route, code == TaskDecision::accepted
+                        ? control_reply("Response recorded.")
+                        : error_reply(code == TaskDecision::refused ? "Request is invalid or no longer active."
+                                                                   : "Response unconfirmed. Check its status before retrying."));
     }
     if(auto* notice = std::get_if<TaskNotice>(&reply.result)) {
       if(notice_binding_ && (notice->id != notice_binding_->id || notice->route != notice_binding_->route)) {
@@ -571,7 +561,6 @@ class LocalResidentTextChannel::Impl {
     if(task_selection_) return event_work();
     if(code == TaskPoll::empty || code == TaskPoll::failed || code == TaskPoll::retained || code == TaskPoll::deferred) {
       event_deferred_ = code == TaskPoll::deferred;
-      event_retained_ = code == TaskPoll::retained || code == TaskPoll::deferred;
       if(int rc = event_watch_.watch()) event_error(rc);
       return;
     }
@@ -660,7 +649,6 @@ class LocalResidentTextChannel::Impl {
     EventReceiver receiver{event_mailbox_.route()};
     auto runner = flux_foundry::make_runner_view(blueprint, transfer::move(receiver));
     auto selection = claim.empty() ? std::exchange(task_selection_, {}) : std::nullopt;
-    if(selection) skill_selection_ = selection->id.starts_with("task_card_skill_");
     EventJob job{loop_, std::exchange(events_, {}), transfer::move(claim), disposition, transfer::move(selection)};
     job.background = background;
     if(confirmation && disposition==TaskDisposition::accepted) {
@@ -982,6 +970,14 @@ class LocalResidentTextChannel::Impl {
     auto route = value.envelope.route;
     control_route_.emplace(ControlRoute{route, transfer::move(value).request_id});
     if(!plugin_control_ || !controls_.retire_advice(route.scope)) return catalogue_reply(route, error_reply("Plugin control unavailable."));
+    if(auto* command=std::get_if<PluginCommandCall>(&input)) {
+      auto origin = socket_->user_route(route,control_route_->external,session_);
+      if(origin && supports(socket_->capabilities(route),ChannelCapabilities::interaction)) {
+        command->control_scope.push_back(std::exchange(origin->endpoint,{}));
+        command->control_scope.push_back(std::exchange(origin->channel,{}));
+        command->control_scope.push_back(std::exchange(origin->scope,{}));
+      }
+    }
     auto code = plugin_control_(transfer::move(input), transfer::move(text), [this, route](PluginControlReply reply) {
       if(!reply.ok) return catalogue_reply(route, error_reply(std::exchange(reply.text, {})));
       if(reply.draft) {
@@ -1169,15 +1165,6 @@ class LocalResidentTextChannel::Impl {
       if(!plugin_confirmation_.discard()) {
         admission(socket_->deliver(route, std::exchange(value.request_id, {}), error_reply("Plugin confirmation retirement failed.")));
         return;
-      }
-    }
-    if(!value.interaction) {
-      auto* raw = std::get_if<std::string>(&value.envelope.input);
-      if(raw && raw->starts_with("/skill_review") && raw->size() <= 256) {
-        auto command = control::lex_command(*raw);
-        if(command.name == "skill_review" && command.arguments.size() <= 1)
-          value.interaction.emplace(HumanInteractionSelection{
-              "task_card_skill_list", "reopen", command.arguments.empty() ? std::nullopt : std::optional<std::string>{command.arguments.front()}});
       }
     }
     if(value.interaction) return select_interaction(transfer::move(value));
@@ -1644,23 +1631,13 @@ public:
     wake();
   }
   bool refresh_menu(channel::CommandMenu menu) noexcept { return on_owner() && socket_ && socket_->refresh_menu(transfer::move(menu)); }
-  int bind_tool_observations(port::Owner<TaskEventSource> source) noexcept {
-    if(!source || !on_owner() || phase_.state() != S::Serving || tool_source_) return UV_EINVAL;
-    if(int rc = observation_watch_.attach(loop_, source->descriptor(), this, readable_observation)) return rc;
-    lease::access::make_rw(tool_source_).assign(transfer::move(source));
-    return 0;
-  }
-  int change_events(port::Owner<TaskEventSource> source) noexcept {
-    if(!on_owner() || phase_.state() != S::Serving || report_.system) return UV_ECANCELED;
-    if(source) {
-      if(int rc = event_watch_.attach(loop_, source->descriptor(), this, readable_event)) return rc;
-      event_retained_ = true;
-      lease::access::make_rw(events_).assign(transfer::move(source));
-    } else {
-      if(!events_ || event_retained_ || event_job_ || notice_ || staging_notice_ || task_selection_ || notice_binding_) return UV_EBUSY;
-      if(int rc = event_watch_.withdraw()) return rc;
-      events_.reset();
-    }
+  int bind_inputs(DeviceInputs inputs) noexcept {
+    if(!inputs.model && !inputs.deliveries) return 0;
+    if(!inputs.model || !inputs.deliveries || !on_owner() || phase_.state()!=S::Serving || events_ || tool_source_) return UV_EINVAL;
+    if(int rc=observation_watch_.attach(loop_, inputs.model->descriptor(), this, readable_observation)) return rc;
+    tool_source_.reset(inputs.model.release());
+    if(int rc=event_watch_.attach(loop_, inputs.deliveries->descriptor(), this, readable_event)) return rc;
+    events_.reset(inputs.deliveries.release());
     return 0;
   }
   bool start(uv_loop_t* loop, std::string root, channel::ConfiguredChannelPlan configured, channel::HubDirectoryAccess directory, HumanLoopIngress ingress,
@@ -2095,8 +2072,8 @@ public:
   LocalResidentChannelReport report() const { return report_; }
 };
 void LocalResidentTextChannel::wake_observations() const noexcept { impl_->wake_observations(); }
-int LocalResidentTextChannel::bind_tool_observations(port::Owner<TaskEventSource> source) const noexcept {
-  return impl_->bind_tool_observations(transfer::move(source));
+int LocalResidentTextChannel::bind_inputs(DeviceInputs source) const noexcept {
+  return impl_->bind_inputs(transfer::move(source));
 }
 void LocalResidentTextChannel::bind_observations(BackgroundIngress offer, LocalObservationSource source) const {
   impl_->bind_observations(transfer::move(offer), transfer::move(source));
@@ -2136,7 +2113,6 @@ void LocalResidentTextChannel::change_provider(std::string id, ToolPluginAction 
   impl_->change_provider(transfer::move(id), action, transfer::move(finish));
 }
 bool LocalResidentTextChannel::refresh_menu(channel::CommandMenu menu) const noexcept { return impl_->refresh_menu(transfer::move(menu)); }
-int LocalResidentTextChannel::change_events(port::Owner<TaskEventSource> source) const noexcept { return impl_->change_events(transfer::move(source)); }
 Reply::Result LocalResidentTextChannel::enqueue(DialogueTextDelivery value) noexcept { return impl_->enqueue(transfer::move(value)); }
 OpeningContext LocalResidentTextChannel::take_opening_context(std::string_view binding, std::string_view message) noexcept {
   return impl_->take_opening_context(binding, message);

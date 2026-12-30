@@ -48,7 +48,7 @@ class Directory final {
   Projections views_;
   std::map<std::string, Origins> origins_;
   std::map<std::string, std::pair<std::string, Id>> loans_;
-  port::Owner<TaskEventSource> initial_events_, initial_observations_;
+  DeviceInputs inbox_{};
   std::map<Id, unsigned> acquisitions_;
   void acquired(std::string const* key, Id attachment, Id ticket, int rc) noexcept {
     auto tally = acquisitions_.find(attachment);
@@ -245,18 +245,8 @@ class Directory final {
     if(job.selection) {
       auto* pick = &*job.selection;
       auto action = actions_.find({pick->id,pick->route.endpoint,pick->route.channel,pick->route.scope});
-      if(action != actions_.end()) target.emplace(action->second);
-      else {
-        for(auto it = installation_.grants.cbegin(); it != installation_.grants.cend(); ++it) {
-          auto const* contract = &it->second.spec.contract;
-          if(contract->contains("reopen_card") && (*contract)["reopen_card"] == pick->id &&
-              sessions_.contains(it->first) && sessions_.at(it->first)->active()) {
-            if(target) return done({TaskPoll::advanced,TaskDecision::refused});
-            target.emplace(it->first, sessions_.at(it->first)->attachment());
-          }
-        }
-      }
-      if(!target) return done({TaskPoll::advanced,TaskDecision::refused});
+      if(action == actions_.end()) return done({TaskPoll::advanced,TaskDecision::refused});
+      target.emplace(action->second);
     } else if(!job.claim.empty()) {
       auto pending = loans_by_claim_.extract(job.claim);
       if(pending.empty()) return done({});
@@ -487,8 +477,8 @@ class Directory final {
     auto notices = source(false);
     auto inputs = source(true);
     if(!notices || !inputs) return reject("device event mailbox unavailable");
-    initial_events_.reset(notices.release());
-    initial_observations_.reset(inputs.release());
+    inbox_.deliveries.reset(notices.release());
+    inbox_.model.reset(inputs.release());
     if(installation_.model_access) {
       sessions_.emplace(".access", std::make_unique<Session>(loop_, *installation_.model_access));
       ordered_.insert(".access");
@@ -976,8 +966,7 @@ public:
     return !cleanup_;
   }
   auto port() const noexcept { return access_; }
-  auto take_events() noexcept { return std::exchange(initial_events_, {}); }
-  auto take_observations() noexcept { return std::exchange(initial_observations_, {}); }
+  auto take_inbox() noexcept { return std::exchange(inbox_, {}); }
   template <class F> bool post(F job) noexcept {
     flux_foundry::task_wrapper_sbo task{transfer::move(job)};
     return executor_ && executor_->try_dispatch_batch(&task, 1) == 1;
@@ -1200,6 +1189,8 @@ public:
     if(pos == it->second.installed.end() || pos->second != data["binding"] || !sessions_.contains(pos->first) ||
        !installation_.grants.at(pos->first).spec.contract.contains("controls"))
       return reply->finish({});
+    auto const* declaration = &installation_.grants.at(pos->first).spec.contract;
+    if(!declaration->contains("post_events") || (*declaration)["post_events"]!="notice.v1") data.erase("control_scope");
     auto port = sessions_.find(pos->first)->second->port();
     struct ControlStart {
       Bus self;
@@ -1420,7 +1411,7 @@ public:
       return {};
     }
     return {port::make<ToolFacet, Tools>(directory_->port(), std::get<ToolFacetManifest>(transfer::move(result))),
-            port::make<ToolFacetRetirement, Retirement>(directory_->port()), directory_->take_events(), directory_->take_observations()};
+            port::make<ToolFacetRetirement, Retirement>(directory_->port()), directory_->take_inbox()};
   }
   bool retire(bool all_joined) noexcept {
     if(!all_joined) return false;

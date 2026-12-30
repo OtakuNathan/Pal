@@ -332,7 +332,7 @@ int queue_receipts(std::string root) {
   mount.services.candidates.push_back({"extension", "2.0.0", true, {"base"}, true, false, true});
   Facts first, malformed, later;
   auto scope = ports->create_tool_facet(root, transfer::move(mount));
-  require(scope.facet && scope.retirement && !scope.events && !scope.observations);
+  require(scope.facet && scope.retirement && !scope.inbox.deliveries && !scope.inbox.model);
   scope.facet->start_control(7, "twice", pal::native_v1::port::make<pal::native_v1::port::Completion<std::string>, Control>(lease::access::make_rw(first)));
   require(first.completions == 1 && first.destructions == 1 && first.text == "original");
   scope.facet->start_control(7, "malformed",

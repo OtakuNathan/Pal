@@ -3004,6 +3004,7 @@ Enqueue NativeToolExecutionHost::submit_control(PluginControlInput input, std::s
                    {"argv", std::exchange(call.arguments, {})},
                    {"text", call.from_panel ? std::string{} : transfer::move(text)},
                    {"source", call.from_panel ? "interaction" : "channel"}};
+  if(!call.control_scope.empty()) wire_json::put(&request,"control_scope",std::exchange(call.control_scope,{}));
   if(call.interaction_slot) {
     wire_json::put(&request, "operation", "interaction");
     wire_json::put(&request, "slot", call.interaction_slot);

@@ -196,7 +196,7 @@ def test_disabled_startup_never_imports_the_provider(tmp_path, monkeypatch, name
     monkeypatch.setattr(facet, "importlib", SimpleNamespace(import_module=lambda _: pytest.fail("disabled plugin imported")))
     root = str(tmp_path)
     try:
-        candidate = (name, version, False, (), True) if name == "proactive" else (name, version, False)
+        candidate = (name, version, False, (), True) if name in {"skill","proactive"} else (name, version, False)
         assert facet.open_installed_tool_facet(root, module if name == "bunshin" else "", (candidate,)) == 0
         manifest = json.loads(facet.describe_tool_facet(root))
         assert manifest["manageable"] == [name]

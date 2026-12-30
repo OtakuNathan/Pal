@@ -212,89 +212,6 @@ template <> struct CheckedPython::converter<b::TextRunResult> {
     return image::receipt(image::cstring("failure"), image::cstring(extent), image::cstring(kind), Ref(text(detail))).release();
   }
 };
-template <> struct CheckedPython::converter<b::TaskSelection> {
-  static PyObject* to(context_t ctx, b::TaskSelection value) {
-    auto text = [ctx](std::string_view part) { return converter<std::string>::to(ctx, part); };
-    return image::receipt(Ref(text(value.id)), Ref(text(value.token)), Ref(value.input ? text(*value.input) : image::none().release()),
-                          Ref(text(value.route.endpoint)), Ref(text(value.route.channel)), Ref(text(value.route.scope)))
-        .release();
-  }
-};
-template <> struct CheckedPython::converter<b::TaskEventBinding> {
-  static std::optional<b::TaskEventBinding> from(context_t ctx, PyObject* row) {
-    if(!PyTuple_CheckExact(row) || PyTuple_Size(row) != 2) return {};
-    auto* fd = PyTuple_GetItem(row, 0);
-    auto* token = PyTuple_GetItem(row, 1);
-    if(!PyLong_CheckExact(fd) || !PyUnicode_CheckExact(token)) return {};
-    auto number = PyLong_AsLong(fd);
-    if(PyErr_Occurred()) {
-      PyErr_Clear();
-      return {};
-    }
-    auto id = string_value(ctx, token);
-    if(!id || number < -1 || number > std::numeric_limits<int>::max()) return {};
-    if(number == -1 ? !id->empty() : (id->size() != 32 || id->find_first_not_of("0123456789abcdef") != std::string::npos)) return {};
-    return b::TaskEventBinding{static_cast<int>(number), transfer::move(id).value()};
-  }
-};
-template <> struct CheckedPython::converter<b::TaskRead> {
-  static std::optional<b::TaskRead> from(context_t ctx, PyObject* row) {
-    if(PyLong_CheckExact(row)) {
-      auto code = unsigned_value(row);
-      if(!code || *code > static_cast<unsigned>(b::TaskPoll::retained)) return {};
-      return b::TaskRead{static_cast<b::TaskPoll>(*code)};
-    }
-    if(!PyTuple_CheckExact(row) || PyTuple_Size(row) != 7) return {};
-    auto field = [ctx](PyObject* item) -> std::optional<std::string> {
-      if(!PyUnicode_CheckExact(item)) return {};
-      auto value = string_value(ctx, item);
-      if(!value || value->size() > 16 * 1024 * 1024 || value->find('\0') != value->npos) return {};
-      return value;
-    };
-    decltype(b::TaskNotice::content) content;
-    std::array<std::string, 7> fields;
-    for(Py_ssize_t i = 0; i < 7; ++i) {
-      auto* item = PyTuple_GetItem(row, i);
-      if(i == 2 && PyTuple_CheckExact(item)) {
-        if(PyTuple_Size(item) == 3) {
-          auto batch = field(PyTuple_GetItem(item, 0));
-          auto candidates = field(PyTuple_GetItem(item, 1));
-          auto source = field(PyTuple_GetItem(item, 2));
-          if(!batch || !candidates || !source || !batch->starts_with("bunshin:")) return {};
-          content.emplace<b::TaskProposal>(b::TaskProposal{transfer::move(batch).value(), transfer::move(candidates).value(), transfer::move(source).value()});
-          continue;
-        }
-        if(PyTuple_Size(item) == 2) {
-          auto mode = field(PyTuple_GetItem(item, 0));
-          auto projection = field(PyTuple_GetItem(item, 1));
-          if(!mode || (*mode != "open" && *mode != "resolve") || !projection) return {};
-          content.emplace<b::TaskContent>(
-              b::TaskCard{*mode == "resolve" ? b::TaskCardMode::resolve : b::TaskCardMode::open, transfer::move(projection).value()});
-          continue;
-        }
-        if(PyTuple_Size(item) != 5) return {};
-        std::array<std::string, 5> parts;
-        for(Py_ssize_t k = 0; k < 5; ++k) {
-          auto part = field(PyTuple_GetItem(item, k));
-          if(!part) return {};
-          parts[static_cast<std::size_t>(k)].assign(transfer::move(part).value());
-        }
-        content.emplace<b::TaskContent>(b::TaskAttachment{std::exchange(parts[0], {}), std::exchange(parts[1], {}), std::exchange(parts[2], {}),
-                                                          std::exchange(parts[3], {}), std::exchange(parts[4], {})});
-        continue;
-      }
-      auto text = field(item);
-      if(!text || text->empty()) return {};
-      if(i == 2) content.emplace<b::TaskContent>(transfer::move(text).value());
-      else fields[static_cast<std::size_t>(i)].assign(transfer::move(text).value());
-    }
-    return b::TaskRead{
-        b::TaskNotice{std::exchange(fields[0], {}),
-                      std::exchange(fields[1], {}),
-                      transfer::move(content),
-                      {std::exchange(fields[3], {}), std::exchange(fields[4], {}), std::exchange(fields[5], {}), std::exchange(fields[6], {}), {}}}};
-  }
-};
 template <> struct CheckedPython::converter<mutation::Request> {
   static PyObject* to(context_t ctx, mutation::Request request) {
     return image::receipt(static_cast<unsigned>(request.action), Ref(converter<std::string>::to(ctx, request.provider)),
@@ -1375,51 +1292,6 @@ public:
   }
 };
 constexpr char tool_facet_module[] = "pal.execution.native_tool_facet";
-class PythonTaskEvents final {
-  std::string root_;
-  const TaskEventBinding binding_;
-
-public:
-  PythonTaskEvents(std::string root, TaskEventBinding binding) : root_(transfer::move(root)), binding_(transfer::move(binding)) {}
-  int descriptor() const noexcept { return binding_.descriptor; }
-  TaskDecision select(TaskSelection selection) noexcept {
-    auto code = checked(
-        -1,
-        [this](auto selection) {
-          const char* module = tool_facet_module;
-          auto port = Backend::bind<portal::import_symbols::select_task_action>(module);
-          return port(root_, binding_.registration, transfer::move(selection));
-        },
-        transfer::move(selection));
-    return code == 1 ? TaskDecision::accepted : code == 2 ? TaskDecision::refused : TaskDecision::uncertain;
-  }
-  TaskRead take() noexcept {
-    return checked(TaskRead{TaskPoll::failed}, [this] {
-      const char* module = tool_facet_module;
-      auto port = Backend::bind<portal::import_symbols::take_task_event>(module);
-      return port(root_, binding_.registration);
-    });
-  }
-  TaskRead settle(std::string claim, TaskDisposition code) noexcept {
-    return checked(
-        TaskRead{TaskPoll::failed},
-        [this, code](auto claim) {
-          const char* module = tool_facet_module;
-          auto port = Backend::bind<portal::import_symbols::settle_task_event>(module);
-          return port(root_, binding_.registration, transfer::move(claim), static_cast<unsigned>(code));
-        },
-        transfer::move(claim));
-  }
-};
-TaskEventBinding resolve_task_events(std::string root, std::uint64_t generation) noexcept {
-  return checked(
-      TaskEventBinding{},
-      [generation](auto root) {
-        auto port = Backend::bind<portal::import_symbols::task_event_binding>(tool_facet_module);
-        return port(transfer::move(root), ToolGeneration{generation});
-      },
-      transfer::move(root));
-}
 class PythonToolFacet final {
   const std::string root_;
   const std::string producer_;
@@ -1747,29 +1619,7 @@ public:
       cleanup_ok_ = false;
       return {};
     }
-    port::Owner<TaskEventSource> events, observations;
-    auto observation = checked(TaskEventBinding{}, [root] {
-      auto port = Backend::bind<portal::import_symbols::tool_observation_binding>(tool_facet_module);
-      return port(root);
-    });
-    if(observation.descriptor != -1) {
-      if(observation.descriptor >= 0) observations.reset(port::create<TaskEventSource, PythonTaskEvents>(root, transfer::move(observation)).release());
-      if(!observations) {
-        if(!retirement->close()) cleanup_ok_ = false;
-        return {};
-      }
-    }
-    if(!mount.owned_provider.empty()) {
-      auto binding = resolve_task_events(root, 1);
-      if(binding.descriptor != -1) {
-        if(binding.descriptor >= 0) events.reset(port::create<TaskEventSource, PythonTaskEvents>(transfer::move(root), transfer::move(binding)).release());
-        if(!events) {
-          if(!retirement->close()) cleanup_ok_ = false;
-          return {};
-        }
-      }
-    }
-    return {transfer::move(facet), transfer::move(retirement), transfer::move(events), transfer::move(observations)};
+    return {transfer::move(facet), transfer::move(retirement), {}};
   }
   port::Owner<PluginTextPort> create_text(std::string token) noexcept {
     if(!Py_IsInitialized() || token.size() != 32 || token.find_first_not_of("0123456789abcdef") != std::string::npos) return {};

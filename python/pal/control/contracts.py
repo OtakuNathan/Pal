@@ -35,6 +35,7 @@ class ControlCommandInvocation:
     route: ControlRoute | None = None
     source_kind: str = ""
     origin_event_id: str = ""
+    control_scope: tuple[str, ...] = ()
 
 
 ControlDeliveryKind = Literal[
