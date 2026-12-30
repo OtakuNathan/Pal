@@ -1,4 +1,5 @@
 #pragma once
+#include <pal_native/interop/posix/open/flags.hpp>
 #include <pal_native/bind_once.hpp>
 #include "../include/pal_native/stdio_line.hpp"
 #include "../include/pal_native/json_write.hpp"
@@ -316,6 +317,15 @@ public:
   void published(std::function<Views()> views) { lease::access::make_rw(published_).assign(transfer::move(views)); }
   bool recovering() const noexcept { return recovering_ && recovering_ == child_.generation(); }
   bool unavailable() const noexcept { return recovering() || child_.state() == S::Waiting || child_.state() == S::Failed; }
+  // Both first-party producers share only the wake socket. Business
+  // payloads and claim settlement stay on their own authenticated links.
+  bool share_wake(Session const* owner) noexcept {
+    if(!owner->events_.child) return false;
+    int fd = posix::duplicate_cloexec(*owner->events_.child, 3);
+    if(fd < 0) return false;
+    events_.child.reset(transport::Socket(fd));
+    return true;
+  }
   int notification() const noexcept { return events_.host ? *events_.host : -1; }
   Session(Session const&) = delete;
   Session& operator=(Session const&) = delete;

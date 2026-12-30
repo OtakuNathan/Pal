@@ -10,99 +10,6 @@
       "family": "skill",
       "tags": [
         "skill",
-        "candidate",
-        "candidates",
-        "manual",
-        "persist",
-        "save"
-      ],
-      "summary": "Commit a sanitized skill candidate to the searchable manual library.",
-      "examples": [],
-      "next_tool_hints": [],
-      "requires_approval": false,
-      "consent": "none",
-      "context_purpose": "tool_output",
-      "effect": "local_write",
-      "retry_policy": "reconcile_first",
-      "is_parallel_safe": false,
-      "lifecycle_access": "shared",
-      "alias": "commit_skill_candidate",
-      "canonical": "op_skill_commit",
-      "description": "Purpose: Commit a sanitized skill candidate to the searchable manual library.\nUse when: After prepare_skill_candidate produced a candidate you've reviewed and want to persist as a normalized skill.\nDo not use when: Committing unreviewed candidates. Writing a durable fact (use remember_memory).\nExecution semantics: effect_kind=local_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
-      "input_schema": {
-        "additionalProperties": false,
-        "properties": {
-          "candidate_id": {
-            "description": "Opaque pending candidate id returned by prepare_skill_candidate. Copy that exact value; no candidate object is needed. Supply a valid candidate_id or inline candidate. A known ID takes precedence; an unknown ID falls back to inline candidate.",
-            "title": "Candidate Id",
-            "type": "string"
-          },
-          "candidate": {
-            "additionalProperties": true,
-            "description": "Inline candidate object. Use only when no candidate_id is available.",
-            "title": "Candidate",
-            "type": "object"
-          },
-          "replace": {
-            "default": false,
-            "description": "Exact-ID replacement requires true; replaces the existing version. Prefer update_skill for edits.",
-            "title": "Replace",
-            "type": "boolean"
-          }
-        },
-        "title": "SkillCapabilitiesSkillIntrospectionProviderCommitInput",
-        "type": "object"
-      },
-      "use_when": "After prepare_skill_candidate produced a candidate you've reviewed and want to persist as a normalized skill.",
-      "do_not_use_when": "Committing unreviewed candidates. Writing a durable fact (use remember_memory).",
-      "search_contract": {
-        "use_when": "After prepare_skill_candidate produced a candidate you've reviewed and want to persist as a normalized skill.",
-        "do_not_use_when": "Committing unreviewed candidates. Writing a durable fact (use remember_memory).",
-        "input_contract": {
-          "additionalProperties": false,
-          "properties": {
-            "candidate_id": {
-              "description": "Opaque pending candidate id returned by prepare_skill_candidate. Copy that exact value; no candidate object is needed. Supply a valid candidate_id or inline candidate. A known ID takes precedence; an unknown ID falls back to inline candidate.",
-              "type": "string"
-            },
-            "candidate": {
-              "additionalProperties": true,
-              "description": "Inline candidate object. Use only when no candidate_id is available.",
-              "type": "object"
-            },
-            "replace": {
-              "default": false,
-              "description": "Exact-ID replacement requires true; replaces the existing version. Prefer update_skill for edits.",
-              "type": "boolean"
-            }
-          },
-          "type": "object"
-        },
-        "execution": {
-          "effect_kind": "local_write",
-          "idempotency": "non_idempotent",
-          "retry_policy": "reconcile_first",
-          "paging": "supported",
-          "is_parallel_safe": false,
-          "lifecycle_access": "shared"
-        },
-        "tags": []
-      },
-      "output_schema": {
-        "additionalProperties": true,
-        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
-        "title": "StructuredToolOutput",
-        "type": "object"
-      }
-    },
-    {
-      "mode": "indirect",
-      "domain": "skill",
-      "module_id": "skill",
-      "namespace": "operation",
-      "family": "skill",
-      "tags": [
-        "skill",
         "skills",
         "load",
         "manual",
@@ -296,16 +203,12 @@
         "import",
         "manual",
         "playbook",
-        "procedure"
+        "procedure",
+        "save"
       ],
-      "summary": "Create a sanitized skill candidate from plain text or SKILL.md content without committing.",
+      "summary": "Queue a private Skill review from exactly one of file_path or source_text. Preserve the manual unless explicitly asked to summarize. Only the user can accept or reject in the source channel.",
       "examples": [],
-      "next_tool_hints": [
-        {
-          "name": "commit_skill_candidate",
-          "use_when": "The prepared candidate has been reviewed and should be committed."
-        }
-      ],
+      "next_tool_hints": [],
       "requires_approval": false,
       "consent": "none",
       "context_purpose": "tool_output",
@@ -315,10 +218,15 @@
       "lifecycle_access": "shared",
       "alias": "prepare_skill_candidate",
       "canonical": "op_skill_assimilate",
-      "description": "Purpose: Create a sanitized skill candidate from plain text or SKILL.md content without committing.\nUse when: The user provides a reusable procedure, playbook, or domain manual that should become a normalized skill.\nDo not use when: Recording a durable fact or preference (use remember_memory). The content is a one-off procedure not worth normalizing.\nExecution semantics: effect_kind=local_write; idempotency=non_idempotent; retry_policy=reconcile_first; \nPossible next tools:\n- `commit_skill_candidate` (indirect) — The prepared candidate has been reviewed and should be committed.",
+      "description": "Purpose: Queue a private Skill review from exactly one of file_path or source_text. Preserve the manual unless explicitly asked to summarize. Only the user can accept or reject in the source channel.\nUse when: The user provides a reusable procedure, playbook, or domain manual that should become a normalized skill.\nDo not use when: Recording a durable fact or preference (use remember_memory). The content is a one-off procedure not worth normalizing.\nExecution semantics: effect_kind=local_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
       "input_schema": {
         "additionalProperties": false,
         "properties": {
+          "file_path": {
+            "description": "Local regular UTF-8 file. Prefer this for an existing SKILL.md.",
+            "title": "File Path",
+            "type": "string"
+          },
           "source_text": {
             "description": "Text or SKILL.md content to turn into an optional Pal operation manual candidate.",
             "title": "Source Text",
@@ -361,9 +269,6 @@
             "type": "object"
           }
         },
-        "required": [
-          "source_text"
-        ],
         "title": "SkillCapabilitiesSkillIntrospectionProviderAssimilateInput",
         "type": "object"
       },
@@ -375,6 +280,10 @@
         "input_contract": {
           "additionalProperties": false,
           "properties": {
+            "file_path": {
+              "description": "Local regular UTF-8 file. Prefer this for an existing SKILL.md.",
+              "type": "string"
+            },
             "source_text": {
               "description": "Text or SKILL.md content to turn into an optional Pal operation manual candidate.",
               "type": "string"
@@ -411,9 +320,6 @@
               "type": "object"
             }
           },
-          "required": [
-            "source_text"
-          ],
           "type": "object"
         },
         "execution": {
@@ -431,10 +337,6 @@
         "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
         "title": "StructuredToolOutput",
         "type": "object"
-      },
-      "isolated_transform": {
-        "output_tokens": 1600,
-        "temperature": 0.1
       }
     },
     {
@@ -655,7 +557,7 @@
       "lifecycle_access": "shared",
       "alias": "update_skill",
       "canonical": "op_skill_update",
-      "description": "Purpose: Update a normalized skill's content, metadata or availability, including disabling and reactivating it.\nUse when: Editing content or activation terms. Disable with patch={'status': 'disabled', 'enabled': false}; reactivate with patch={'status': 'active', 'enabled': true}. Both fields establish the intended availability; other omitted fields remain unchanged.\nDo not use when: Updating a durable fact (use update_memory). Creating a new skill (use prepare_skill_candidate + commit_skill_candidate).\nExecution semantics: effect_kind=local_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+      "description": "Purpose: Update a normalized skill's content, metadata or availability, including disabling and reactivating it.\nUse when: Editing content or activation terms. Disable with patch={'status': 'disabled', 'enabled': false}; reactivate with patch={'status': 'active', 'enabled': true}. Both fields establish the intended availability; other omitted fields remain unchanged.\nDo not use when: Updating a durable fact (use update_memory). Creating a new skill (use prepare_skill_candidate).\nExecution semantics: effect_kind=local_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
       "input_schema": {
         "$defs": {
           "SkillPatch": {
@@ -774,10 +676,10 @@
         "type": "object"
       },
       "use_when": "Editing content or activation terms. Disable with patch={'status': 'disabled', 'enabled': false}; reactivate with patch={'status': 'active', 'enabled': true}. Both fields establish the intended availability; other omitted fields remain unchanged.",
-      "do_not_use_when": "Updating a durable fact (use update_memory). Creating a new skill (use prepare_skill_candidate + commit_skill_candidate).",
+      "do_not_use_when": "Updating a durable fact (use update_memory). Creating a new skill (use prepare_skill_candidate).",
       "search_contract": {
         "use_when": "Editing content or activation terms. Disable with patch={'status': 'disabled', 'enabled': false}; reactivate with patch={'status': 'active', 'enabled': true}. Both fields establish the intended availability; other omitted fields remain unchanged.",
-        "do_not_use_when": "Updating a durable fact (use update_memory). Creating a new skill (use prepare_skill_candidate + commit_skill_candidate).",
+        "do_not_use_when": "Updating a durable fact (use update_memory). Creating a new skill (use prepare_skill_candidate).",
         "input_contract": {
           "$defs": {
             "SkillPatch": {
@@ -901,7 +803,8 @@
     "skill.role_view.v1"
   ],
   "consumes": [
-    "pal.declared-skills.v1"
+    "pal.declared-skills.v1",
+    "workflows.background.v1"
   ],
   "search_rank": [
     1,
@@ -1095,57 +998,6 @@
     ],
     [
       [
-        "commit_skill_candidate",
-        "commit_skill_candidate",
-        "skill",
-        [
-          "candidate",
-          "commit",
-          "skill"
-        ],
-        [
-          "commit"
-        ],
-        [
-          "candidate",
-          "candidates"
-        ],
-        [
-          "candidate",
-          "candidates",
-          "manual",
-          "persist",
-          "save"
-        ],
-        [],
-        [
-          "candidate",
-          "commit",
-          "library",
-          "manual",
-          "sanitized",
-          "searchable",
-          "skill"
-        ],
-        [
-          "commit"
-        ],
-        [
-          "candidate",
-          "commit",
-          "library",
-          "manual",
-          "persist",
-          "sanitized",
-          "save",
-          "searchable",
-          "skill"
-        ],
-        [],
-        [],
-        []
-      ],
-      [
         "inject_skill",
         "inject_skill",
         "skill",
@@ -1316,36 +1168,47 @@
           "import",
           "manual",
           "playbook",
-          "procedure"
+          "procedure",
+          "save"
         ],
         [],
         [
-          "candidate",
-          "content",
-          "create",
-          "md",
-          "plain",
-          "sanitized",
+          "accept",
+          "can",
+          "channel",
+          "exactly",
+          "only",
+          "private",
+          "queue",
+          "reject",
+          "review",
           "skill",
-          "text"
+          "source",
+          "user"
         ],
         [
-          "create"
+          "queue"
         ],
         [
+          "accept",
           "assimilate",
-          "candidate",
-          "content",
+          "can",
+          "channel",
           "create",
+          "exactly",
           "import",
           "manual",
-          "md",
-          "plain",
+          "only",
           "playbook",
+          "private",
           "procedure",
-          "sanitized",
+          "queue",
+          "reject",
+          "review",
+          "save",
           "skill",
-          "text"
+          "source",
+          "user"
         ],
         [],
         [],
@@ -1539,5 +1402,11 @@
       "priority": 72
     }
   ],
+  "turn_destinations": [
+    "prepare_skill_candidate",
+    "inspect_skill_state"
+  ],
+  "continuous": true,
+  "tasks": true,
   "tool_result_api": 3
 }

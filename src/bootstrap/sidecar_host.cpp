@@ -117,13 +117,17 @@ class Directory final {
   TaskResponse event_response(Json item, bool selection, std::string_view id, bool background) const {
     return read_event(transfer::move(item), selection, id == installation_.observations ? &origins_ : nullptr, background);
   }
+  bool skill_events() const noexcept {
+    auto item = installation_.grants.find("skill");
+    return item != installation_.grants.end() && item->second.entry == "pal.plugins_builtin.skill.native_tools" && item->second.spec.contract.contains("tasks");
+  }
   port::Owner<TaskEventSource> source(std::string id) noexcept {
     auto it = sessions_.find(id);
     if(it == sessions_.end() || it->second->notification() < 0) return {};
     int fd = posix::duplicate_cloexec(it->second->notification(), 3);
     if(fd < 0) return {};
-    auto request = [self = access_, id](TaskQuery job, TaskResponsePort done) {
-      return self->post<&Directory::query>(id, transfer::move(job), transfer::move(done));
+    auto request = [self = access_, id, reviews = skill_events() && id != installation_.observations](bool review, TaskQuery job, TaskResponsePort done) {
+      return self->post<&Directory::query>(review && reviews ? std::string("skill") : id, transfer::move(job), transfer::move(done));
     };
     return port::make<TaskEventSource, EventSource>(transport::Socket(fd), transfer::move(request));
   }
@@ -344,6 +348,8 @@ class Directory final {
       if(p->enabled) members.emplace(id, 1);
       if(p->spec.contract.contains("observations")) observing_.insert(id);
     }
+    if(skill_events() && !installation_.tasks.empty() && !sessions_.at("skill")->share_wake(sessions_.at(installation_.tasks).get()))
+      return reject("review notification socket unavailable");
     if(installation_.model_access) {
       sessions_.emplace(".access", std::make_unique<Session>(loop_, *installation_.model_access));
       ordered_.insert(".access");
@@ -407,8 +413,8 @@ class Directory final {
       if(!stream) return reject("observation stream unavailable");
       lease::access::make_rw(initial_observations_).assign(transfer::move(stream));
     }
-    if(!installation_.tasks.empty() && members.contains(installation_.tasks)) {
-      auto stream = source(installation_.tasks);
+    if(skill_events() || (!installation_.tasks.empty() && members.contains(installation_.tasks))) {
+      auto stream = source(installation_.tasks.empty() ? std::string("skill") : installation_.tasks);
       if(!stream) return reject("task stream unavailable");
       lease::access::make_rw(initial_events_).assign(transfer::move(stream));
     }
@@ -627,6 +633,8 @@ class Directory final {
        std::ranges::find((*declaration)["turn_destinations"], Json(input.alias)) != (*declaration)["turn_destinations"].end()) {
       wire_json::put(&body, "destinations", Json::array({route(&turn->second.origin), routes(&turn->second.defaults)}));
     }
+    if(id == "skill" && input.alias == "prepare_skill_candidate")
+      wire_json::put(&body, "worker_mounted", !installation_.tasks.empty() && generation->second.installed.contains(installation_.tasks));
     if(input.transform) wire_json::put(&body, "transform", {{"ok", input.transform->completed}, {"text", std::exchange(input.transform->text, {})}});
     auto [at, added] = calls_.emplace(key, Invocation{endpoint, endpoint->attachment(), 0});
     if(!added) return reply->finish(failure(id, "duplicate_invocation", "Call already in progress. Inspect its status before retrying.", true));
@@ -665,7 +673,7 @@ class Directory final {
     if(std::holds_alternative<std::string>(compiled)) return reply->finish(std::get<std::string>(transfer::move(compiled)));
     auto publication = std::get<Publication>(transfer::move(compiled));
     auto attaching = publication.snapshot.installed.contains(changed);
-    auto task = !changed.empty() && installation_.tasks == changed;
+    auto task = !skill_events() && !changed.empty() && installation_.tasks == changed;
     auto stream = task && attaching ? source(changed) : nullptr;
     if(task && attaching && !stream) return reply->finish(std::string("task stream unavailable"));
     if(!generations_.emplace(publication.manifest.generation, std::exchange(publication.snapshot, {})).second)

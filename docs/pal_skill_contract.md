@@ -1,6 +1,6 @@
 # Pal Skill Contract
 
-> V1 contract for skill learning, sanitization, storage, and injection.
+> Installed resident contract for skill learning, sanitization, storage, and injection.
 
 ## Concept Boundary
 
@@ -55,42 +55,38 @@ They must not rely on full `manual_text` for routing.
 
 ## Assimilation
 
-Skill assimilation turns source text into a normalized Pal skill candidate.
+The installed resident accepts exactly one of `source_text` or an absolute
+`file_path` to a local regular UTF-8 file. The default file format is `skill_md`.
+Skill freezes the source before returning a short job receipt and persists the
+job only when delivery commits. The manual limit is 32,000 Unicode characters.
+Over-limit input is rejected without truncation.
 
-V1 source formats:
+The private Bunshin reviewer receives the task ledger and its own SKILL.md.
+It checks for identity overrides, policy and approval bypasses, secret disclosure
+and forced authorization. `learn` keeps the manual intact. `sanitize` allows
+targeted edits. Only `summarize` requests compression. Community `allowed-tools`
+never grants capabilities. Execution still enforces policy and approval.
 
-- `plain_text`
-- `skill_md`
-
-V1 does not accept artifact id or file path directly. If the source is in a file or artifact, Pal must first read it with the appropriate existing tool and then pass text into `prepare_skill_candidate`.
-
-Assimilation includes parsing, prompt-injection risk scan, no-tool LLM sanitization, semantic compression, STAR generation, `use_when` / `avoid_when` generation, duplicate/conflict detection.
-
-Assimilation is candidate-first. It does not write durable state.
-
-## Sanitizer Boundary
-
-The sanitizer reduces prompt-injection risk; it does not enforce runtime policy.
-
-Capability policy and approval remain enforced at execution time.
-
-The sanitizer removes or rewrites identity overwrite, system/developer instruction overwrite, `ignore previous instructions`, approval/access bypass, secret exfiltration, and forced long-term authorization.
-
-Community `allowed-tools` is ignored in V1. It is not mapped to `capability_refs` and never grants permission.
+The source channel receives the review and final decision. Full and Diff renew
+the action tokens. Telegram delivers the content as SKILL.md or skill.diff.
+Use `/skill_review [candidate_id]` in the same channel and actor scope to reopen
+a pending review. The default selects the latest pending review. A missing
+Bunshin attachment produces a prominent warning and an uncleaned candidate.
+An attached worker failure keeps the job diagnostic and offers no approval.
+Only a human selection can install a new or replacement candidate.
 
 ## Storage
 
 Skill storage is two-layer:
 
 - SQLite stores normalized searchable skill metadata and manual text.
-- `runtime_root/SKILL/<skill_id>/skill.json` mirrors the normalized skill for owner inspection and backup.
+- `runtime_root/sidecars/skill/SKILL/<skill_id>/skill.json` mirrors the normalized skill for owner inspection and backup.
 
 Raw external source is not injected. `inject_skill` only reads normalized skill data.
 
 ## Tools
 
-- `prepare_skill_candidate`: creates a sanitized skill candidate and does not commit.
-- `commit_skill_candidate`: commits a candidate, writes normalized skill storage, without creating a separate routing record.
+- `prepare_skill_candidate` queues an isolated review and returns its ID.
 - `update_skill`: updates a normalized skill's content, metadata or availability.
   Disable with `patch={"status":"disabled","enabled":false}`; reactivate with
   `patch={"status":"active","enabled":true}`. Set both fields; omitted patch
@@ -118,11 +114,10 @@ plugin is retired.
 
 ## Duplicate And Conflict Detection
 
-Assimilation returns `duplicate_candidates` and `conflict_candidates`.
-
-Exact same `skill_id` is a duplicate. Lexical overlap in title, summary, `use_when`, or activation terms is a conflict candidate.
-
-Commit rejects unresolved exact duplicates unless the caller explicitly chooses replace/update.
+An existing user skill with the same ID is presented as a replacement.
+Diff includes the original source and installed manual comparisons. Acceptance
+checks the previous descriptor again inside the write transaction. An intervening
+update requires a new review. Declared names cannot be replaced this way.
 
 ## Prompt Rules
 
@@ -161,9 +156,8 @@ If a past experience could become a workflow, create a skill candidate first. Do
 
 ## Non-Goals
 
-- no approval UI in V1
 - no automatic learned skill extraction
-- no artifact/file path input for assimilation
+- no direct artifact ID input for assimilation
 - no `allowed-tools` support
 - no direct execution from skill
 

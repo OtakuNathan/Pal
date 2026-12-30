@@ -27,12 +27,12 @@ if TYPE_CHECKING:
 _SCOPE = tuple[int, int | None, int]
 _PROMPT = "Pal Memory review: reply to this message to replace the value."
 _TASK_PROMPT = "Pal Bunshin: reply to this message with "
-_TASK_KINDS = ("bunshin_approval", "bunshin_architecture_review", "bunshin_clarification")
+_TASK_KINDS = ("bunshin_approval", "bunshin_architecture_review", "bunshin_clarification", "skill_review", "skill_review_full", "skill_review_diff")
 _MAX_CARDS = 64
 _MAX_PROJECTION = 1024 * 1024
 _MAX_BUTTONS = 512
 Mode = Literal["open", "update", "resolve"]
-CardKind = Literal["memory_candidate_approval", "model_switch_confirmation", "cache_warm_deadline", "reset_confirmation", "model_menu", "control_panel", "bunshin_approval", "bunshin_architecture_review", "bunshin_clarification"]
+CardKind = Literal["memory_candidate_approval", "model_switch_confirmation", "cache_warm_deadline", "reset_confirmation", "model_menu", "control_panel", "bunshin_approval", "bunshin_architecture_review", "bunshin_clarification", "skill_review", "skill_review_full", "skill_review_diff"]
 
 
 def _bad() -> ChannelDeliveryError:
@@ -165,7 +165,7 @@ def parse_projection(mode: str, raw: str) -> Projection:
         raise _bad()
     if mode == "resolve" and tokens:
         raise _bad()
-    if mode != "resolve" and not tokens:
+    if mode != "resolve" and not tokens and kind not in ("skill_review_full", "skill_review_diff"):
         raise _bad()
     body = "\n\n".join(details)
     _text(body)

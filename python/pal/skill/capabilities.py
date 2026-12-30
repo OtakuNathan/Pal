@@ -4,13 +4,11 @@ from pal.execution.tool_semantics import (
     INDIRECT_LOCAL_READ_UNPAGED,
     INDIRECT_UNSAFE_LOCAL_WRITE,
 )
-from pal.execution.tool_facade import ToolGuidance, NextToolHint
+from pal.execution.tool_facade import ToolGuidance
 
 from pal.execution.generated_tool_models import (
     SkillCapabilitiesSkillIntrospectionProviderAssimilateInput,
     SkillCapabilitiesSkillIntrospectionProviderAssimilateOutput,
-    SkillCapabilitiesSkillIntrospectionProviderCommitInput,
-    SkillCapabilitiesSkillIntrospectionProviderCommitOutput,
     SkillCapabilitiesSkillIntrospectionProviderInjectInput,
     SkillCapabilitiesSkillIntrospectionProviderInjectOutput,
     SkillCapabilitiesSkillIntrospectionProviderReadInput,
@@ -49,7 +47,6 @@ from pal.skill.contracts import SkillDescriptor
 from pal.skill.service import SkillService
 from pal.skill.tools import (
     SkillAssimilateTool,
-    SkillCommitTool,
     SkillInjectTool,
     SkillReadTool,
     SkillSearchTool,
@@ -135,11 +132,10 @@ class SkillIntrospectionProvider:
         action_name="assimilate",
         guidance=ToolGuidance(
             search_objects=('candidate', 'candidates'),
-            search_terms=('create', 'import', 'assimilate', 'manual', 'procedure', 'playbook',),
-            purpose="Create a sanitized skill candidate from plain text or SKILL.md content without committing.",
+            search_terms=('save', 'create', 'import', 'assimilate', 'manual', 'procedure', 'playbook',),
+            purpose="Queue a private Skill review from exactly one of file_path or source_text. Preserve the manual unless explicitly asked to summarize. Only the user can accept or reject in the source channel.",
             use_when="The user provides a reusable procedure, playbook, or domain manual that should become a normalized skill.",
             do_not_use_when="Recording a durable fact or preference (use remember_memory). The content is a one-off procedure not worth normalizing.",
-            next_tool_hints=(NextToolHint(name="commit_skill_candidate", use_when="The prepared candidate has been reviewed and should be committed."),),
         ),
         InputModel=SkillCapabilitiesSkillIntrospectionProviderAssimilateInput,
         OutputModel=SkillCapabilitiesSkillIntrospectionProviderAssimilateOutput,
@@ -158,33 +154,13 @@ class SkillIntrospectionProvider:
         namespace=OPERATION_NAMESPACE,
         scope="module",
         family="skill",
-        action_name="commit",
-        guidance=ToolGuidance(
-            search_objects=('candidate', 'candidates'),
-            search_terms=('save', 'persist', 'manual',),
-            purpose="Commit a sanitized skill candidate to the searchable manual library.",
-            use_when="After prepare_skill_candidate produced a candidate you've reviewed and want to persist as a normalized skill.",
-            do_not_use_when="Committing unreviewed candidates. Writing a durable fact (use remember_memory).",
-        ),
-        InputModel=SkillCapabilitiesSkillIntrospectionProviderCommitInput,
-        OutputModel=SkillCapabilitiesSkillIntrospectionProviderCommitOutput,
-        aliases=("commit_skill_candidate",),
-        execution=INDIRECT_UNSAFE_LOCAL_WRITE(is_parallel_safe=False),
-    )
-    def commit(self, call: CapabilityCall):
-        return SkillCommitTool(service=self.service).invoke(call.args)
-
-    @capability_action(
-        namespace=OPERATION_NAMESPACE,
-        scope="module",
-        family="skill",
         action_name="update",
         guidance=ToolGuidance(
             search_objects=('skill', 'skills'),
             search_terms=('edit', 'modify', 'manual', 'disable', 'deactivate', 'enable', 'reactivate', 'restore'),
             purpose="Update a normalized skill's content, metadata or availability, including disabling and reactivating it.",
             use_when="Editing content or activation terms. Disable with patch={'status': 'disabled', 'enabled': false}; reactivate with patch={'status': 'active', 'enabled': true}. Both fields establish the intended availability; other omitted fields remain unchanged.",
-            do_not_use_when="Updating a durable fact (use update_memory). Creating a new skill (use prepare_skill_candidate + commit_skill_candidate).",
+            do_not_use_when="Updating a durable fact (use update_memory). Creating a new skill (use prepare_skill_candidate).",
         ),
         InputModel=SkillCapabilitiesSkillIntrospectionProviderUpdateInput,
         OutputModel=SkillCapabilitiesSkillIntrospectionProviderUpdateOutput,

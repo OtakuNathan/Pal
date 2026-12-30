@@ -3326,8 +3326,7 @@ unavailability diagnostic and no reference.
 ### Skill writes through the resident tool facet
 
 The installed first-party Skill 1.0.0 declaration and explicit
-`pal.plugins_builtin.skill.native_tools` registration admit three additional
-indirect actions, `prepare_skill_candidate`, `commit_skill_candidate` and
+`pal.plugins_builtin.skill.native_tools` registration admit two additional indirect actions, `prepare_skill_candidate` and
 `update_skill`. Ordinary
 mounts keep four read/injection actions. A role cannot own the writable
 attachment. No direct model tool is added.
@@ -3342,26 +3341,22 @@ The two storage systems have no shared crash transaction. Recovery from
 process loss between file replacement and database commit still requires
 reconciliation.
 
-### Isolated Skill assimilation
+### Private Skill reviews
 
-The language port uses a two-string transform request and an optional
-tenth argument for the continuation. Skill declares this permission only
-for the resident prepare alias. The plugin validates the source
-and supplies the sanitizer instruction and user material. The resident
-retains the original invocation ticket, resolves the current endpoint,
-and admits at most one transform on the existing side owner. If a human
-side question already occupies that slot, preparation fails before
-submission. The resident does not forward model deltas to the channel.
+Skill and Bunshin share a wake socket. Each retains its own authenticated
+event service, claim settlement and selection handling. Skill can send a
+review even when Bunshin is detached. Its durable jobs live in the private
+Skill database. Preparing a job returns a receipt after staging the immutable
+input. Committing delivery permits dispatch. The optional
+`workflows.background.v1` link gives Skill access to its own private direct
+workflows. These use a dedicated workspace, role history, low reasoning when
+available and a 16,384 token output budget subject to endpoint limits.
 
-The transform uses a fresh logical scope, an isolated system message
-and one user input. The Skill manifest requests 1600 output tokens
-subject to endpoint limits and temperature 0.1. The request has no
-tools, no ordinary continuation and no
-history projection. The generated side lifecycle owns measurement,
-opening, observation and join. The completed text goes back through
-Portal for candidate validation. The facet stages the candidate until
-delivery commits and retains it until successful skill storage. Pending
-candidates are scoped to the attachment. Inline commit remains supported.
+The reviewer submits a file and a compact report. Skill validates the result,
+retains the diff, and routes review cards directly to the initiating channel.
+The resident receives no workflow inbox entry. Existing installations must
+include the Skill to Bunshin link in the host roster when both are enabled.
+See [the Skill contract](../../docs/pal_skill_contract.md) for the user actions.
 
 ### Resident tool discovery
 

@@ -34,6 +34,9 @@ from pal.bunshin.verification_builder import (
 from pal.shared import BunshinInvocationPack
 
 
+SKILL_REVIEW_CAPABILITIES = frozenset({"op_file_read", "op_file_edit", "op_bunshin_candidate_submit"})
+
+
 _PROFILE_RUNTIME_METADATA_KEYS = frozenset(
     {
         "heartbeat_interval_seconds",
@@ -433,6 +436,9 @@ class BunshinProfileRegistry:
             allowed_capabilities,
             capability_policy=capability_policy,
         )
+        if profile.canonical_profile_id == "skill_curator":
+            allowed_capabilities = [name for name in allowed_capabilities if name in SKILL_REVIEW_CAPABILITIES]
+            allowed_skills = []
         resolved_profile = profile.to_dict()
         resolved_profile["effective_skill_refs"] = list(allowed_skills)
         resolved_profile["effective_approval_policy"] = dict(approval_policy)
@@ -451,6 +457,8 @@ class BunshinProfileRegistry:
         if output_policy:
             workspace["output_policy"] = dict(output_policy)
         metadata = dict(pack.metadata)
+        if profile.canonical_profile_id == "skill_curator":
+            metadata.update(skill_review=True, max_output_tokens=16384)
         for key in _PROFILE_RUNTIME_METADATA_KEYS:
             if key not in metadata and key in profile.metadata:
                 metadata[key] = profile.metadata[key]

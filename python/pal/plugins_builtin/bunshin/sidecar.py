@@ -111,6 +111,18 @@ def build(root: Path, *, describe: bool = False) -> ToolProcess:
             raise ValueError("Invalid scheduled operation")
         return json.dumps(result, allow_nan=False, ensure_ascii=False).encode()
 
+    async def background(peer, body):
+        if peer != "skill":
+            raise ValueError("Unauthorized review source")
+        action, data = json.loads(body)
+        if action == "status" and isinstance(data, str):
+            data = {"id": data}
+        elif action != "start" or set(data) != {"id", "body", "intent"}:
+            raise ValueError("Invalid review request")
+        result = await attachment.session.deadline_port[1].background_review(data)
+        return json.dumps(result, ensure_ascii=False, allow_nan=False).encode()
+
+    attachment.peers.services["workflows.background.v1"] = background
     attachment.peers.services["workflows.scheduled.v1"] = scheduled
     return attachment
 

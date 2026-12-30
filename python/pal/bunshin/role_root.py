@@ -11,7 +11,7 @@ its read-only view of the shared runtime root:
   checkpoint for the session live there;
 - the endpoint: the Manager's, re-addressed to the model entry, so a role never
   holds a provider's address or key; and the setting the portable role starts
-  with, the Manager's thinking level for that endpoint;
+  with, unless the isolated reviewer has a local reasoning policy;
 - the channel the Manager drives the role on;
 - the Manager's `config.toml`, for the tables a turn reads;
 - the tool providers the role mounts;
@@ -161,6 +161,7 @@ class RoleModel:
 
     endpoint: LLMEndpointSpec
     upstream: Upstream
+    thinking: str = ""
 
 
 def accept_model_catalogue(state: Path) -> None:
@@ -194,6 +195,11 @@ def issue_role_model(runtime_root: Path, pack_metadata: Mapping[str, Any]) -> Ro
     at the provider.
     """
     endpoint = role_endpoint(pack_metadata)
+    thinking = ""
+    if pack_metadata.get("skill_review"):
+        thinking = next((x for x in ("low", "off", "minimal", "none") if x in endpoint.thinking_levels_blob), "")
+        if not thinking:
+            raise RoleModelRefused("Skill review requires a low or disabled reasoning level")
     if directory := os.environ.get("PAL_TASK_MODELS"):
         rows = json.loads((Path(directory) / "access.json").read_text())["rows"]
         for item in rows:
@@ -204,7 +210,7 @@ def issue_role_model(runtime_root: Path, pack_metadata: Mapping[str, Any]) -> Ro
                         or item["endpoint"]["base_url"] != endpoint.base_url):
                     raise RoleModelRefused("Role grant no longer matches the selected model")
                 return RoleModel(endpoint, Upstream(f"http://{SOCKET_HOST}", {"Authorization": "Bearer " + item["token"]},
-                                                    socket_path=Path(directory) / item["socket"]))
+                                                    socket_path=Path(directory) / item["socket"]), thinking)
         raise RoleModelRefused("Model outside the task grant")
     if endpoint.credential_ref == "PAL_ROLE_ACCESS":
         raise RoleModelRefused("Model grant directory unavailable")
@@ -215,7 +221,7 @@ def issue_role_model(runtime_root: Path, pack_metadata: Mapping[str, Any]) -> Ro
         if not key:
             raise RoleModelRefused(f"no credential for endpoint {endpoint.endpoint_id!r}")
     try:
-        return RoleModel(endpoint, upstream_for(endpoint, key))
+        return RoleModel(endpoint, upstream_for(endpoint, key), thinking)
     except ValueError as error:
         raise RoleModelRefused(str(error)) from error
 
@@ -289,7 +295,7 @@ def build_role_root(
             # A role's catalogue is the one endpoint the Manager issued it.
             connection.execute("DELETE FROM llm_endpoints")
             write_role_endpoint(connection, model.endpoint, base_url=root.entry_url, credential_ref=ROLE_MODEL_TOKEN)
-            _write_think_level(connection, model.endpoint.endpoint_id)
+            _write_think_level(connection, model.endpoint.endpoint_id, model.thinking)
             _write_channel(connection, root.channel_socket)
             _borrow_tables(connection, manager_database, BORROWED_TABLES)
             if role_skills is not None:
@@ -331,9 +337,9 @@ def _retire_socket(path: Path) -> None:
     raise RoleRootBusy(f"the session's earlier role resident still serves on {path}")
 
 
-def _write_think_level(connection: sqlite3.Connection, endpoint_id: str) -> None:
-    """Start the role where the portable role starts: on the Manager's thinking level for its endpoint."""
-    level = RuntimeSettingRepository().get_think_level(endpoint_id)
+def _write_think_level(connection: sqlite3.Connection, endpoint_id: str, override: str = "") -> None:
+    """Apply a role-local override without changing the Manager setting."""
+    level = override or RuntimeSettingRepository().get_think_level(endpoint_id)
     connection.execute("DELETE FROM pal_runtime_settings WHERE setting_key GLOB ?", (f"{THINK_LEVEL_SETTING_PREFIX}*",))
     if level:
         connection.execute(

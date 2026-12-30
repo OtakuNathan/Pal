@@ -234,8 +234,9 @@ def _mount_tools(
 
 
 class _SchedulePort:
-    """Expose only the two scheduled workflow operations of this attachment."""
+    """Expose the scheduled and private review workflow operations of this attachment."""
     def __init__(self, owner: BunshinManagerProvider) -> None:
+        self.background_review = owner.background_review
         self.start_scheduled_run = owner.start_scheduled_run
         self.scheduled_run_status = owner.scheduled_run_status
 

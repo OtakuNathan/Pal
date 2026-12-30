@@ -10,6 +10,9 @@ from pal.execution.tool_observations import ToolObservations
 
 
 class EventPort:
+    marker = b"1"
+    started = None
+
     def __init__(self, tasks=None):
         self.tasks = tasks
         self.port = tasks or ToolObservations()
@@ -25,6 +28,8 @@ class EventPort:
             raise ValueError("Event link already mounted")
         self.wake = descriptor
         self.loop = asyncio.get_running_loop()
+        if self.started:
+            self.started()
         self._arm()
 
     def _arm(self):
@@ -33,7 +38,7 @@ class EventPort:
     def _notify(self):
         self.loop.remove_reader(self.reader)
         try:
-            self.wake.send(b"1")
+            self.wake.send(self.marker)
         except BlockingIOError:
             # A full socket already carries a wakeup.
             pass

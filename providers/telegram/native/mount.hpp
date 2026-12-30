@@ -194,21 +194,21 @@ struct Mount {
     return true;
   }
   void discard_prompt(Json chat, uint64_t id) {
-    if(id && !auxiliary("deleteMessage", {{"chat_id", chat}, {"message_id", id}}))
-      std::fprintf(stderr, "telegram prompt cleanup queue full\n");
+    if(id && !auxiliary("deleteMessage", {{"chat_id", chat}, {"message_id", id}})) std::fprintf(stderr, "telegram prompt cleanup queue full\n");
   }
   bool ask(const Card& card, Json chat, uint64_t thread, std::string option) {
     if(sends.size() >= 64 || !card.recipient || !card.message || card.input.empty()) return false;
     std::string body(prompt_marker);
     body += option.empty() ? "\nReply with your answer." : "\nOption: " + option + "\nReply with your changes to this option.";
     if(body.size() > 4096) body = std::string(prompt_marker) + "\nReply with your changes to the selected option.";
-    Json payload = {{"chat_id", chat}, {"text", std::move(body)}, {"reply_parameters", {{"message_id", card.message}}},
+    Json payload = {{"chat_id", chat},
+                    {"text", std::move(body)},
+                    {"reply_parameters", {{"message_id", card.message}}},
                     {"reply_markup", {{"force_reply", true}, {"input_field_placeholder", option.empty() ? "Your answer" : "Your changes"}}}};
     if(thread) payload["message_thread_id"] = thread;
     if(chat.is_string() && chat.get_ref<const std::string&>().starts_with("-")) {
       payload["reply_markup"]["selective"] = true;
-      payload["entities"] = Json::array({Json{{"type", "text_link"}, {"offset", 6}, {"length", 5},
-                                             {"url", "tg://user?id=" + std::to_string(card.recipient)}}});
+      payload["entities"] = Json::array({Json{{"type", "text_link"}, {"offset", 6}, {"length", 5}, {"url", "tg://user?id=" + std::to_string(card.recipient)}}});
     }
     Send send{0, 0, {}, std::move(payload)};
     send.prompt = PromptTarget{card.scope, card.input, std::move(option), card.message};
@@ -340,8 +340,9 @@ struct Mount {
     auto& reply = m["reply_to_message"];
     if(!callback && reply.is_object()) {
       auto prompt = number(reply["message_id"]);
-      auto found = std::find_if(cards.begin(), cards.end(), [&](auto& card) { return prompt && (card.prompt == prompt || (!card.memory && card.message == prompt)) &&
-            !card.input.empty() && card.scope == actor; });
+      auto found = std::find_if(cards.begin(), cards.end(), [&](auto& card) {
+        return prompt && (card.prompt == prompt || (!card.memory && card.message == prompt)) && !card.input.empty() && card.scope == actor;
+      });
       if(found != cards.end()) {
         if(body.find_first_not_of(" \r\n\t") == body.npos || body.find('\0') != body.npos) return true;
         if(found->prompt == prompt && !found->selected.empty()) body = "Option: " + found->selected + "\nUser changes: " + body;
@@ -353,12 +354,14 @@ struct Mount {
         discard_prompt(chat, found->prompt);
         auto batch = found->memory ? found->identity : std::string{};
         cards.erase(found);
-        if(!anchor && !auxiliary("editMessageReplyMarkup", {{"chat_id", chat}, {"message_id", original}, {"reply_markup", {{"inline_keyboard", Json::array()}}}}))
+        if(!anchor &&
+           !auxiliary("editMessageReplyMarkup", {{"chat_id", chat}, {"message_id", original}, {"reply_markup", {{"inline_keyboard", Json::array()}}}}))
           return false;
         routes.emplace(key, Route{++token, std::move(address), actor, {}, target.dump(), false, true, anchor, std::move(batch)});
         return emit({{"input", Json::array({actor, key, token, std::move(selection)})}, {"target", target.dump()}});
       }
-      if(text(reply, "text").starts_with(prompt_marker) || text(reply, "text").starts_with("Edit field · ") || std::ranges::any_of(cards, [&](const Card& card) {
+      if(text(reply, "text").starts_with(prompt_marker) || text(reply, "text").starts_with("Edit field · ") ||
+         std::ranges::any_of(cards, [&](const Card& card) {
            return prompt && (card.prompt == prompt || (card.memory && card.message == prompt && !card.input.empty())) && card.scope.starts_with(chat + ":");
          })) {
         address["text"] = "This prompt is unavailable. Reopen the card.";
@@ -375,13 +378,13 @@ struct Mount {
           return auxiliary("answerCallbackQuery", {{"callback_query_id", correlation}, {"text", "Decision received."}});
         }
       }
-      auto card = std::find_if(cards.begin(), cards.end(), [&](const auto& c) { return c.scope == actor && c.message == id && (c.choices.contains(data) || c.edits.contains(data)); });
+      auto card = std::find_if(cards.begin(), cards.end(),
+                               [&](const auto& c) { return c.scope == actor && c.message == id && (c.choices.contains(data) || c.edits.contains(data)); });
       if(card == cards.end())
         return auxiliary("answerCallbackQuery", {{"callback_query_id", correlation}, {"text", "Selection unavailable. Reopen the menu."}});
       if(auto edit = card->edits.find(data); edit != card->edits.end()) {
         if(sends.size() > 62) return false;
-        return auxiliary("answerCallbackQuery", {{"callback_query_id", correlation}}) &&
-               ask(*card, chat, thread, edit->second);
+        return auxiliary("answerCallbackQuery", {{"callback_query_id", correlation}}) && ask(*card, chat, thread, edit->second);
       }
       remember_task(*card);
       discard_prompt(chat, card->prompt);
@@ -484,29 +487,36 @@ struct Mount {
         card.recipient = positive(user);
         auto projection = parse(content[1].get<std::string>());
         auto kind = text(projection, "interaction_kind");
-        if(!(content[0] == "memory" ? kind == "memory_candidate_approval"
-                                    : ((content[0] == "resolve" || content[0] == "open") && kind.starts_with("bunshin_"))) ||
-           !card.project(std::move(projection), part.payload))
-          return false;
-        if(content[0] == "resolve") {
-          if(!card.choices.empty() || !card.input.empty()) return false;
-          auto same = [&](const auto& prior) { return prior.scope == scope && prior.identity == card.identity; };
-          auto pending = std::find_if(cards.begin(), cards.end(), same);
-          auto consumed = std::find_if(answered.rbegin(), answered.rend(), same);
-          auto anchor = pending != cards.end() ? pending->message : consumed != answered.rend() ? consumed->message : 0;
-          if(pending != cards.end()) {
-            discard_prompt(chat, pending->prompt);
-            cards.erase(pending);
+        if(content[0] == "open" && (kind == "skill_review_full" || kind == "skill_review_diff")) {
+          auto bytes = text(projection, "text");
+          if(bytes.empty() || bytes.size() > 1024 * 1024) return false;
+          part.method = "sendDocument";
+          part.upload = Upload{{}, kind == "skill_review_full" ? "SKILL.md" : "skill.diff", "text/plain", {}, {}, std::move(bytes)};
+        } else {
+          if(!(content[0] == "memory" ? kind == "memory_candidate_approval"
+                                      : ((content[0] == "resolve" || content[0] == "open") && (kind == "skill_review" || kind.starts_with("bunshin_")))) ||
+             !card.project(std::move(projection), part.payload))
+            return false;
+          if(content[0] == "resolve") {
+            if(!card.choices.empty() || !card.input.empty()) return false;
+            auto same = [&](const auto& prior) { return prior.scope == scope && prior.identity == card.identity; };
+            auto pending = std::find_if(cards.begin(), cards.end(), same);
+            auto consumed = std::find_if(answered.rbegin(), answered.rend(), same);
+            auto anchor = pending != cards.end() ? pending->message : consumed != answered.rend() ? consumed->message : 0;
+            if(pending != cards.end()) {
+              discard_prompt(chat, pending->prompt);
+              cards.erase(pending);
+            }
+            std::erase_if(answered, same);
+            if(anchor && text(part.payload, "text").size() <= limit) {
+              part.method = "editMessageText";
+              part.edit_thread = positive(thread);
+              part.payload.erase("message_thread_id");
+              part.payload["message_id"] = anchor;
+            }
           }
-          std::erase_if(answered, same);
-          if(anchor && text(part.payload, "text").size() <= limit) {
-            part.method = "editMessageText";
-            part.edit_thread = positive(thread);
-            part.payload.erase("message_thread_id");
-            part.payload["message_id"] = anchor;
-          }
+          part.card = std::move(card);
         }
-        part.card = std::move(card);
       } else return false;
     } else if(op == "cache" && data.size() == 4 && data[3].is_array() && data[3].size() >= 2 && data[3][1].is_string()) {
       auto& p = data[3];

@@ -133,6 +133,8 @@ def _load_role_pack_constraints(runtime_root: Path) -> tuple[tuple[str, ...] | N
         if name in _ALIAS_BY_CANONICAL
     )
     workspace = dict(pack.get("workspace") or {}) if isinstance(pack.get("workspace"), dict) else {}
+    if (pack.get("metadata") or {}).get("skill_review"):
+        workspace["skill_review"] = True
     return allowed, workspace
 
 
@@ -239,8 +241,14 @@ class _NativeExecutionProvider(FileCapabilityMixin, ShellExecCapabilityMixin):
         raise ToolRejectedError("Execution inspection requires the native registry owner.",
                                 error_code="missing_registry_owner")
 
-    @staticmethod
-    def _require_local_file(call: IntrospectionCall) -> None:
+    def _require_local_file(self, call: IntrospectionCall) -> None:
+        if (self.workspace or {}).get("skill_review"):
+            paths = {"SKILL.md"}
+            if call.name in ("read_file", "op_file_read"):
+                paths.add("/pal/references/task/task.yaml")
+            if call.args.get("file_path") not in paths:
+                raise ToolRejectedError("Review is limited to SKILL.md and the read-only task ledger.",
+                                        error_code="outside_review_scope")
         target = call.args.get("target", 0)
         if type(target) is not int or target != 0:
             raise ToolRejectedError("Remote file access requires the remote execution plugin.",

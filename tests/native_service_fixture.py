@@ -216,6 +216,7 @@ def installed_services(root, url, *plugins, restart=False, management=False, exe
                 ("emotion", "panel", "emotion.renderers.v1"),
                 ("dreaming", "proactive", "schedule.silent.v1"),
                 ("proactive", "bunshin", "workflows.scheduled.v1"),
+                ("skill", "bunshin", "workflows.background.v1"),
             ):
                 if consumer in plugins and provider in config["providers"]:
                     config.setdefault("links", []).append({"consumer": consumer, "provider": provider, "service": service})

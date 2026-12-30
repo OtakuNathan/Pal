@@ -767,3 +767,23 @@ def test_scheduled_archive_uses_current_owner_and_original_occurrence(tmp_path):
         assert resolve_archive(tmp_path / "new", item) == target
     with pytest.raises(ValueError, match="identity"):
         resolve_archive(tmp_path, "../conversation-history")
+
+
+def test_private_skill_workflow_reconciles_a_lost_start_receipt(tmp_path):
+    from pal.bunshin.skill_workflows import background_review
+
+    root = tmp_path / "runtime"
+    request = {"id": "a" * 32, "body": "Keep the original manual.\n", "intent": "learn"}
+    started = background_review(BunshinWorkflowService(root), request)
+    assert started == {"status": "running", "workflow_id": "wf_skill_" + request["id"]}
+
+    restored = BunshinWorkflowService(root)
+    assert background_review(restored, request) == started
+    assert background_review(restored, {"id": request["id"]}) == started
+    with pytest.raises(ValueError, match="identity conflict"):
+        background_review(restored, {**request, "body": "Changed after submission."})
+    workflow = restored.repository.snapshots.read_snapshot(AggregateType.WORKFLOW, started["workflow_id"])
+    assert workflow.payload["discard_output"] is True
+    assert workflow.payload["channel_delivery_requested"] is False
+    assert workflow.payload["memory_policy"] == "disabled"
+    assert not BackgroundInbox(root).pending()

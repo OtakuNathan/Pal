@@ -49,7 +49,8 @@ def publish_triage_notice(effects, effect):
         return {}
     snapshots = effects.repository.snapshots
     workflow = snapshots.read_snapshot(AggregateType.WORKFLOW, node.workflow_id)
-    if workflow is None:
+    from pal.bunshin.skill_workflows import is_skill_review
+    if workflow is None or is_skill_review(node.workflow_id, workflow.payload):
         return {}
     task_id = str(workflow.payload.get("task_id") or "")
     task = snapshots.read_snapshot(AggregateType.TASK, task_id) if task_id else None

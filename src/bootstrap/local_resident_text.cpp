@@ -449,6 +449,7 @@ class LocalResidentTextChannel::Impl {
   bool event_retained_ = true;
   bool event_deferred_ = false;
   std::optional<TaskSelection> task_selection_;
+  bool skill_selection_ = false;
   void event_error(int status) noexcept {
     if(!report_.system) report_.system = status;
     stop_admission();
@@ -508,7 +509,11 @@ class LocalResidentTextChannel::Impl {
     if(reply.decision && control_route_) {
       auto code = *reply.decision;
       catalogue_reply(control_route_->route,
-                      code == TaskDecision::accepted
+                      skill_selection_ ? (code == TaskDecision::accepted
+                                              ? control_reply("Skill review action received.")
+                                              : error_reply(code == TaskDecision::refused ? "Invalid or expired Skill review. Reopen with /skill_review."
+                                                                                          : "Review unconfirmed. Check /skill_review."))
+                      : code == TaskDecision::accepted
                           ? control_reply("Bunshin response recorded.")
                           : error_reply(code == TaskDecision::refused ? "Bunshin request is invalid or no longer active."
                                                                       : "Bunshin response unconfirmed. Check task status before retrying."));
@@ -622,6 +627,7 @@ class LocalResidentTextChannel::Impl {
     EventReceiver receiver{event_mailbox_.route()};
     auto runner = flux_foundry::make_runner_view(blueprint, transfer::move(receiver));
     auto selection = claim.empty() ? std::exchange(task_selection_, {}) : std::nullopt;
+    if(selection) skill_selection_ = selection->id.starts_with("task_card_skill_");
     EventJob job{loop_, std::exchange(events_, {}), transfer::move(claim), disposition, transfer::move(selection)};
     job.background = background;
     if(!runner(transfer::move(job))) event_join(flux_foundry::error_t<UserRouteWriteError>{UserRouteWriteError{UV_ENOMEM}});
@@ -1126,6 +1132,15 @@ class LocalResidentTextChannel::Impl {
       if(!plugin_confirmation_.discard()) {
         admission(socket_->deliver(route, std::exchange(value.request_id, {}), error_reply("Plugin confirmation retirement failed.")));
         return;
+      }
+    }
+    if(!value.interaction) {
+      auto* raw = std::get_if<std::string>(&value.envelope.input);
+      if(raw && raw->starts_with("/skill_review") && raw->size() <= 256) {
+        auto command = control::lex_command(*raw);
+        if(command.name == "skill_review" && command.arguments.size() <= 1)
+          value.interaction.emplace(HumanInteractionSelection{
+              "task_card_skill_list", "reopen", command.arguments.empty() ? std::nullopt : std::optional<std::string>{command.arguments.front()}});
       }
     }
     if(value.interaction) return select_interaction(transfer::move(value));

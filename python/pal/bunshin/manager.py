@@ -478,6 +478,16 @@ class BunshinManager:
                     self.workflow_service.repository, self.workflow_service.artifacts, params))
             self._wake_event.set()
             return result
+        if workflow_method == "background_review":
+            from pal.bunshin.skill_workflows import background_review
+            from pal.foundation.workers import run_worker
+            try:
+                result = await run_worker(lambda: background_review(self.workflow_service, params))
+            except (ValueError, KeyError, TypeError, OSError) as exc:
+                return {"status": "failed", "error": str(exc)[:500]}
+            if "body" in params:
+                self._wake_event.set()
+            return result
         if workflow_method == "start_scheduled_run":
             from pal.foundation.workers import run_worker
             try:

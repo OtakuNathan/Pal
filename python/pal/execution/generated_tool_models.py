@@ -766,7 +766,8 @@ ProactiveCapabilitiesProactiveIntrospectionProviderUpdateScheduleInput = _strict
 SkillCapabilitiesSkillIntrospectionProviderAssimilateInput = _strict_model(
     'SkillCapabilitiesSkillIntrospectionProviderAssimilateInput',
     {
-        'source_text': (str, Field(..., description='Text or SKILL.md content to turn into an optional Pal operation manual candidate.')),
+        'file_path': (str, Field(None, description='Local regular UTF-8 file. Prefer this for an existing SKILL.md.')),
+        'source_text': (str, Field(None, description='Text or SKILL.md content to turn into an optional Pal operation manual candidate.')),
         'source_format': (Literal['plain_text', 'skill_md'], Field('plain_text')),
         'intent': (Literal['learn', 'summarize', 'sanitize'], Field('learn')),
         'desired_name': (str, Field(None, description='Optional human-meaningful skill name.')),

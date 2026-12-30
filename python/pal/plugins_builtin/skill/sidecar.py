@@ -1,4 +1,5 @@
 """Private skill attachment. All capabilities share this process."""
+from functools import partial
 import inspect
 import json
 import os
@@ -9,7 +10,12 @@ from pal.plugins_builtin.skill.native_tools import register_service_native_tools
 
 
 def build(root: Path) -> ToolProcess:
-    plugin = ToolProcess("skill", root, register_service_native_tools, transforms={"prepare_skill_candidate": {"output_tokens": 1600, "temperature": 0.1}})
+    owners = []
+    plugin = ToolProcess("skill", root, partial(register_service_native_tools, bind=owners.append),
+                         destinations=("prepare_skill_candidate", "inspect_skill_state"))
+    plugin.peers.required.add("workflows.background.v1")
+    plugin.event_port.marker = b"S"
+    plugin.event_port.started = lambda: owners[0].start(plugin.peers)
 
     async def inject(_peer: str, data: bytes) -> bytes:
         args = json.loads(data)

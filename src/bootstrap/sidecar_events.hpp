@@ -8,7 +8,7 @@
 
 namespace pal::native_v1::bootstrap::sidecar_host {
 using ReadEvent = Once<TaskResponse>;
-using EventRequest = std::function<bool(TaskQuery, TaskResponsePort)>;
+using EventRequest = std::function<bool(bool, TaskQuery, TaskResponsePort)>;
 class EventSource final {
   transport::Socket pulse_;
   EventRequest post_;
@@ -17,13 +17,15 @@ public:
   EventSource(transport::Socket pulse, EventRequest post) : pulse_(transfer::move(pulse)), post_(transfer::move(post)) {}
   int descriptor() const noexcept { return *pulse_; }
   bool begin(TaskQuery job, TaskResponsePort done) noexcept {
-    if(job.claim.empty() && !job.selection) {
+    bool review = job.selection ? job.selection->id.starts_with("task_card_skill_") : job.claim.starts_with("skill:");
+    if(job.claim.empty() && !job.selection && !job.background) {
       char marker;
       ssize_t n;
       do { n = ::recv(*pulse_, &marker, 1, 0); } while(n < 0 && errno == EINTR);
-      if((n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) || n == 0 || (n > 0 && marker != '1')) return false;
+      if((n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) || n == 0 || (n > 0 && marker != '1' && marker != 'S')) return false;
+      review = n > 0 && marker == 'S';
     }
-    return post_(transfer::move(job), transfer::move(done));
+    return post_(review, transfer::move(job), transfer::move(done));
   }
 };
 struct Origins {

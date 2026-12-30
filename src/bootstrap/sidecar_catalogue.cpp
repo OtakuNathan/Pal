@@ -126,7 +126,7 @@ struct LaunchPaths {
     if(physical && (!desc->contains("continuous") || !(*desc)["tools"].empty())) return "invalid channel contract: " + *id;
     if(!settings.is_object()) return "invalid host grant: " + *id;
     bool workflow_memory = false, scheduled_archive = false;
-    if(!physical && !third && desc->contains("tasks")) {
+    if(!physical && !third && *id != "skill" && desc->contains("tasks")) {
       for(auto key : {"workflow_memory", "scheduled_archive"}) {
         auto field = settings.find(key);
         if(field == settings.end()) continue;
@@ -207,7 +207,7 @@ struct LaunchPaths {
     if(!sandbox) cmd.environment.assign({"PATH=" + path, "HOME=" + store, "PAL_PLUGIN_STATE=" + store, "LC_ALL=C.UTF-8"});
     // Only the admitted task owner gets the durable result exchange. It
     // cannot read the rest of the resident's data directory through this mount.
-    if(!physical && !third && desc->contains("tasks")) {
+    if(!physical && !third && *id != "skill" && desc->contains("tasks")) {
       auto inbox = root + "/sidecars/.inbox";
       if(!private_folder(inbox)) return "background receipt directory unavailable";
       struct stat previous{};
@@ -266,7 +266,7 @@ struct LaunchPaths {
     spec.on_request.merge(deferred);
     // Only this installed owner has the Manager's 600 s durable drain.
     // Upgrade the deadline after the transport confirms Shutdown.
-    if(!physical && !third && spec.contract.contains("tasks")) spec.shutdown_timeout = 605000;
+    if(!physical && !third && *id != "skill" && spec.contract.contains("tasks")) spec.shutdown_timeout = 605000;
     return Provider{transfer::move(spec), (third ? "pal.community." : "pal.plugins_builtin.") + *id + ".native_tools",
                     std::exchange(installed.dependencies, {}), !third, installed.enabled};
   }
@@ -570,7 +570,7 @@ Inventory discover(std::string root, LanguageRuntimeOptions runtime, ToolFacetMo
       if(!entry->execution_extension || !result.observations.empty()) return "unexpected observation source";
       result.observations.assign(id);
     }
-    if(candidate.spec.contract.contains("tasks")) {
+    if(candidate.spec.contract.contains("tasks") && candidate.entry != "pal.plugins_builtin.skill.native_tools") {
       if(mount.owned_provider != candidate.entry || !result.tasks.empty()) return "task owner not admitted";
       result.tasks.assign(id);
     }

@@ -155,7 +155,7 @@ def test_installed_core_discovery_vocabulary(tmp_path, arguments):
     ("show checklist plan", "read_checklist"),
     ("mark checklist step done", "complete_checklist_step"),
     ("import skill manual", "prepare_skill_candidate"),
-    ("save skill candidate", "commit_skill_candidate"),
+    ("save skill candidate", "prepare_skill_candidate"),
     ("edit skill manual", "update_skill"),
     ("find skill manuals", "search_skills"),
     ("read skill manual", "read_skill"),

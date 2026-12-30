@@ -101,6 +101,9 @@ class BunshinManagerProvider:
             self.process = None
         return int(process.pid), returncode
 
+    async def background_review(self, request: dict[str, Any]) -> dict[str, Any]:
+        return await self.client.request("background_review", request)
+
     async def start_scheduled_run(self, request: dict[str, Any]) -> dict[str, Any]:
         return await self.client.request("start_scheduled_run", request)
 

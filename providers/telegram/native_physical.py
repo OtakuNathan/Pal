@@ -253,7 +253,9 @@ class NativeTelegramEndpoint(TelegramChannelEndpoint):
             handle = self.build_response_handle(reply_target=self._build_reply_target(
                 chat_id=chat_id, user_id=user_id, message_id=message_id, thread_id=thread))
             accepted = self._offer_selection(handle, "callback:" + correlation, selection)
-            if selection.card.kind.startswith("bunshin_"):
+            if selection.card.kind == "skill_review":
+                await query.answer("Selection received." if accepted else "Selection unconfirmed. Reopen /skill_review.")
+            elif selection.card.kind.startswith("bunshin_"):
                 await query.answer("Selection received." if accepted else "Selection unconfirmed. Check Bunshin task status.")
             elif selection.switch_back:
                 await query.answer("Selection received." if accepted else "Selection unconfirmed. Reopen /model.")
@@ -466,8 +468,13 @@ class TelegramPhysical(NativeEndpointAdapter):
                 if mode not in ("open", "resolve", "memory"):
                     raise TaskRouteRefused("telegram_task_mode_invalid")
                 card = parse_projection("open" if mode == "memory" else mode, projection)
-                if not (card.kind == "memory_candidate_approval" if mode == "memory" else card.kind.startswith("bunshin_")):
+                if not (card.kind == "memory_candidate_approval" if mode == "memory" else card.kind.startswith(("bunshin_", "skill_review"))):
                     raise TaskRouteRefused("telegram_task_kind_invalid")
+                if card.kind in ("skill_review_full", "skill_review_diff"):
+                    name = "SKILL.md" if card.kind == "skill_review_full" else "skill.diff"
+                    attachment = AttachmentSpec(path=name, file_name=name, mime_type="text/plain", caption="")
+                    await self._telegram._send_attachment_async(handle, attachment, pinned=card.details.encode())
+                    return
                 await self._telegram.memory_cards.render(self._telegram, handle, card)
                 return
             path, name, mime, caption, digest = frames[0][3:]

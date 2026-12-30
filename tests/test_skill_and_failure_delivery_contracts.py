@@ -188,7 +188,7 @@ def test_skill_surface_keeps_separate_reads_and_retires_disable(runtime, skill_p
     generation = runtime.registry_generation
     names = {name for name, record in generation.search_records.items() if record['module_id'] == 'skill'}
     assert names == {'inspect_skill_state', 'search_skills', 'read_skill', 'inject_skill',
-                     'prepare_skill_candidate', 'commit_skill_candidate', 'update_skill'}
+                     'prepare_skill_candidate', 'update_skill'}
     assert generation.record_for_alias('disable_skill') is None
     assert 'disable_skill' not in generation.provider_specs
     assert not runtime.execute_tool(new_tool_call(
@@ -237,3 +237,20 @@ def test_disabling_update_reports_file_failure_without_changing_database(runtime
     assert 'skill mirror is unwritable' in result.llm_text
     assert metadata(result)['retry'] == 'reconcile_first'
     assert service.repository.get_skill(skill.skill_id) == before
+
+
+@pytest.mark.parametrize("payload", [
+    {"candidate_id": "pending-review"},
+    {"candidate": {"decision": "accept", "skill": {
+        "skill_id": "bypass", "title": "Unreviewed", "manual_text": "Do something.",
+    }}, "replace": True},
+])
+def test_model_cannot_commit_skill_by_id_or_inline(runtime, skill_provider, payload):
+    generation = runtime.registry_generation
+    assert generation.record_for_alias("commit_skill_candidate") is None
+    assert "op_skill_commit" not in generation.provider_specs
+    for name in ("commit_skill_candidate", "op_skill_commit"):
+        assert not invoke(runtime, name, payload).ok
+        assert not invoke(runtime, "call_tool", {"name": name, "args": payload}).ok
+    assert not invoke(runtime, "update_skill", {"name": "bypass", "patch": {"title": "Unreviewed"}}).ok
+    assert skill_provider.service.repository.get_skill("bypass") is None

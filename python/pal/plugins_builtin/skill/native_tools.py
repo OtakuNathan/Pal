@@ -19,7 +19,8 @@ from pal.execution.native_tool_facet import (
 from pal.foundation import PalV2Database
 from pal.plugins_builtin.native_service_guard import check_service_root
 from pal.plugins_builtin.native_tool_support import FacetRegister, NativeToolMountError, mount_native_tool_provider
-from pal.plugins_builtin.skill.delivery import ResidentSkills, SkillDelivery
+from pal.plugins_builtin.skill.delivery import SkillDelivery
+from pal.plugins_builtin.skill.review import Reviews
 from pal.skill import SkillService
 from pal.skill.capabilities import SkillIntrospectionProvider
 from pal.skill.models import SkillModel
@@ -28,7 +29,7 @@ from pal.skill.repository import SkillRepository
 
 
 NATIVE_SKILL_ALIASES = ("inject_skill", "inspect_skill_state", "read_skill", "search_skills")
-_WRITES = ("prepare_skill_candidate", "commit_skill_candidate", "update_skill")
+_WRITES = ("prepare_skill_candidate", "update_skill")
 
 
 def _deny_approval(descriptor: FacetToolDescriptor, args: dict[str, Any], ctx: dict[str, Any]) -> bool:
@@ -50,13 +51,13 @@ def register_native_tools(
 
 
 def register_service_native_tools(register: FacetRegister, runtime_root: Path,
-                                  set_approval_policy: Callable[[FacetApprovalPolicy], None], *, enabling: bool = False) -> FacetToolSession:
+                                  set_approval_policy: Callable[[FacetApprovalPolicy], None], *, enabling: bool = False, bind=None) -> FacetToolSession:
     check_service_root(runtime_root, "skill", enabling=enabling)
-    return _mount(register, runtime_root, set_approval_policy, writable=True)
+    return _mount(register, runtime_root, set_approval_policy, writable=True, bind=bind)
 
 
 def _mount(register: FacetRegister, runtime_root: Path, set_approval_policy: Callable[[FacetApprovalPolicy], None],
-           *, writable: bool) -> FacetToolSession:
+           *, writable: bool, bind=None) -> FacetToolSession:
     owner = PalV2Database(Path(runtime_root) / "pal.sqlite3", read_only=not writable)
     try:
         # A plugin reload or another runtime can rebind the shared model.
@@ -73,19 +74,27 @@ def _mount(register: FacetRegister, runtime_root: Path, set_approval_policy: Cal
     except BaseException as error:
         owner.close()
         raise NativeToolMountError(f"skill: its table is not readable under {runtime_root}: {error}") from error
+    reviews = None
     try:
         set_approval_policy(_deny_approval)
         delivery = SkillDelivery(repository, owner, runtime_root) if writable else None
 
+        reviews = Reviews(delivery) if delivery else None
+        if bind and reviews:
+            bind(reviews)
+
         def publish(descriptor: FacetToolDescriptor, handler: FacetToolHandler) -> None:
             if descriptor.alias == "inject_skill":
                 descriptor = replace(descriptor, context_purpose="prompt_context")
-            if delivery is not None and descriptor.alias in _WRITES:
-                handler = delivery.wrap(descriptor.alias, handler)
+            if reviews and descriptor.alias == "prepare_skill_candidate":
+                handler = reviews.prepare
+            elif reviews and descriptor.alias == "inspect_skill_state":
+                handler = reviews.inspect(handler)
+            elif delivery is not None and descriptor.alias in _WRITES:
+                handler = delivery.wrap(handler)
             register(descriptor, handler)
 
-        service = (ResidentSkills(repository=delivery, pending_candidates=delivery.pending)
-                   if delivery else SkillService(repository=repository))
+        service = SkillService(repository=delivery or repository)
         provider = SkillIntrospectionProvider(service=service)
         publication = publish_declarations(provider.declared_skills()) if delivery else None
         session = mount_native_tool_provider(
@@ -99,16 +108,20 @@ def _mount(register: FacetRegister, runtime_root: Path, set_approval_policy: Cal
             custody=dict.fromkeys(_WRITES, delivery.custody) if delivery else None,
         )
     except BaseException:
+        if reviews:
+            reviews.close()
         owner.close()
         raise
 
     def close() -> None:
         try:
+            if reviews:
+                reviews.close()
             if session.close is not None:
                 session.close()
         finally:
             owner.close()
 
-    return FacetToolSession(close=close, search_records=session.search_records, publication=publication,
+    return FacetToolSession(close=close, events=reviews.events if reviews and bind else None, search_records=session.search_records, publication=publication,
                             developer_guides=(FacetDeveloperGuide("skill_guide", "Skill Guide", SKILL_GUIDE, 72),),
                             observer=FacetObserver(TOPIC, delivery.declarations.bind) if delivery else None)

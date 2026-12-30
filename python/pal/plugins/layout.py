@@ -20,6 +20,7 @@ DEFAULT_LINKS = (
     ("emotion", "st7789_face", "emotion.renderers.v1"),
     ("emotion", "desktop_avatar_emotion", "emotion.renderers.v1"),
     ("proactive", "bunshin", "workflows.scheduled.v1"),
+    ("skill", "bunshin", "workflows.background.v1"),
     ("dreaming", "proactive", "schedule.silent.v1"),
 )
 

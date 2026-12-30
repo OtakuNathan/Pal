@@ -514,6 +514,17 @@ def test_native_telegram_semantic_ingress_and_fixed_notice(tmp_path, monkeypatch
         assert queue.take_receipt() == (7, 1, 0)
         endpoint.application.bot.send_document.assert_not_awaited()
         from pal.bunshin.task_cards import task_card
+        from unittest.mock import patch
+        for sequence, kind, filename in ((71, "full", "SKILL.md"), (72, "diff", "skill.diff")):
+            content = "手册" * 4000
+            view = dict(interaction_id="task_card_skill_test", interaction_kind="skill_review_" + kind,
+                        text=content, buttons=[], inputs=[], items=[], revision="test", expires_at=None)
+            with patch.object(endpoint, "_send_attachment_async", new_callable=AsyncMock) as send_file:
+                assert queue.submit_task_notice(sequence, scope, target, filename, ("open", json.dumps(view))) == 0
+                assert await queue.render_one(physical.render)
+                assert queue.take_receipt() == (sequence, 0, 1)
+                assert send_file.await_args.args[1].file_name == filename
+                assert send_file.await_args.kwargs["pinned"] == content.encode()
         card = task_card({"event_kind": "clarification_requested", "clarification_id": "private-key",
                           "questions": [{"id": "source", "question": "Where?", "options": [{"label": "Local"}]}]})
         projection, tokens = card.project()

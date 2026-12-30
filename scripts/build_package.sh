@@ -128,6 +128,7 @@ required_wheel_paths=(
   "pal/bunshin/family_templates/software_engineering.toml"
   "pal/bunshin/profile_templates/generic.toml"
   "pal/bunshin/profile_templates/proactive_worker.toml"
+  "pal/bunshin/profile_templates/skill_curator.toml"
   "pal/bunshin/profile_templates/general/architect.toml"
   "pal/bunshin/profile_templates/general/reviewer.toml"
   "pal/bunshin/profile_templates/general/verifier.toml"

@@ -258,6 +258,8 @@ class ToolProcess(Plugin):
             ctx["request_approval"] = request_approval
         if alias in self.transforms and "transform" in data:
             ctx["transform"] = (data["transform"]["ok"], data["transform"]["text"])
+        if "worker_mounted" in data:
+            ctx["worker_mounted"] = data["worker_mounted"]
         if alias in self.destinations and "destinations" in data:
             origin, routes = data["destinations"]
             ctx["turn_destinations"] = (tuple(origin), tuple(tuple(r) for r in routes))

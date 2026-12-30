@@ -30,6 +30,11 @@ class WorkflowPublication(WorkflowEffectContext):
             "CANCELLED",
         }:
             return
+        # The Skill owner polls the immutable result artifact directly. Its
+        # private manual and review must never become an inbox observation.
+        from pal.bunshin.skill_workflows import is_skill_review
+        if is_skill_review(normalized_workflow_id, workflow.payload):
+            return
         if workflow.payload.get("scheduled_run_id") and workflow.payload.get("replacement_workflow_id"):
             return
         scheduled = bool(workflow.payload.get("scheduled_run_id"))

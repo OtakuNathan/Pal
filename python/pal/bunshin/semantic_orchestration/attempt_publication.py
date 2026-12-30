@@ -1,6 +1,7 @@
 from __future__ import annotations
 from pal.bunshin.role_reads import SkillView
-from dataclasses import dataclass
+from pal.bunshin.profiles import SKILL_REVIEW_CAPABILITIES
+from dataclasses import dataclass, replace
 from pal.bunshin.storage.role_assignments import semantic_business_lease
 from pathlib import Path
 from pal.bunshin.artifacts import ContentAddressedArtifactStore
@@ -61,6 +62,10 @@ class AttemptPublication:
             run_id=run_id,
             durable_prompt_reused=durable_prompt_reused,
         )
+        if pack.profile_group == "general" and pack.profile_name == "skill_curator":
+            pack = replace(pack, metadata={**pack.metadata, "skill_review": True, "max_output_tokens": 16384},
+                           allowed_capabilities=[name for name in pack.allowed_capabilities if name in SKILL_REVIEW_CAPABILITIES],
+                           allowed_skills=[], memory_pack={})
         prompt_ref = self.artifacts.put_json(
             pack.to_dict(),
             artifact_type="RolePromptPackArtifact",
@@ -118,6 +123,8 @@ class AttemptPublication:
             raise ValueError(f"unsupported Bunshin role harness: {harness_spec.harness_id!r}")
         # Every role attempt runs as a `pal-native` child process on a private root the Manager built.
         modules = tuple(harness_spec.config.get("tool_providers") or ())
+        if pack.metadata.get("skill_review"):
+            modules = ("pal.execution.native_tools", "pal.bunshin.native_tools")
         skills = None
         if self.skill_view and "pal.plugins_builtin.skill.native_tools" in modules:
             skills = await self.skill_view()
