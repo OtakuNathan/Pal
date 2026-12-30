@@ -214,6 +214,10 @@ sender without consuming the next device's credit.
 
 An offer accepted by the Hub still needs an explicit disposition. Only the
 originating attachment can receive it. Lost replies leave effects unconfirmed.
+On final shutdown the Hub closes admission and sends `Configure` with
+`op=withdraw_events` before draining the transport. A queued claim is refused.
+An unsettled claim already passed to a consumer is uncertain. The producer
+returns `withdrawn` after stopping its pump and settling any crossing offer.
 After confirmed delivery, the background inbox records the public text, a file
 reference or the card summary. Private routing, button tokens and file paths
 stay out of the model text. Existing workflow results keep their original ID.

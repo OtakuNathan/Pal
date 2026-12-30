@@ -316,6 +316,7 @@ class Directory final {
   uv_timer_t timer_{};
   uv_async_t shutdown_{};
   size_t remaining_{};
+  size_t withdrawals_{};
   int cleanup_{};
   std::string activation_error_;
   std::set<std::string> unavailable_;
@@ -356,8 +357,44 @@ class Directory final {
     self->retire();
     uv_close(interop::uv_handle(signal), nullptr);
   }
+  Json withdrawal(std::string const* name, Id attachment) const {
+    Json message{{"op", "withdraw_events"}};
+    for(auto it = loans_by_claim_.cbegin(); it != loans_by_claim_.cend(); ++it) {
+      if(it->second.owner.attachment != attachment || it->second.owner.name != *name) continue;
+      auto queued = [it](TaskNotice const* notice) { return notice->claim == it->first; };
+      bool retained = read_range::any(inputs_.ready.cbegin(), inputs_.ready.cend(), queued) ||
+                      read_range::any(deliveries_.ready.cbegin(), deliveries_.ready.cend(), queued);
+      wire_json::put(&message, "claim", it->second.token);
+      wire_json::put(&message, "disposition", static_cast<unsigned>(retained ? TaskDisposition::refused : TaskDisposition::uncertain));
+      break;
+    }
+    return message;
+  }
   void retire() noexcept {
     uv_timer_stop(&timer_);
+    // Close admission first. Keep Portal and peer links alive until each
+    // producer releases its last claim, including a crossing PostEvent.
+    deliveries_.wake.reset();
+    inputs_.wake.reset();
+    ++withdrawals_; // A refused request may complete inline during enumeration.
+    for(auto it = sessions_.begin(); it != sessions_.end(); ++it) {
+      auto grant = installation_.grants.find(it->first);
+      if(grant == installation_.grants.end() || !grant->second.spec.contract.contains("post_events") || !it->second->active()) continue;
+      ++withdrawals_;
+      auto request = withdrawal(&it->first, it->second->attachment());
+      it->second->request<sidecar::Configure>(request.dump(), 3000, transport::ResponsePort{[self = access_, name = it->first](transport::Response result) {
+                                                auto* ack = std::get_if<sidecar::Receipt>(&result);
+                                                if(!ack || !ack->accepted || ack->body != "withdrawn") {
+                                                  self->owner_->cleanup_ = UV_EPROTO;
+                                                  stdio::line(stderr, {"plugin ", name.c_str(), " event withdrawal unconfirmed"});
+                                                }
+                                                self->owner_->withdrawn();
+                                              }});
+    }
+    withdrawn();
+  }
+  void withdrawn() noexcept {
+    if(--withdrawals_) return;
     links_.clear();
     observing_.clear();
     remaining_ = sessions_.size();

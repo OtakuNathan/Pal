@@ -52,6 +52,8 @@ class EventPort:
         self.loop.add_reader(self.reader, self._notify)
 
     def _notify(self):
+        if self.wake is None or self.pump is not None:
+            return
         self.loop.remove_reader(self.reader)
         self.pump = self.loop.create_task(self._publish())
         self.pump.add_done_callback(self._finished)
@@ -72,7 +74,7 @@ class EventPort:
 
     async def _publish(self):
         packet = None
-        while True:
+        while self.wake is not None:
             if packet is None:
                 packet = self.tasks.poll(True) if self.tasks and self.tasks.poll else self.port.take()
             if type(packet) is int:
@@ -93,6 +95,30 @@ class EventPort:
             else:
                 packet = await self.settled
             self.pending = self.settled = None
+
+        # An accepted part can yield the next private claim synchronously.
+        # It never crossed Portal and must be handed back as unsubmitted.
+        if packet is not None and type(packet) is not int:
+            packet = self.port.settle(packet[0], 2)
+        if packet is not None and (type(packet) is not int or packet not in (0, 1, 2, 4)):
+            raise RuntimeError("Device event withdrawal failed")
+
+    async def withdraw(self, request):
+        if self.wake is None:
+            raise ValueError("No event outlet")
+        if "claim" in request:
+            if request.get("disposition") not in (2, 3):
+                raise ValueError("Withdrawal cannot acknowledge delivery")
+            self.dispatch(dict(request, op="settle"))
+        elif "disposition" in request:
+            raise ValueError("Missing withdrawal claim")
+        self.loop.remove_reader(self.reader)
+        self.wake = None
+        if self.pump is not None:
+            # A crossing offer still needs its own admission response.
+            async with asyncio.timeout(2):
+                await asyncio.shield(self.pump)
+            self.pump = None
 
     def idle(self):
         return self.pump is None

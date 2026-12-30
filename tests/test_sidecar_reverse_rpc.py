@@ -41,3 +41,55 @@ def test_reverse_event_ack_and_framing():
         assert peers.idle()
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("disposition", [2, 3, None])
+def test_withdraw_stops_event_admission_and_returns_the_last_claim(disposition):
+    import socket
+    from pal.plugins.event_sidecar import EventPort
+
+    async def exercise(reader):
+        posted = asyncio.Event()
+        response = asyncio.get_running_loop().create_future()
+        settlements = []
+
+        class Device:
+            descriptor = reader.fileno()
+            poll = receipt = None
+
+            def take(self):
+                assert not posted.is_set()
+                return ("claim", "event")
+
+            async def post_event(self, payload):
+                posted.set()
+                return await response
+
+            def settle(self, token, result):
+                settlements.append((token, result))
+                return 1
+
+        device = Device()
+        port = EventPort(device)
+        port.connect(device)
+        port._notify()
+        await posted.wait()
+        if disposition is None:
+            withdrawal = asyncio.create_task(port.withdraw({}))
+            await asyncio.sleep(0)
+            assert not withdrawal.done()
+            response.set_result(False)
+            await withdrawal
+        else:
+            response.set_result(True)
+            for invalid in (dict(claim="other", disposition=2), dict(claim="claim", disposition=1)):
+                with pytest.raises(ValueError):
+                    await port.withdraw(invalid)
+            await port.withdraw(dict(claim="claim", disposition=disposition))
+        port._notify()
+        assert port.idle() and settlements == [("claim", disposition or 2)]
+        port.close()
+
+    reader, writer = socket.socketpair()
+    with reader, writer:
+        asyncio.run(exercise(reader))

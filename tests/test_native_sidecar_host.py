@@ -690,6 +690,8 @@ class Producer(Plugin):
         assert await self.peers.post_event(json.dumps(body).encode())
     async def operate(self, method, body):
         if method == rpc.Configure:
+            if json.loads(body)["op"] == "withdraw_events":
+                return b"withdrawn"
             asyncio.get_running_loop().call_later(.25, lambda: asyncio.create_task(self.publish()))
             return b""
         if method == rpc.Task:

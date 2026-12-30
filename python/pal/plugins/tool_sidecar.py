@@ -372,6 +372,9 @@ class ToolProcess(Plugin):
     async def operate(self, method: int, body: bytes) -> bytes | None:
         if method == rpc.Configure and self.event_port is not None:
             config = json.loads(body)
+            if config["op"] == "withdraw_events":
+                await self.event_port.withdraw(config)
+                return b"withdrawn"
             if config["op"] == "events":
                 self.event_port.connect(self.peers)
                 return b""
