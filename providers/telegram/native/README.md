@@ -65,9 +65,20 @@ Never run two pollers with the same credential.
 
 ## Semantics and limits
 
-* One endpoint per process. Polling preserves backlog. Local ingress completion
-  advances the next offset. A crash before Telegram confirms it can replay an
-  update. Ambiguous outbound sends are reported as failed without automatic retry.
+* One endpoint per process. When both peers negotiate `ingress_ack`, the
+  resident validates each input and queues it before acknowledging its request
+  ID and route token. The provider waits for that receipt before reacting with
+  👀, advancing the poll offset or committing relay acceptance. With no receipt
+  for five minutes the provider exits. Legacy peers only confirm a socket write.
+* The resident keeps the last admitted polling cursor in memory per endpoint.
+  A new poller skips only an exact replay for the same verified bot. Queued
+  inputs resume with their original targets after binding checks. Resident
+  crashes can still lose queued messages or replay an unconfirmed update.
+  Relay journal entries with uncertain delivery remain on hold for review.
+* Physical receipt failure isolates the transport and retires the child.
+  A surviving local socket allows remount after 1, 5 and 30 seconds. After
+  exhaustion, inspect the endpoint and reload the plugin manually. Outbound
+  delivery with a missing receipt remains uncertain and is never auto-retried.
 * Routes include chat, topic and actor. Only user and chat/user bindings supply
   a default destination. Sleep and cache notices retain the observed route.
   Buttons are scoped to one message and mount. Reopen menus after replacement.

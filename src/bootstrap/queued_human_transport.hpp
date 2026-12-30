@@ -1,5 +1,6 @@
 #pragma once
 #include "local_socket.hpp"
+#include <deque>
 #include "../include/pal_native/port.hpp"
 
 namespace pal::native_v1::bootstrap {
@@ -91,6 +92,8 @@ class HumanQueuePort {
     QueueRouteSnapshot (*route_snapshot)(Self*, QueueRouteKey) noexcept;
     LocalDeliveryCode (*submit)(Self*, QueuedHumanPresentation) noexcept;
     QueuedHumanDelivery (*take_receipt)(Self*) noexcept;
+    bool (*accept_input)(Self*, QueuedHumanInput const*) noexcept;
+    void (*isolate)(Self*, std::deque<QueuedHumanInput>*) noexcept;
     bool (*close)(Self*) noexcept;
     void (*destroy)(Self*) noexcept;
   };
@@ -118,6 +121,15 @@ class HumanQueuePort {
             .route_snapshot = Box::template method<&Impl::route_snapshot>(),
             .submit = Box::template method<&Impl::submit>(),
             .take_receipt = Box::template method<&Impl::take_receipt>(),
+            .accept_input =
+                [](Self* self, QueuedHumanInput const* input) noexcept {
+                  if constexpr(requires { &Impl::accept_input; }) return Box::get(self)->accept_input(input);
+                  else return true;
+                },
+            .isolate =
+                [](Self* self, std::deque<QueuedHumanInput>* inputs) noexcept {
+                  if constexpr(requires { &Impl::isolate; }) Box::get(self)->isolate(inputs);
+                },
             .close = Box::template method<&Impl::close>(),
             .destroy = Box::destroy};
   }
@@ -144,6 +156,8 @@ public:
   QueueRouteSnapshot route_snapshot(QueueRouteKey request) noexcept { return ops_->route_snapshot(this, transfer::move(request)); }
   LocalDeliveryCode submit(QueuedHumanPresentation value) noexcept { return ops_->submit(this, transfer::move(value)); }
   QueuedHumanDelivery take_receipt() noexcept { return ops_->take_receipt(this); }
+  bool accept_input(QueuedHumanInput const* input) noexcept { return ops_->accept_input(this, input); }
+  void isolate(std::deque<QueuedHumanInput>* inputs) noexcept { ops_->isolate(this, inputs); }
   bool close() noexcept { return ops_->close(this); }
 };
 // Construction is on the resident lane; the queue port and its native

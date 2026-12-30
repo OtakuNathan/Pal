@@ -269,14 +269,28 @@ local buffering, and refusals may finish in any order. Portal stream frames
 still use consecutive serial numbers. The resident matches tickets within
 the mount's bounded ledger and checks each reported extent independently.
 An early terminal receipt waits only for the preview on that same route.
-Later receipts never extend an earlier ticket's deadline.
+Each queued delivery has five minutes to return its receipt. Later receipts
+never extend an earlier ticket's deadline. Individual network operations
+retain their provider-specific deadlines.
 
 Unknown, duplicate, malformed or expired receipts invalidate the affected
 queue. Preserve known results and report unresolved effects as uncertain.
 Do not replay them automatically. With an available local recovery socket,
-the hub isolates the queue until provider reload. Reload creates a new route
-namespace. Without a recovery socket, the listener failure remains fatal.
-Physical cleanup failures are still reported.
+the hub isolates the queue. The process owner revokes the attachment,
+terminates the broken process and joins it before reuse. The hub attempts
+a fresh mount after 1, 5 and 30 seconds. A stable five-minute run resets
+the budget. Exhaustion leaves the provider isolated for manual reload.
+Each replacement gets a new route namespace. Without a recovery socket,
+the listener failure remains fatal. Physical cleanup failures are reported.
+
+When the provider echoes `ingress_ack: true` at open, each input waits for
+a Deliver operation named `ingress_ack` carrying the exact request ID and
+route token. This proves validation and admission into the resident queue
+only. The resident can return queued inputs' route bindings in
+`resume_inputs` on replacement. Providers must validate the targets before
+accepting them. An optional opaque `cursor` (up to 128 bytes) identifies
+the last admitted input as `admitted_cursor` on reopen. No durable queue
+or exactly-once external effects are implied.
 
 ### Active Message Contract
 

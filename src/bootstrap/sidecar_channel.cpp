@@ -119,6 +119,11 @@ std::optional<QueuedHumanInput> ingress(Json row) {
   return item;
 }
 class Queue final {
+  ChannelRecovery* recovery_;
+  std::string endpoint_;
+  Id restored_{};
+  std::string cursor_;
+  bool ack_{};
   DevicePost post_;
   LanguageRuntimeOptions runtime_;
   std::string ticket_, generation_, name_, auth_;
@@ -140,6 +145,11 @@ class Queue final {
       auto* target = &row["target"];
       if(!input || (!target->is_null() && !target->is_string()) || arrivals_.size() >= 128 || targets_.size() >= 256) return false;
       if(target->is_string() && !targets_.emplace(input->request, std::pair{input->route_token, target->get<std::string>()}).second) return false;
+      if(ack_ && row.contains("cursor")) {
+        if(!cursor_.empty() || !row["cursor"].is_string() || !arrivals_.empty()) return false;
+        cursor_.assign(row["cursor"].get<std::string>());
+        if(cursor_.empty() || cursor_.size() > 128) return false;
+      }
       arrivals_.push_back(*transfer::move(input));
       return true;
     }
@@ -183,6 +193,7 @@ class Queue final {
        !info["activity"].is_boolean() || !info.contains("auth") || !info["auth"].is_string())
       return false;
     if(!info["echo"].get<bool>()) echo_.reset();
+    ack_ = info.contains("ingress_ack") && info["ingress_ack"] == true;
     activity_ = info["activity"].get<bool>();
     auth_.assign(info["auth"].get<std::string>());
     auto const* flags = &info["flags"];
@@ -208,9 +219,9 @@ class Queue final {
   }
 
 public:
-  Queue(DevicePost post, LanguageRuntimeOptions runtime, std::string ticket, channel::CommandMenu menu, ChannelGeneration gen)
-      : post_(transfer::move(post)), runtime_(transfer::move(runtime)), ticket_(transfer::move(ticket)), generation_(transfer::move(gen).first_ticket),
-        name_(key(&generation_)), menu_(transfer::move(menu)) {}
+  Queue(DevicePost post, LanguageRuntimeOptions runtime, std::string ticket, channel::CommandMenu menu, ChannelGeneration gen, ChannelRecovery* recovery)
+      : recovery_(recovery), post_(transfer::move(post)), runtime_(transfer::move(runtime)), ticket_(transfer::move(ticket)),
+        generation_(transfer::move(gen).first_ticket), name_(key(&generation_)), menu_(transfer::move(menu)) {}
   ~Queue() {
     if(attempted_ && !close()) std::fputs("physical queue release failed\n", stderr);
   }
@@ -239,13 +250,66 @@ public:
                     {"menu", entries(&menu_)},
                     {"record", std::exchange(row->row, {})},
                     {"bindings", std::exchange(row->bindings, {})}};
+    endpoint_.assign(endpoint.endpoint);
+    wire_json::put(&request, "ingress_ack", true);
+    auto cursor = recovery_->admitted.find(endpoint_);
+    if(cursor != recovery_->admitted.end()) wire_json::put(&request, "admitted_cursor", cursor->second);
+    auto prior = recovery_->inbox.find(endpoint_);
+    if(prior != recovery_->inbox.end()) {
+      auto routes = Json::array();
+      for(auto i = prior->second.messages.begin(); i != prior->second.messages.end(); ++i) {
+        auto target = prior->second.targets.find(i->request);
+        if(target == prior->second.targets.end()) return false;
+        routes.push_back(Json::array({i->actor, i->request, i->route_token, target->second.second}));
+        restored_ = i->route_token;
+      }
+      wire_json::put(&request, "resume_inputs", transfer::move(routes));
+    }
     attempted_ = true;
     auto result = lifecycle_request(&post_, {name_, sidecar::Configure::id, request.dump(), std::get<Declaration>(transfer::move(launch)),
                                              incoming.child.take(), signals.child.take(), link_});
-    if(!result) return false;
+    if(!result) {
+      isolate(nullptr);
+      return false;
+    }
     stream_.reset(incoming.host.take());
     echo_.reset(signals.host.take());
-    return configure(std::exchange(*result, {}));
+    if(!configure(std::exchange(*result, {}))) return false;
+    if(prior != recovery_->inbox.end()) {
+      if(!ack_) return false;
+      auto* messages = &prior->second.messages;
+      while(!messages->empty()) {
+        arrivals_.push_back(std::exchange(messages->front(), {}));
+        messages->pop_front();
+      }
+      targets_.merge(prior->second.targets);
+      recovery_->inbox.erase(prior);
+    }
+    return true;
+  }
+  bool accept_input(QueuedHumanInput const* input) noexcept {
+    if(!ack_ || input->route_token <= restored_) return true;
+    if(!cursor_.empty()) recovery_->admitted[endpoint_].assign(std::exchange(cursor_, {}));
+    return send("ingress_ack", Json::array({input->request, input->route_token})) == LocalDeliveryCode::ok;
+  }
+  void isolate(std::deque<QueuedHumanInput>* inputs) noexcept {
+    if(ack_ && inputs && !inputs->empty()) {
+      auto* retained = &recovery_->inbox[endpoint_];
+      while(!inputs->empty()) {
+        retained->messages.push_back(std::exchange(inputs->front(), {}));
+        inputs->pop_front();
+      }
+      for(auto i = retained->messages.begin(); i != retained->messages.end(); ++i) {
+        auto target = targets_.extract(i->request);
+        if(target) retained->targets.insert(transfer::move(target));
+      }
+    }
+    if(recovery_->isolated.insert(generation_).second && !post_({name_, 0, "isolate"}, DeviceDone{[](Reply result) {
+                                                                  if(!result) std::fputs("channel isolation not confirmed\n", stderr);
+                                                                }}))
+      std::fputs("channel isolation submission failed\n", stderr);
+    stream_.reset();
+    echo_.reset();
   }
   bool framed_ingress() const noexcept { return true; }
   bool receive_ready() noexcept {
@@ -315,6 +379,7 @@ public:
   LocalDeliveryCode submit_sleep_notice(QueuedSleepNotice v) noexcept { return send("sleep", Json::array({v.ticket, v.request, v.reply_target})); }
   bool close() noexcept {
     if(!std::exchange(attempted_, false)) return true;
+    if(recovery_->isolated.contains(generation_)) return true;
     auto value = lifecycle_request(&post_, {name_, sidecar::Configure::id, Json{{"op", "close"}, {"ticket", ticket_}}.dump()});
     stream_.reset();
     echo_.reset();
@@ -323,9 +388,9 @@ public:
 };
 }
 port::Owner<HumanQueuePort> channel_port(DevicePost post, LanguageRuntimeOptions runtime, std::string ticket, channel::CommandMenu menu,
-                                         ChannelGeneration generation) noexcept {
+                                         ChannelGeneration generation, ChannelRecovery* recovery) noexcept {
   return port::create<HumanQueuePort, Queue>(transfer::move(post), transfer::move(runtime), transfer::move(ticket), transfer::move(menu),
-                                             transfer::move(generation));
+                                             transfer::move(generation), recovery);
 }
 bool channel_menu(DevicePost post, ChannelGeneration generation, channel::CommandMenu menu) noexcept {
   auto receipt = lifecycle_request(

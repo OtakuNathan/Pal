@@ -28,6 +28,40 @@ def test_cpp_memory_paging(tmp_path, provider, request, mode):
     _exercise(tmp_path, provider, mode, request)
 
 
+@pytest.mark.parametrize("mode", ["recover", "recover_transient"])
+def test_physical_recovery(tmp_path, provider, request, mode):
+    actual = _exercise(tmp_path, provider, mode, request, capture=True)
+    assert actual["rc"] == 0, actual["stderr"]
+    assert "channel restored provider=telegram" in actual["stderr"], actual
+    assert actual["methods"].count("getMe") == (3 if mode == "recover_transient" else 2)
+    assert len(actual["inputs"]) == 1
+    assert len(actual["sends"]) >= 2
+    assert actual["offsets"][:6] == [0, 0, 2, 3, 0, 4]
+
+
+@pytest.mark.skipif(os.environ.get("PAL_TEST_STALLED_TELEGRAM") != "1", reason="real five-minute watchdog, Linux only")
+def test_stalled_sidecar(tmp_path, provider, request):
+    actual = _exercise(tmp_path, provider, "recover_stalled", request, capture=True)
+    assert actual["rc"] == 0, actual
+    assert "receipt_deadline" in actual["stderr"], actual
+    assert "channel restored provider=telegram" in actual["stderr"], actual
+    assert actual["methods"].count("getMe") == 2
+    assert actual["rounds"] == 1
+    # The unconfirmed reply is followed by /status and /quit on the new mount.
+    first, status, closing = actual["sends"]
+    assert first["rich_message"]["markdown"] == "answer 1"
+    assert "Pal status" in status["text"]
+    assert closing["rich_message"]["markdown"] == "Closing native dialogue."
+
+
+def test_recovery_exhaustion_keeps_local_socket(tmp_path, provider, request):
+    actual = _exercise(tmp_path, provider, "recover_exhaust", request, capture=True)
+    assert actual["rc"] == 0, actual
+    assert "exhausted=" in actual["stderr"], actual
+    assert actual["methods"].count("getMe") == 4
+    assert actual["rounds"] == 1
+
+
 def _exercise(tmp_path, provider, mode, request, *, python=False, capture=False, relay_port=None):
     decision = mode in ("approve", "deny", "cleanup_failure", "cleanup_exhausted")
     photo = mode in ("photo", "photo_ok")
@@ -90,6 +124,11 @@ console.log(hello);
         request.addfinalizer(model.shutdown)
     db = _seed(root, url)
     _endpoint_row(db)
+    if mode.startswith("recover"):
+        with sqlite3.connect(db) as c:
+            c.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                      ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0,
+                       0, "{}", "{}", "created", "original", None))
     review = mode.startswith("review")
     actions = (["Edit", "Title", None] if mode == "review_edit" else []) + [
         "Reject", "Review c1", "Reject", "Finish without saving",
@@ -194,6 +233,17 @@ def register_native_tools(register, root, set_approval_policy):
             description = "fixture error"
             if self.path.endswith("/getMe"):
                 result = {"is_bot": True, "id": 765, "first_name": "Pal", "username": "fixture_bot"}
+                if mode == "recover_exhaust" and methods.count("getMe") >= 2:
+                    status = 502
+                    if methods.count("getMe") == 4:
+                        def local_shutdown():
+                            import asyncio
+                            from pal.socket_client import send_message
+                            asyncio.run(send_message(root / "pal.sock", "/status"))
+                            asyncio.run(send_message(root / "pal.sock", "/quit"))
+                        threading.Timer(2, local_shutdown).start()
+                if mode == "recover_transient" and methods.count("getMe") == 2:
+                    status=502
                 if mode == "auth":
                     status = 401
             elif self.path.endswith("/getUpdates"):
@@ -204,6 +254,9 @@ def register_native_tools(register, root, set_approval_policy):
                     status = 502
                 elif req["timeout"] and req["offset"] <= (4 + len(actions) if review else 7 if panel or decision else 4):
                     i = max(1, req["offset"])
+                    if mode.startswith("recover"):
+                        # Like Telegram, retain the highest confirmed offset across pollers.
+                        i = max(i, max(offsets))
                     if i > 2:
                         finished.wait(4)
                     result = [{"update_id": i, "message": {
@@ -317,6 +370,13 @@ def register_native_tools(register, root, set_approval_policy):
                     assert "rich_message" not in req
                 if "alpha" in req.get("text", ""):
                     progress.set()
+                if mode == "recover_stalled" and not sends:
+                    # Match only the executable copied into this private fixture.
+                    import signal
+                    children = [p for p in Path("/proc").glob("[0-9]*/exe")
+                                if p.resolve() == target / "sidecar"]
+                    assert len(children) == 1
+                    os.kill(int(children[0].parent.name), signal.SIGSTOP)
                 sends.append(req)
                 if mode == "parse_error" and len(sends) == 1:
                     status = 400
@@ -334,6 +394,9 @@ def register_native_tools(register, root, set_approval_policy):
             else:
                 self.send_error(404)
                 return
+            if mode in ("recover", "recover_transient", "recover_exhaust") and method == "getUpdates" and offsets == [0, 0, 2, 3]:
+                # An invalid update breaks the physical stream after the first reply.
+                result[0]["update_id"] = 0
             if method == "getUpdates" and result:
                 update = result[0]
                 obj = update.get("callback_query", update)
@@ -404,7 +467,7 @@ def register_native_tools(register, root, set_approval_policy):
         if document or decision or mode in ("display", "active"):
             args.append("--enable-tools")
         try:
-            process = subprocess.run(args, capture_output=True, text=True, timeout=20 if python else 13, env=_edge_environment())
+            process = subprocess.run(args, capture_output=True, text=True, timeout={"recover_stalled": 330, "recover_exhaust": 55}.get(mode, 20 if python else 15), env=_edge_environment())
         except subprocess.TimeoutExpired as error:
             pytest.fail(str((error.stdout, error.stderr, offsets[:12], sends[:4])))
         finally:
@@ -423,7 +486,7 @@ def register_native_tools(register, root, set_approval_policy):
         return
     if capture:
         calls = root / "sidecars/consent_fixture/calls"
-        return dict(rc=process.returncode, stderr=process.stderr[-800:], methods=methods[:50],
+        return dict(rc=process.returncode, stderr=process.stderr[-4000:] if mode.startswith("recover") else process.stderr[-800:], methods=methods[:50],
                     offsets=offsets[:12], edits=edits, silent=silent, sends=sends, menus=menus, markers=markers, answers=answers,
                     effects=calls.read_text() if calls.exists() else "", downloads=len(downloads),
                     rounds=len(seen), typing=typing.is_set(), progress=progress.is_set(),

@@ -20,7 +20,7 @@ ObservationPayload endpoint(channel::HubObservation view, std::string name, std:
   if(view.code != channel::HubCode::ok) return ObservationFailure{"channel_unavailable", "Channel owner unavailable", static_cast<int>(view.code)};
   if(view.rows.empty()) return ObservationRejected{"unknown_target", "Unknown endpoint name. Use list_channel_endpoints to find a published endpoint."};
   auto row = view.rows.cbegin();
-  if(view.rows.size() != 1 || row->id != name || !row->details || !row->published || !row->attached)
+  if(view.rows.size() != 1 || row->id != name || !row->details || ((!row->published || !row->attached) && !row->details->isolated))
     return ObservationFailure{"channel_unavailable", "Endpoint publication changed"};
   auto* detail = &row->details.value();
   auto state = detail->lifecycle;
@@ -29,6 +29,11 @@ ObservationPayload endpoint(channel::HubObservation view, std::string name, std:
            {"provider_id", row->provider},         {"physical_present", state.physical},
            {"transport_present", state.transport}, {"published", state.published},
            {"publish_when_ready", state.intent},   {"last_error", detail->diagnostic_present ? "Hub diagnostic present" : ""}};
+  if(!detail->recovery_error.empty()) {
+    wire_json::put(&hub, "recovery_attempts", detail->attempts);
+    wire_json::put(&hub, "last_error", detail->recovery_error);
+    if(detail->isolated) wire_json::put(&hub, "lifecycle_state", detail->exhausted ? "isolated" : "recovering");
+  }
   Json value{{"endpoint_id", name},
              {"provider_id", row->provider},
              {"enabled", row->attached && row->accepts},

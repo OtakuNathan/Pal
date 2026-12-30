@@ -122,7 +122,7 @@ public:
   // A broken authenticated connection is an unexpected exit. Do not
   // manufacture a Stop event or erase its recovery history.
   [[nodiscard]] int disconnect(Number generation) noexcept {
-    if(!process_ || !process_->join || process_->generation != generation || !admits(generation)) return UV_EINVAL;
+    if(!process_ || !process_->join || process_->generation != generation || (!admits(generation) && lifetime_.state() != service::S::Starting)) return UV_EINVAL;
     return uv_process_kill(process_.get(), SIGKILL);
   }
   [[nodiscard]] Step exited(Number generation, Number now) noexcept {

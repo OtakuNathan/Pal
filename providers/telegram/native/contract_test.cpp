@@ -43,6 +43,27 @@ int main() {
   m.binding = "chat_user:-100:200";
   CHECK(capabilities("fixture", "chat:-100")["flags"].size() == 9);
   auto target = destination(m.endpoint, "-100", "200", "5", "7").dump();
+  {
+    Mount q(Socket{}, Socket{});
+    q.endpoint = m.endpoint;
+    q.binding = m.binding;
+    q.link = 12;
+    q.ingress_ack = true;
+    q.bot_id = 765;
+    CHECK(q.emit({{"input",Json::array({"-100:7:200","req",4u,"hi"})},{"target",target}}));
+    CHECK(q.pending_input && q.marker);
+    CHECK(!q.deliver({{"op","ingress_ack"},{"data",Json::array({"req",5u})}}));
+    CHECK(!q.deliver({{"op","ingress_ack"},{"data",Json::array({"other",4u})}}));
+    CHECK(q.pending_input && q.deliver({{"op","ingress_ack"},{"data",Json::array({"req",4u})}}));
+    CHECK(!q.pending_input && !q.deliver({{"op","ingress_ack"},{"data",Json::array({"req",4u})}}));
+    CHECK(!q.resume_inputs(Json::array({Json::array({"-100:8:200","req",4u,target})})));
+    CHECK(q.resume_inputs(Json::array({Json::array({"-100:7:200","req",4u,target})})));
+    CHECK(q.routes.size()==1 && q.token==4);
+    q.admitted_cursor="765/42";
+    CHECK(q.poll.fetch());
+    CHECK(q.pull({{"ok",true},{"result",Json::array({Json{{"update_id",42u}}})}}));
+    CHECK(q.poll.offering() && !q.pending_input && q.poll.enqueued() && q.poll.offset()==43);
+  }
   Json task =
       Json::array({1u, "fixture:-100:7:200", target, "notice-1", "done"});
   {

@@ -14,6 +14,7 @@
 #include <set>
 #include <deque>
 #include "local_socket.hpp"
+#include "../config/plugin_service.hpp"
 #include "../history/l3_provider_id.hpp"
 #include "dialogue_ingress.hpp"
 #include "../control/command_lexer.hpp"
@@ -1483,6 +1484,87 @@ class LocalHumanSocket::Impl {
     std::string failure{};
   };
   std::optional<ProviderChange> changing_;
+  // Recovery is scoped to the physical provider, including all its endpoints.
+  // Reuse the verified plugin retry budget. A successful process handshake
+  // alone does not make a channel ready.
+  struct Recovery {
+    config::plugin_service::Lifetime life;
+    std::uint64_t due{}, attempts{};
+    std::string diagnostic;
+  };
+  std::map<std::string, Recovery> recovery_;
+  uv_timer_t* retry_timer_{};
+  void arm_recovery() {
+    std::uint64_t due = UINT64_MAX;
+    for(auto i = recovery_.begin(); i != recovery_.end(); ++i)
+      if(i->second.due) due = std::min(due, i->second.due);
+    if(due == UINT64_MAX) return;
+    if(!retry_timer_) {
+      auto timer = std::make_unique<uv_timer_t>();
+      if(uv_timer_init(loop_, timer.get())) {
+        std::fputs("channel recovery timer unavailable\n", stderr);
+        return;
+      }
+      retry_timer_ = timer.release();
+      uv_handle_set_data(interop::uv_handle(retry_timer_), this);
+    }
+    auto now = uv_now(loop_);
+    if(uv_timer_start(
+           retry_timer_,
+           [](uv_timer_t* t) {
+             auto* self = static_cast<Impl*>(t->data);
+             if(self->close_wake_) self->close_wake_();
+           },
+           due > now ? due - now : 1, 0))
+      std::fputs("channel recovery scheduling failed\n", stderr);
+  }
+  void lost(std::string id) {
+    namespace svc = config::plugin_service;
+    if(!close_wake_ || cleanup_failed_.contains(id)) return;
+    auto* entry = &recovery_[id];
+    auto* life = &entry->life;
+    auto now = uv_now(loop_);
+    if(life->state() == svc::S::Dormant) {
+      auto initial = life->launch();
+      if(life->authenticated(initial.generation, now).action != svc::Action::available) return;
+    }
+    if(life->state() != svc::S::Ready && life->state() != svc::S::Starting) return;
+    auto step = life->exited(life->generation(), now);
+    if(step.delay_ms == 1000) entry->attempts = 0;
+    if(entry->diagnostic.empty()) entry->diagnostic.assign("physical receipt failure");
+    entry->due = step.action == svc::Action::delay ? now + step.delay_ms : 0;
+    stdio::line(stderr, {"channel recovery provider=", id.c_str(), " generation=", std::to_string(step.generation),
+                         entry->due ? " retry_ms=" : " exhausted=", std::to_string(step.delay_ms)});
+    arm_recovery();
+  }
+  void recover_due() {
+    namespace svc = config::plugin_service;
+    auto now = uv_now(loop_);
+    for(auto i = recovery_.begin(); i != recovery_.end(); ++i) {
+      auto* entry = &i->second;
+      if(!entry->due || entry->due > now) continue;
+      auto id = i->first;
+      entry->due = 0;
+      auto step = entry->life.retry(entry->life.generation(), now);
+      if(step.action != svc::Action::spawn) {
+        std::fputs("channel recovery retry refused\n", stderr);
+        continue;
+      }
+      ++entry->attempts;
+      change_provider(id, ToolPluginAction::reload, [this, id, gen = step.generation](ToolPluginReceipt result) {
+        auto current = recovery_.find(id);
+        if(current == recovery_.end() || current->second.life.generation() != gen) return;
+        if(!result.ok || !result.attached) {
+          stdio::line(stderr, {"channel recovery failed provider=", id.c_str(), " reason=", result.diagnostic.c_str()});
+          current->second.diagnostic.assign(result.diagnostic);
+          lost(id);
+        } else if(current->second.life.authenticated(gen, uv_now(loop_)).action == svc::Action::available)
+          stdio::line(stderr, {"channel restored provider=", id.c_str(), " revision=", std::to_string(result.generation)});
+      });
+      break;
+    }
+    arm_recovery();
+  }
   std::map<std::string, std::uint64_t> revisions_;
   std::set<std::string> cleanup_failed_, inactive_providers_;
   std::function<void()> close_wake_;
@@ -1661,6 +1743,7 @@ public:
           });
           if(recovery && slot->transport->fence(true) == IngressFence::ready) {
             slot->isolated = true;
+            if(slot->declaration) lost(slot->declaration->provider);
             stdio::line(stderr, {"native channel isolated kind=", slot->kind.c_str(), " reason=receipt_failure; reload provider"});
             continue;
           }
@@ -1813,6 +1896,7 @@ public:
     if(close_wake_) close_wake_();
   }
   bool poll_provider_change() {
+    if(!changing_ && !factory_retired_) recover_due();
     if(!changing_) return true;
     auto* change = &*changing_;
     for(auto index : change->members) {
@@ -1964,6 +2048,8 @@ public:
       return refuse("Channel startup preferences require a separate configuration transaction");
     if((active && action == ToolPluginAction::attach) || (!active && action == ToolPluginAction::detach))
       return done({true, false, false, active, revision, {}});
+    auto attempt = recovery_.find(id);
+    if(attempt != recovery_.end() && attempt->second.life.state() != config::plugin_service::S::Starting) recovery_.erase(attempt);
     bool reconnect = action != ToolPluginAction::detach;
     if(reconnect && next_route_slot_ + members.size() > (std::uint64_t{1} << (64 - human_scope_bits))) return refuse("Channel route namespace exhausted");
     if(active) {
@@ -2001,6 +2087,12 @@ public:
     } else mount_provider();
   }
   [[nodiscard]] LocalHubCloseReceipt begin_cleanup() {
+    if(retry_timer_) {
+      uv_handle_set_data(interop::uv_handle(retry_timer_), retry_timer_);
+      uv_close(interop::uv_handle(std::exchange(retry_timer_, nullptr)),
+               [](uv_handle_t* h) { std::unique_ptr<uv_timer_t> timer(static_cast<uv_timer_t*>(uv_handle_get_data(h))); });
+    }
+    recovery_.clear();
     if(!on_owner()) return {true, LocalHubFailure{LocalHubStage::withdraw, C::foreign_owner}};
     if(factory_retired_) return *factory_retired_;
     for(auto slot = slots_.begin(); slot != slots_.end(); ++slot) (*slot)->begin_cleanup(&directory_);
@@ -2091,7 +2183,8 @@ channel::HubObservation LocalHumanSocket::channel_inventory(std::string detail) 
   for(auto row = view.rows.begin(); row != view.rows.end(); ++row) {
     const auto state = row->lifecycle.value;
     auto* id = &row->identity;
-    if(!detail.empty() && (id->endpoint != detail || !state.published)) continue;
+    auto recovery = impl_->recovery_.find(id->provider);
+    if(!detail.empty() && (id->endpoint != detail || (!state.published && recovery == impl_->recovery_.end()))) continue;
     if(row->lifecycle.code != C::ok) return {row->lifecycle.code};
     if(row->lifecycle.ticket) return {C::busy};
     bool attached = state.transport && state.state == channel::HubState::Attached;
@@ -2117,6 +2210,13 @@ channel::HubObservation LocalHumanSocket::channel_inventory(std::string detail) 
     }
     if(!detail.empty()) {
       item.details.emplace(channel::EndpointDetails{state, row->lifecycle.epoch, {}, !row->diagnostic.empty()});
+      if(recovery != impl_->recovery_.end()) {
+        auto* info = &item.details.value();
+        info->attempts = recovery->second.attempts;
+        info->recovery_error.assign(recovery->second.diagnostic);
+        info->isolated = recovery->second.life.state() != config::plugin_service::S::Ready;
+        info->exhausted = recovery->second.life.state() == config::plugin_service::S::Failed;
+      }
       if(id->kind == "socket") {
 
         if(slot == impl_->slots_.end() || !(*slot)->socket_reader || !(*slot)->transport) return {C::stale};

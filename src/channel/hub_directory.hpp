@@ -42,6 +42,9 @@ struct EndpointDetails {
   std::uint64_t epoch{};
   std::optional<SocketObservation> socket{};
   bool diagnostic_present{};
+  std::string recovery_error{};
+  std::uint64_t attempts{};
+  bool isolated{}, exhausted{};
 };
 // The inventory never carries provider settings or reply targets.
 struct EndpointObservation {

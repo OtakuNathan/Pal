@@ -57,6 +57,7 @@ class Session final {
   // never uses the retiring channel. Explicit retirement revokes the queue.
   std::optional<std::vector<Notify>> after_eviction_;
   int cleanup_error_{};
+  bool forced_{};
   std::size_t holds_{};
   // Deadline sweeps run independently of the invocation queue. A management
   // probe can join a short sweep, but it may never wait out an actual tool.
@@ -114,7 +115,8 @@ class Session final {
   void exited(plugin_child::Exit exit) noexcept {
     if(exit.generation != child_.generation()) return trace("stale exit", UV_EINVAL);
     auto step = child_.exited(exit.generation, owner_->now());
-    auto code = (exit.status || exit.signal) ? UV_EIO : 0;
+    auto forced = std::exchange(forced_, false);
+    auto code = (exit.status || exit.signal) && !forced ? UV_EIO : 0;
     if(step.action != Action::detached) trace("unexpected exit", exit.signal ? -exit.signal : static_cast<int>(exit.status));
     auto failed = std::exchange(opening_, {});
     auto settling = std::exchange(deliveries_, {});
@@ -150,7 +152,12 @@ class Session final {
   void broken(int rc) noexcept {
     trace("activation failed", rc);
     auto failed = std::exchange(opening_, {});
-    if(child_.state() == S::Starting) {
+    if(child_.state() == S::Starting && recovering()) {
+      if(child_.pid()) {
+        auto status = child_.disconnect(child_.generation());
+        if(status && status != UV_ESRCH) trace("recovery retirement failed", status);
+      } else exited({child_.generation(), 0, 0});
+    } else if(child_.state() == S::Starting) {
       auto id = child_.generation();
       if(child_.stop(id).action != Action::terminate) trace("failed to retire launch", UV_EINVAL);
       if(child_.pid()) terminate();
@@ -334,6 +341,17 @@ public:
     if(dormant()) spawn(child_.launch());
   }
   Json admitted() const { return spec_.contract; }
+  // Owner-only fault path. No cooperative Drain on a broken transport.
+  void isolate() noexcept {
+    if(dormant() || child_.state() == S::Stopping) return;
+    auto step = child_.stop(child_.generation());
+    if(step.action == Action::detached) return joined(0);
+    if(step.action != Action::terminate) return trace("isolation refused", UV_EINVAL);
+    if(revoke_) revoke_();
+    wake(UV_ECANCELED);
+    forced_ = true;
+    terminate();
+  }
   void retire(Notify done, bool idle) noexcept {
     if(dormant()) return done(0);
     closing_.push_back(transfer::move(done));

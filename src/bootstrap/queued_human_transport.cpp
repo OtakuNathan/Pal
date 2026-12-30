@@ -28,9 +28,9 @@ namespace pal::native_v1::bootstrap {
 namespace {
 constexpr std::size_t limit = 64, field_limit = 64 * 1024;
 constexpr std::size_t extent_limit = 16 * 1024 * 1024;
-// Detect a missing receipt, not an ordinary network timeout. The physical
-// queue bounds waiting plus rendering to 15s and needs time to report failure.
-constexpr std::uint64_t receipt_timeout_ms = 20000;
+// Allow for queueing, multipart delivery and provider-owned network timeouts.
+// This watchdog bounds the wait for a missing physical receipt from admission.
+constexpr std::uint64_t receipt_timeout_ms = 5 * 60 * 1000;
 bool field(std::string_view value) noexcept { return !value.empty() && value.size() <= field_limit && value.find('\0') == value.npos; }
 std::optional<std::size_t> extent(std::span<channel::HumanFrame const> frames) noexcept {
   if(frames.empty() || frames.size() > limit) return {};
@@ -114,6 +114,7 @@ class QueuedTransport final {
     return LocalSocketError::listener_failed;
   }
   void fault(char const* reason, bool ingress_only, int code) noexcept {
+    if(opened_ && !closing_ && port_->framed_ingress()) return receipt_failure(reason);
     if(!failure_)
       stdio::line(stderr, {"native queue fault provider=", declaration_.provider.c_str(), " kind=", declaration_.kind.c_str(), " reason=", reason,
                            " code=", std::to_string(code), " pending=", std::to_string(pending_.size()), " receipts=", std::to_string(receipts_.size()),
@@ -138,7 +139,9 @@ class QueuedTransport final {
     failure_ = true;
     if(poll_initialized_ && uv_poll_stop(&poll_)) clean_ = false;
     if(deadline_initialized_ && uv_timer_stop(&deadline_)) clean_ = false;
+    port_->isolate(&input_);
     input_.clear();
+    cache_routes_.clear();
     active_.clear();
     while(!pending_.empty()) {
       auto credit = std::exchange(pending_.front(), {});
@@ -223,6 +226,7 @@ class QueuedTransport final {
         break;
       }
       input_.push_back(transfer::move(message));
+      if(!port_->accept_input(&input_.back())) return receipt_failure("ingress_ack");
       notify();
     }
     if(failure_) return;

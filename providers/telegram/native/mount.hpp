@@ -276,8 +276,36 @@ struct Mount {
   bool matches(std::string chat, std::string user) const {
     return binding == "user:" + user || binding == "chat:" + chat || binding == "chat_user:" + chat + ":" + user;
   }
+  // One update is in flight. A drained socket alone is not admission.
+  bool ingress_ack{};
+  Clock::time_point admission_until{};
+  std::string admitted_cursor, cursor;
+  uint64_t bot_id{};
+  std::optional<std::pair<std::string,uint64_t>> pending_input;
+  bool resume_inputs(Json list) {
+    if(!list.is_array() || list.size()>64) return false;
+    for(auto& row:list) {
+      if(!row.is_array() || row.size()!=4 || !row[0].is_string() || !row[1].is_string() || !row[3].is_string() || number(row[2])<=token) return false;
+      auto target=parse(row[3].get<std::string>());
+      auto chat=text(target,"chat_id"), user=text(target,"user_id"), thread=text(target,"thread_id"), message=text(target,"message_id");
+      auto scope=chat+":"+(thread.empty()?"root":thread)+":"+user;
+      if(!positive(user) || !positive(message) || !matches(chat,user) || row[0]!=scope ||
+         target!=destination(endpoint,chat,user,message,thread) || (!thread.empty() && !positive(thread))) return false;
+      Json address={{"chat_id",chat}};
+      if(!thread.empty()) address["message_thread_id"]=positive(thread);
+      token=number(row[2]);
+      if(!routes.emplace(row[1].get<std::string>(), Route{token,std::move(address),scope,{},target.dump(),true,true}).second) return false;
+    }
+    return true;
+  }
   std::optional<Json> marker;
   bool emit(Json row) {
+    if(ingress_ack && row.contains("input")) {
+      if(pending_input) return false;
+      admission_until = Clock::now() + std::chrono::minutes(5);
+      if(!cursor.empty()) row["cursor"] = cursor;
+      pending_input.emplace(row["input"][1].get<std::string>(),number(row["input"][2]));
+    }
     auto bytes = row.dump();
     if(!chunks(output, link, ++serial, bytes)) return false;
     if(row.contains("input") && !row["input"][1].get_ref<const std::string&>().starts_with("callback:")) {
@@ -418,6 +446,12 @@ struct Mount {
     if(list.size() != 1 || !list.front().is_object()) return false;
     auto id = number(list.front()["update_id"]);
     if(!id || id >= INT64_MAX || !poll.received(id + 1)) return false;
+    if(ingress_ack && bot_id) {
+      cursor = std::to_string(bot_id) + "/" + std::to_string(id);
+      // If the previous process died before confirming the offset, consume
+      // only the exact update already admitted by this resident.
+      if(cursor == admitted_cursor) return true;
+    }
     return ingress(std::move(list.front()));
   }
   Remembered observed;
@@ -508,6 +542,11 @@ struct Mount {
     auto op = text(row, "op");
     auto& data = row["data"];
     if(!data.is_array()) return false;
+    if(op=="ingress_ack") {
+      if(!pending_input || data.size()!=2 || data[0]!=pending_input->first || number(data[1])!=pending_input->second) return false;
+      pending_input.reset();
+      return true;
+    }
     if(op == "remember" && data.size() == 3 && data[0].is_string()) {
       auto route = routes.find(data[0].get<std::string>());
       if(route == routes.end() || route->second.token != number(data[1]) || data[2] != true) return false;

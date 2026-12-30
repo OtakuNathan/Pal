@@ -101,6 +101,12 @@ class Server {
     mount->ticket = text(row, "ticket");
     mount->endpoint = text(row, "endpoint");
     mount->binding = std::move(binding);
+    mount->ingress_ack = row["ingress_ack"] == true;
+    if(mount->ingress_ack) mount->admitted_cursor = text(row,"admitted_cursor");
+    if(row.contains("resume_inputs") && (!mount->ingress_ack || !mount->resume_inputs(row["resume_inputs"]))) {
+      mount.reset();
+      return false;
+    }
     mount->file_url = base + "/file/bot" + token + "/";
     mount->url = base + "/bot" + token + "/";
     source.target.reset();
@@ -156,23 +162,42 @@ class Server {
       return reply(true, "0");
     }
     if(op != "close" || !idle()) return reply(false);
-    m.display.request.cancel();
+    // Let the last receipt reaction drain alongside offset confirmation.
+    // Never wait for typing, pins or rendering at shutdown.
+    if(m.display.method != "setMessageReaction") m.display.request.cancel();
     if(!portal::call_close_updates(source, Close{lease::access::make_rw(m)}) || !host.dispatch<E::Close>()) return reply(false);
-    if(!source.target->flushing(m)) {
-
-      source.target.reset();
-      mount.reset();
-      return reply(host.dispatch<E::Released>(), "0");
-    }
     closing = q;
+    deadline = Clock::now() + std::chrono::milliseconds(250);
     return true;
+  }
+  bool finish_close() {
+    if(!closing) return true;
+    auto& display = mount->display;
+    if(Clock::now() < deadline) {
+      if(!display.markers.empty() && !display.pump(io, mount->url)) return false;
+      if(display.request.active()) return true;
+    } else if(display.request.active() || !display.markers.empty()) {
+      display.request.cancel();
+      display.markers.clear();
+      std::fputs("telegram shutdown reaction unconfirmed\n", stderr);
+    }
+    if(mount->incoming.active()) return true;
+    source.target.reset();
+    mount.reset();
+    bool ok = control.respond(*closing, host.dispatch<E::Released>(), "0");
+    closing.reset();
+    return ok;
   }
   bool schedule() {
     if(!mount || closing || opening) return true;
     auto& m = *mount;
-    // Acknowledge local ingress once the Portal frame has drained. Never
+    if(m.pending_input && Clock::now() >= m.admission_until) {
+      std::fputs("telegram ingress admission unconfirmed\n", stderr);
+      return false;
+    }
+    // Await the exact admission before confirming upstream or displaying eyes. Never
     // hold the model response or polling offset for a Telegram reaction.
-    if(m.marker && m.output.empty()) {
+    if(m.marker && !m.pending_input && m.output.empty()) {
       if(m.display.markers.size() < 128) m.display.markers.push_back(std::move(*m.marker));
       else std::fprintf(stderr, "telegram receipt marker queue full\n");
       m.marker.reset();
@@ -185,7 +210,7 @@ class Server {
       deadline = Clock::now() + std::chrono::seconds(15);
       return control.acquire(waiting);
     }
-    if(m.poll.publishing() && m.output.empty()) {
+    if(m.poll.publishing() && !m.pending_input && m.output.empty()) {
       if(!m.poll.published()) return false;
       deadline = Clock::now() + std::chrono::seconds(15);
       if(!peer || !peer->send(Json::array({"accept", m.media.receipt}).dump())) return unavailable();
@@ -196,7 +221,7 @@ class Server {
           m.poll.lookup() ? m.file.start(io, m.url + "getFile", {{"file_id", m.media.id}}, 12) : m.file.start(io, m.file_url + m.media.path, nullptr, 30);
       if(!started) return false;
     }
-    if(m.poll.offering() && m.output.empty() && !portal::call_ack_update(source, Ack{lease::access::make_rw(m), control.output.empty() && m.answers.empty()}))
+    if(m.poll.offering() && !m.pending_input && m.output.empty() && !portal::call_ack_update(source, Ack{lease::access::make_rw(m), control.output.empty() && m.answers.empty()}))
       return false;
     if(!portal::call_subscribe_updates(source, Subscribe{lease::access::make_rw(m)})) return false;
     if(m.sends.empty() || m.outgoing.active()) return true;
@@ -227,7 +252,10 @@ class Server {
         bool valid = row.is_object() && row["ok"] == true && row["result"].is_object() && row["result"]["is_bot"] == true && number(row["result"]["id"]) &&
                      portal::call_open_updates(source, OpenUpdates{number(row["result"]["id"])});
         if(!(valid ? host.dispatch<E::Verified>() : host.dispatch<E::Rejected>())) return false;
-        auto ack = control.respond(*opening, valid, valid ? capabilities(m.endpoint, m.binding).dump() : "");
+        auto info=capabilities(m.endpoint,m.binding);
+        if(valid) m.bot_id = number(row["result"]["id"]);
+        if(m.ingress_ack) info["ingress_ack"]=true;
+        auto ack = control.respond(*opening, valid, valid ? info.dump() : "");
         opening.reset();
         if(!valid) {
           std::fprintf(stderr, "telegram getMe rejected\n");
@@ -239,12 +267,7 @@ class Server {
       if(!closing) return false;
       bool confirmed = row.is_object() && row["ok"] == true && row["result"].is_array();
       if(!confirmed) std::fprintf(stderr, "telegram offset unconfirmed; replay possible\n");
-      if(!m.poll.finish(confirmed)) return false;
-      source.target.reset();
-      mount.reset();
-      bool ok = control.respond(*closing, host.dispatch<E::Released>(), "0");
-      closing.reset();
-      return ok;
+      return m.poll.finish(confirmed);
     }
     if(!m.outgoing.owns(handle) || m.sends.empty()) return false;
     auto status = m.outgoing.status_code();
@@ -316,7 +339,7 @@ class Server {
     if(!ok) {
       while(!m.sends.empty() && m.sends.front().ticket == item.ticket) m.sends.pop_front();
     } else if(!m.sends.empty() && m.sends.front().ticket == item.ticket) return true;
-    return m.emit({{"receipt", Json::array({item.ticket, ok ? 0 : 1, ok ? item.extent : 0})}});
+    return m.emit({{"receipt", Json::array({item.ticket, ok ? 0 : (code != CURLE_OK || !status || status >= 500 ? 2 : 1), ok ? item.extent : 0})}});
   }
 
 public:
@@ -329,16 +352,16 @@ public:
       int left{};
       while(auto* msg = curl_multi_info_read(io.multi.get(), &left))
         if(msg->msg == CURLMSG_DONE && !complete(msg->easy_handle, msg->data.result)) return 4;
-      if(!control.output.flush(3)) return 5;
+      if(!finish_close() || !control.output.flush(3)) return 5;
       if(host.closed() && control.output.empty()) return 0;
       if(mount && !mount->output.flush(mount->stream.fd)) return 6;
       if(mount && !mount->poll.paused() && !closing && mount->output.empty() &&
          ((mount->poll.media() && !mount->file.active() && Clock::now() >= mount->media.due) ||
-          (mount->poll.offering() && !source.target->writing() && control.output.empty()) ||
+          (mount->poll.offering() && !mount->pending_input && !source.target->writing() && control.output.empty()) ||
           (source.target->ready(*mount) && mount->routes.size() < 128 && mount->poll.ready(Clock::now()))))
         continue;
       if(mount && !closing && !opening && !mount->sends.empty() && !mount->outgoing.active()) continue;
-      if(mount && ((mount->poll.acquiring() && !waiting) || (mount->poll.publishing() && mount->output.empty()))) continue;
+      if(mount && ((mount->poll.acquiring() && !waiting) || (mount->poll.publishing() && !mount->pending_input && mount->output.empty()))) continue;
       curl_waitfd wait[4] = {{3, short(control.output.empty() ? (!closing && !opening && !host.closed() ? CURL_WAIT_POLLIN : 0) : CURL_WAIT_POLLOUT), 0}, {}};
       unsigned count = 1;
       if(mount && !mount->output.empty()) wait[count++] = {mount->stream.fd, CURL_WAIT_POLLOUT, 0};
@@ -349,7 +372,7 @@ public:
         wait[count++] = {peer->socket.fd, short(peer->out.empty() ? CURL_WAIT_POLLIN : CURL_WAIT_POLLOUT), 0};
       }
       int active{};
-      if(curl_multi_poll(io.multi.get(), wait, count, mount ? mount->cleanup.timeout() : 1000, &active) != CURLM_OK) return 7;
+      if(curl_multi_poll(io.multi.get(), wait, count, closing ? 25 : mount ? mount->cleanup.timeout() : 1000, &active) != CURLM_OK) return 7;
       if(echo_index < peer_index && wait[echo_index].revents & CURL_WAIT_POLLIN) {
         std::array<uint8_t, 32769> packet{};
         auto n = recv(mount->echo.fd, packet.data(), packet.size(), MSG_DONTWAIT);

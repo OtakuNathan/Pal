@@ -96,7 +96,8 @@ SSE heartbeat interval is 25 seconds. The client reconnects after 75 seconds
 of inactivity with bounded backoff.
 
 The Sidecar journal records intent before local delivery and acceptance
-after the appropriate Portal frame drains. The FF queues move owned write
+after the negotiated Resident queue receipt (legacy peers only confirm a
+drained Portal frame). The FF queues move owned write
 jobs and completions between the curl owner and the journal writer. A
 remembered acceptance only resends the ACK. An ambiguous delivery is held
 for manual inspection and subsequent events proceed. Acceptance here does

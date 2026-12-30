@@ -879,6 +879,10 @@ public:
       remove_presenters(key, {});
       overflow_.erase(key);
       links_.revoke(key);
+      if(call.message == "isolate" || call.message == "fault_join") {
+        entry->second->isolate();
+        if(call.message == "isolate") return done("0");
+      }
       port->retire(Notify{ff_static::bind_once(
           [self = access_, key](auto done, int rc) {
             auto it = self->owner_->sessions_.find(key);
@@ -1226,6 +1230,7 @@ public:
   }
 };
 class Ports final {
+  ChannelRecovery recovery_;
   LanguageRuntimeOptions runtime_;
   std::unique_ptr<Directory> directory_;
   // The physical memory image can be opened before tool declarations are
@@ -1279,13 +1284,19 @@ public:
   bool observes() const noexcept { return true; }
   port::Owner<HumanQueuePort> create(std::string module, std::string ticket, channel::CommandMenu menu, ChannelGeneration generation) noexcept {
     if(module != "pal.channel.native_installed_provider" || !ensure()) return {};
-    return channel_port(device(), runtime_, transfer::move(ticket), transfer::move(menu), transfer::move(generation));
+    return channel_port(device(), runtime_, transfer::move(ticket), transfer::move(menu), transfer::move(generation), &recovery_);
   }
   bool refresh_channel_menu(ChannelGeneration generation, channel::CommandMenu menu) noexcept {
     return directory_ && channel_menu(device(), transfer::move(generation), transfer::move(menu));
   }
   ChannelRelease release_channel(std::string module, ChannelGeneration generation) noexcept {
     if(!directory_ || module != "pal.channel.native_installed_provider") return ChannelRelease::unsupported;
+    if(recovery_.isolated.contains(generation.first_ticket)) {
+      auto post = device();
+      if(!lifecycle_request(&post, {"channel:" + generation.first_ticket, 0, "fault_join"})) return ChannelRelease::failed;
+      recovery_.isolated.erase(generation.first_ticket);
+      return ChannelRelease::released;
+    }
     return channel_release(device(), transfer::move(generation));
   }
   ArchiveTokenizer archive_tokenizer() noexcept {
