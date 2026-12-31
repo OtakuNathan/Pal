@@ -260,12 +260,13 @@ class DialogueTextEffects::Impl {
   using Boundary = std::variant<std::monostate, NoRecord, DialogueOpened, DialoguePrepared, DialogueDraft, DialogueAcceptedBatch, DialogueToolRecorded,
                                 DialogueCloseReady, DialogueTurn, DialogueNeedsCompact>;
   struct InputAllowance {
-    std::size_t observation = 0, messages = 0, bytes = 0;
+    std::size_t observation = 0, bytes = 0;
+    InterjectionKeys members{};
   };
   // Returning false keeps the frames, reply handles and snapshot ownership
   // in their original mailbox. Only the estimate survives preflight.
   struct RoundPreview final {
-    void admitted(std::string) noexcept { invalid = true; } // A preview can never accept input.
+    void admitted(InputAdmission) noexcept { invalid = true; } // A preview can never accept input.
     InputAllowance allowance;
     model::budget::Size size{};
     bool invalid = false;
@@ -285,9 +286,10 @@ class DialogueTextEffects::Impl {
       measure(transfer::move(notice));
       return false;
     }
-    bool publish(std::vector<std::string> messages) noexcept {
+    InterjectionKeys expected() noexcept {return {};}
+    bool publish(std::vector<std::string> messages,InterjectionKeys keys) noexcept {
       ir::Message merged{};
-      allowance.messages = messages.size();
+      lease::access::make_rw(allowance.members).assign(transfer::move(keys));
       for(auto text : transfer::Drain{transfer::move(messages)}) {
         allowance.bytes += text.size();
         if(!merged.parts.empty()) merged.parts.emplace_back(ir::Text{"\n\n"});
@@ -304,8 +306,8 @@ class DialogueTextEffects::Impl {
     InputAllowance allowance;
     std::optional<Fault> refusal;
     std::optional<DialogueFault> evidence;
-    std::vector<std::string> admissions;
-    void admitted(std::string id) noexcept { admissions.push_back(transfer::move(id)); }
+    std::vector<InputAdmission> admissions;
+    void admitted(InputAdmission id) noexcept { admissions.push_back(transfer::move(id)); }
     RoundInput(lease::access::exclusive_access<DialogueOwner> access, DialogueTicket point, std::string key, InputAllowance limit)
         : owner(transfer::move(access)), ticket(point), prefix(transfer::move(key)), allowance(limit) {}
     std::size_t sequence{};
@@ -314,21 +316,22 @@ class DialogueTextEffects::Impl {
       if(!now || body.empty() || body.size() + (capture ? capture->bytes() : 0) > allowance.observation) return false;
       allowance.observation -= body.size() + (capture ? capture->bytes() : 0);
       auto key = id.empty() ? prefix + "observation" : prefix + "notice-" + std::to_string(sequence++);
-      auto outcome = owner->clarify(ticket, {{transfer::move(key), transfer::move(body), *now, true, transfer::move(capture),transfer::move(id)}}, *now);
+      auto outcome = owner->clarify(ticket, {{transfer::move(key), transfer::move(body), *now, true, transfer::move(capture), transfer::move(id)}}, *now);
       if(std::holds_alternative<DialogueFault>(outcome)) {
         evidence.emplace(std::get<DialogueFault>(transfer::move(outcome)));
         return false;
       }
       return std::get<DialogueClarified>(outcome).changed;
     }
-    bool publish(std::vector<std::string> messages) noexcept {
+    InterjectionKeys expected() noexcept {return allowance.members;}
+    bool publish(std::vector<std::string> messages,InterjectionKeys keys) noexcept {
       auto now = dialogue_timestamp();
       if(!now || messages.empty() || messages.size() > 64) {
         refusal.emplace(Fault{FaultKind::schema, Extent::not_applied, "invalid native interjection batch"});
         return false;
       }
       // New arrivals during count must wait for their own budget.
-      if(messages.size() > allowance.messages) return false;
+      if(messages.size()!=keys.size() || keys!=allowance.members) return false;
       auto remaining = allowance.bytes;
       for(auto text = messages.cbegin(); text != messages.cend(); ++text) {
         if(text->size() > remaining) return false;
@@ -391,12 +394,14 @@ class DialogueTextEffects::Impl {
             {"channel_kind", transfer::move(route).channel},
             {"reply_target", transfer::move(target)}};
   }
-  void input_admitted(std::string id) {
+  void input_admitted(InputAdmission source) {
     if(turn_event_.is_null()) return;
     auto reply = turn_event_["reply_target"].value("request_id", ir::Json(""));
+    if(active_ && active_->opening_route && active_->opening_route->correlation)
+      wire_json::replace(&reply, *active_->opening_route->correlation);
     events_.fire("turn.input_admitted", {{"turn_id", turn_event_["turn_id"]},
-                                         {"endpoint_id", turn_event_["endpoint_id"]},
-                                         {"request_id", transfer::move(id)},
+                                         {"endpoint_id", source.endpoint.empty() ? turn_event_["endpoint_id"] : ir::Json(std::exchange(source.endpoint, {}))},
+                                         {"request_id", transfer::move(source).request},
                                          {"reply_endpoint_id", turn_event_["endpoint_id"]},
                                          {"reply_request_id", transfer::move(reply)},
                                          {"scope_key", turn_event_["scope_key"]}});
@@ -907,7 +912,7 @@ class DialogueTextEffects::Impl {
       if(probe.invalid || std::holds_alternative<ir::Error>(estimate))
         return fault_pending({FaultKind::schema, Extent::not_applied, "invalid pending input budget"});
       reserve = std::get<0>(estimate);
-      if(reserve) active_->pending_input.emplace(probe.allowance);
+      if(reserve) active_->pending_input.emplace(std::exchange(probe.allowance,{}));
     }
     consume(owner_->preflight(ticket, finalizing, manual, reserve));
   }
@@ -1997,7 +2002,7 @@ public:
           fault_pending(transfer::move(mapped));
         } else {
           if(std::get<DialogueClarified>(clarified).changed)
-            for(auto item = interject->input.prefix.cbegin(); item != interject->input.prefix.cend(); ++item) input_admitted(item->message_id);
+            for(auto item = interject->input.prefix.cbegin(); item != interject->input.prefix.cend(); ++item) input_admitted({item->message_id,{}});
           complete<Interject>(Merged{count});
         }
       }

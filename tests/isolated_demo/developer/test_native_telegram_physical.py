@@ -18,7 +18,9 @@ from pal.channel.native_physical_provider import PhysicalBinding
 from pal.channel.native_physical_queue import NativePhysicalQueue, SLEEP_NOTICE_TEXT, SLEEP_NOTICE_EXTENT
 from pal.shared.agent_io import ChannelDeliveryError, ResponseHandle
 from tests.isolated_demo.developer.test_native_bundle_deployment import _build, _seed, provider, compact_gate  # noqa: F401
-from tests.isolated_demo.developer.test_native_python_channel import _edge_environment, _native_image_args, _installed_language_args
+from tests.isolated_demo.developer.test_native_python_channel import (
+    _edge_environment, _native_image_args, _installed_language_args, _isolated_provider,
+)
 from tests.runtime_channel_providers import load_runtime_channel_provider_module
 
 MODULE = "pal.channel.native_installed_provider"
@@ -29,6 +31,9 @@ def _endpoint_row(db, *, retain=False):
     with sqlite3.connect(db) as connection:
         if not retain:
             connection.execute("DELETE FROM channel_endpoints")
+            connection.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                               ("fixture-socket", "socket", str(db.parent / "pal.sock"), 1, None, None, 0, 1, 0, 0,
+                                0, "{}", "{}", "created", "original", None))
         connection.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                            ("telegram-fixture", "telegram", "chat_user:100:200", 1, 4096, "MarkdownV2",
                             1, 1, 0, 1, 0, json.dumps({"bot_token": "offline-fixture-bot-token"}),
@@ -87,7 +92,9 @@ def _installed_run(tmp_path, root, mode, *, derived=False, deployment=None):
                 f"--log-file={tmp_path / 'memcheck.log'}", *args]
     try:
         timeout = 90 if os.environ.get("PAL_NATIVE_CACHE_OWNER_MEMCHECK") == "1" else 35
-        if mode in ("cache-owner-stop", "cache-owner-early-stop", "cache-owner-unknown"):
+        if mode == "startup-failure":
+            result = _isolated_provider(args, env, root, timeout, expected=b"channel recovery provider=telegram ")
+        elif mode in ("cache-owner-stop", "cache-owner-early-stop", "cache-owner-unknown"):
             import time
             with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env) as child:
                 try:
@@ -135,12 +142,14 @@ def test_actual_installed_telegram_physical(tmp_path, provider, mode):
         assert any(row["event"] == "telegram_typing" for row in messages), (messages, result.stderr)
     if mode == "startup-failure":
         assert not menu and not menu_button
-        assert result.returncode == 1 and not seen, (messages, result.stderr)
-        assert not any(item["event"] == "ready" for item in messages)
+        assert result.returncode == 0 and not seen, (messages, result.stderr)
+        assert "channel recovery provider=telegram " in result.stderr
+        assert any(item["event"] == "ready" and item["channel_endpoint"] == "fixture-socket" for item in messages)
+        assert messages[-1]["event"] == "closed"
     else:
         assert any(item["event"] == "ready" for item in messages), (messages, result.stderr)
         ready = next(item for item in messages if item["event"] == "ready")
-        assert ready["channel_endpoints"] == ["telegram-fixture"]
+        assert ready["channel_endpoints"] == ["fixture-socket", "telegram-fixture"]
         assert len(menu) == 1
         # The diagnostic registry composition includes its configured
         # cache control; installed declaration mode does not mount it
@@ -260,7 +269,7 @@ def test_actual_installed_telegram_native_model_confirmation_card(tmp_path, prov
     db = _seed(root, url)
     _endpoint_row(db)
     with sqlite3.connect(db) as connection:
-        connection.execute("UPDATE channel_endpoints SET binding_key='chat:100'")
+        connection.execute("UPDATE channel_endpoints SET binding_key='chat:100' WHERE endpoint_id='telegram-fixture'")
         original = connection.execute("SELECT * FROM channel_endpoints").fetchall()
         _insert_endpoint(connection, url, "mirror")
     result = _installed_run(tmp_path, root, "model-confirmation-card", derived=True)
@@ -297,7 +306,7 @@ def test_actual_installed_telegram_native_model_menu_card(tmp_path, provider):
     db = _seed(root, url)
     _endpoint_row(db)
     with sqlite3.connect(db) as connection:
-        connection.execute("UPDATE channel_endpoints SET binding_key='chat:100'")
+        connection.execute("UPDATE channel_endpoints SET binding_key='chat:100' WHERE endpoint_id='telegram-fixture'")
         original = connection.execute("SELECT * FROM channel_endpoints").fetchall()
         _insert_endpoint(connection, url, "mirror")
     result = _installed_run(tmp_path, root, "model-menu-card", derived=True)
@@ -335,7 +344,7 @@ def test_actual_installed_telegram_native_control_panel(tmp_path, provider, cach
     db = _seed(root, url)
     _endpoint_row(db)
     with sqlite3.connect(db) as connection:
-        connection.execute("UPDATE channel_endpoints SET binding_key='chat:100'")
+        connection.execute("UPDATE channel_endpoints SET binding_key='chat:100' WHERE endpoint_id='telegram-fixture'")
     if cache:
         manifest = root / "plugins/_builtin/cache_reminder/plugin.toml"
         manifest.parent.mkdir(parents=True)
@@ -366,7 +375,7 @@ def test_actual_installed_telegram_native_reset_confirmation_card(tmp_path, prov
     db = _seed(root, url)
     _endpoint_row(db)
     with sqlite3.connect(db) as connection:
-        connection.execute("UPDATE channel_endpoints SET binding_key='chat:100'")
+        connection.execute("UPDATE channel_endpoints SET binding_key='chat:100' WHERE endpoint_id='telegram-fixture'")
         original = connection.execute("SELECT * FROM channel_endpoints").fetchall()
     result = _installed_run(tmp_path, root, "reset-confirmation-card", derived=True)
     records = [json.loads(line) for line in result.stdout.splitlines()]
@@ -662,7 +671,7 @@ def test_actual_installed_telegram_memory_review(tmp_path, provider, mode, deriv
     # Chat-scoped pairing allows multiple users, so the physical
     # card's exact owner must still refuse another user in that chat.
     with sqlite3.connect(db) as connection:
-        connection.execute("UPDATE channel_endpoints SET binding_key='chat:100'")
+        connection.execute("UPDATE channel_endpoints SET binding_key='chat:100' WHERE endpoint_id='telegram-fixture'")
     seed = SEED.replace("ControlRoute(endpoint, 'socket', {'session_id':'old-session'})",
                         "ControlRoute(endpoint, 'telegram', {'chat_id':'100','user_id':'200','thread_id':'7'})")
     seed = seed.replace("'fixture-socket'", "'telegram-fixture'")

@@ -29,7 +29,7 @@ def _manifest(root: Path, *, provider_id="fixture-provider", version="1.0.0", en
     )
 
 
-def _external_row(connection, root: Path, socket=False):
+def _external_row(connection, root: Path, socket=True):
     connection.execute("DELETE FROM channel_endpoints")
     connection.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                        ("fixture-external", "fixture_provider", "private-provider-binding", 1, None, None, 0, 1, 0, 0,
@@ -210,6 +210,35 @@ def test_native_reset_card_requires_exact_scope_revision_and_choice(tmp_path, pr
     assert all("reset_card_" not in body for body in wire)
 
 
+def _isolated_provider(args, env, root, budget, *, expected=b"native channel isolated kind="):
+    import tempfile
+    import time
+    from tests.isolated_demo.developer.test_native_active_tools import _send_socket_turn
+
+    # A bad edge should leave local control available. Drive shutdown through
+    # that control after observing the fault, never via the broken provider.
+    with tempfile.TemporaryFile() as diagnostics, subprocess.Popen(
+            args, stdout=subprocess.PIPE, stderr=diagnostics, env=env, text=True) as proc:
+        try:
+            deadline = time.monotonic() + budget
+            while proc.poll() is None:
+                log = os.pread(diagnostics.fileno(), 65536, 0)
+                if expected in log:
+                    status = _send_socket_turn(root / "pal.sock", "/status", "recovery-status")
+                    assert json.loads(status[0]["text"])["event"] == "status", status
+                    assert _send_socket_turn(root / "pal.sock", "/quit", "recovery-quit")[-1]["type"] == "done"
+                    break
+                assert time.monotonic() < deadline, log
+                time.sleep(.02)
+            stdout, _ = proc.communicate(timeout=20)
+            diagnostics.seek(0)
+            return subprocess.CompletedProcess(args, proc.returncode, stdout, diagnostics.read().decode())
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+
 @pytest.mark.parametrize("host", ["embedded-driver", "native-image", "installed-image"])
 @pytest.mark.parametrize("mode", ["normal", "bad-input", "input-exception", "stale-token", "snapshot-refused", "bad-receipt", "lost-receipt", "render-failure", "render-timeout",
                                   "start-failure", "quiesce-failure", "stop-failure"])
@@ -269,7 +298,11 @@ def test_optional_python_physical_edge(tmp_path, provider, mode, host):
         # A deliberately lost receipt must exercise the five-minute physical
         # delivery watchdog. Give normal teardown its usual independent margin.
         budget = (300 if mode == "lost-receipt" else 0) + (120 if memcheck else 30)
-        result = subprocess.run(args, capture_output=True, text=True, env=env, timeout=budget)
+        isolated = mode in ("input-exception", "bad-input", "stale-token", "bad-receipt", "lost-receipt")
+        if isolated:
+            result = _isolated_provider(args, env, root, budget)
+        else:
+            result = subprocess.run(args, capture_output=True, text=True, env=env, timeout=budget)
         if memcheck:
             print(result.stderr)
         messages = [json.loads(line) for line in result.stdout.splitlines()]
@@ -318,34 +351,26 @@ def test_optional_python_physical_edge(tmp_path, provider, mode, host):
             assert "Pal status" in replies[1]["text"] and "> **State**:" in replies[1]["text"]
             assert replies[2]["text"] == "Closing native dialogue."
             from pal.channel.user_route import load_user_route
-            route = load_user_route(root / "channel" / "last_user_route.json")
-            assert route.correlation_id == "python-private-2"
-            assert route.reply_target == {"opaque_peer": "private-fixture-peer", "request": "python-private-2"}
+            assert not (root / "channel" / "last_user_route.json").exists()
             return
-        if mode != "normal":
-            assert result.returncode == 1, (messages, result.stderr)
-            assert not any(item["event"] == "closed" for item in messages), json.dumps(messages)
+        if isolated:
+            assert result.returncode == 0 and messages[-1]["event"] == "closed", (messages, result.stderr)
+            assert "native channel isolated kind=" in result.stderr
             if mode == "input-exception":
                 assert "Portal language operation refused" in result.stderr
                 assert "private-fixture-internal-error" not in result.stdout + result.stderr
             if mode in {"bad-input", "input-exception", "stale-token"}:
                 assert not seen
-                error = messages[-1]
-                assert error["listener_failed"] and not error["channel_closed"], error
-                assert error["channel_cleanup_complete"] and error["language_retired"], error
-                assert error["remaining_hubs"] == 0, error
             else:
                 assert len(seen) == 1
-                assert any(item.get("remaining_hubs") == 1 for item in messages), messages
-                assert not messages[-1]["channel_cleanup_complete"]
-                assert not messages[-1]["language_retired"]
+                assert messages[-1]["delivery_failed"] >= 1
                 if mode == "lost-receipt":
                     assert "receipt deadline expired" in result.stderr
             return
         assert result.returncode == 0, (messages, result.stderr)
         ready, *replies, closed = messages
         assert ready["event"] == "ready" and ready["restored"] == bool(iteration)
-        assert ready["channel_endpoints"] == ["fixture-external"]
+        assert ready["channel_endpoints"] == ["fixture-socket", "fixture-external"]
         replies = _conversation_replies(replies)
         assert "Pal status" in replies[1]["text"] and "> **State**:" in replies[1]["text"]
         assert replies[2]["text"] == "Closing native dialogue."
@@ -358,8 +383,8 @@ def test_optional_python_physical_edge(tmp_path, provider, mode, host):
         from pal.channel.user_route import load_user_route
         route = load_user_route(root / "channel" / "last_user_route.json")
         assert route.endpoint_id == "fixture-external"
-        assert route.correlation_id == "python-private-2"
-        assert route.reply_target == {"opaque_peer": "private-fixture-peer", "request": "python-private-2"}
+        assert route.correlation_id == "python-private-0"
+        assert route.reply_target == {"opaque_peer": "private-fixture-peer", "request": "python-private-0"}
     assert len(seen) == 2
 
 
@@ -629,7 +654,7 @@ def test_relocated_native_language_image(tmp_path, provider, relocated_bundle, i
         assert expected in result.stderr, result.stderr
         return
     assert result.returncode == 0 and len(seen) == 1, (messages, result.stderr)
-    assert messages[0]["event"] == "ready" and messages[0]["channel_endpoints"] == ["fixture-external"]
+    assert messages[0]["event"] == "ready" and messages[0]["channel_endpoints"] == ["fixture-socket", "fixture-external"]
     assert messages[-1]["event"] == "closed" and messages[-1]["delivered"] == 3
 
 
@@ -775,7 +800,7 @@ def test_actual_installed_channel_provider_declaration(tmp_path, provider, mode,
     messages = [json.loads(line) for line in result.stdout.splitlines()]
     if expected is None:
         assert result.returncode == 0 and len(seen) == 1, (messages, result.stderr)
-        assert messages[0]["channel_endpoints"] == ["fixture-external"]
+        assert messages[0]["channel_endpoints"] == ["fixture-socket", "fixture-external"]
         assert messages[-1]["event"] == "closed" and messages[-1]["delivered"] == 3
     else:
         assert result.returncode == 1 and not seen, (messages, result.stderr)
@@ -872,19 +897,25 @@ def test_actual_installed_physical_package_contribution(tmp_path, provider, mode
         _external_row(connection, root)
         original = connection.execute("SELECT * FROM channel_endpoints ORDER BY endpoint_id").fetchall()
     registry = _language_registry(tmp_path / "language.json", module=module)
-    result = subprocess.run(_native_image_args(_build(), root, registry), capture_output=True, text=True,
-                            env=_edge_environment(mode), timeout=30)
+    args = _native_image_args(_build(), root, registry)
+    if mode == "normal":
+        result = subprocess.run(args, capture_output=True, text=True, env=_edge_environment(mode), timeout=30)
+    else:
+        result = _isolated_provider(args, _edge_environment(mode), root, 30,
+                                    expected=b"channel recovery provider=fixture-provider ")
     messages = [json.loads(line) for line in result.stdout.splitlines()]
     trace = root / "physical-lifecycle.jsonl"
     if mode == "normal":
         assert result.returncode == 0 and len(seen) == 1, (messages, result.stderr)
-        assert messages[0]["event"] == "ready" and messages[0]["channel_endpoints"] == ["fixture-external"]
+        assert messages[0]["event"] == "ready" and messages[0]["channel_endpoints"] == ["fixture-socket", "fixture-external"]
         assert messages[-1]["event"] == "closed" and messages[-1]["delivered"] == 3
         phases = [json.loads(line)["phase"] for line in trace.read_text().splitlines()]
         assert phases == ["start", "render", "render", "render", "quiesce", "stop"]
     else:
-        assert result.returncode == 1 and not seen, (messages, result.stderr)
-        assert not any(item["event"] == "ready" for item in messages)
+        assert result.returncode == 0 and not seen, (messages, result.stderr)
+        assert messages[0]["channel_endpoint"] == "fixture-socket"
+        assert "channel recovery provider=fixture-provider " in result.stderr
+        assert messages[-1]["event"] == "closed"
         if mode == "start-failure":
             phases = [json.loads(line)["phase"] for line in trace.read_text().splitlines()]
             assert phases == ["start", "quiesce", "stop"]
@@ -1047,7 +1078,7 @@ def test_missing_required_queue_port_refuses_before_open(tmp_path, provider, mod
     assert all(json.loads(line)["event"] != "ready" for line in result.stdout.splitlines())
 
 
-def test_installed_physical_tool_round_folds_only_current_actor(tmp_path):
+def test_installed_physical_tool_round_joins_mailbox_and_preserves_opening_route(tmp_path):
     import shutil
     from pal.foundation import PalV2Database
     from pal.proactive import ProactiveRepository
@@ -1106,15 +1137,15 @@ def test_installed_physical_tool_round_folds_only_current_actor(tmp_path):
             assert result.returncode == 0, (result.stdout, result.stderr)
             events = [json.loads(line) for line in result.stdout.splitlines()]
             replies = {item["request"]: item["text"] for item in _observed_events(root) if item["event"] == "python_reply"}
-            assert len(requests) == 3, replies
+            assert len(requests) == 2, replies
             assert replies["python-private-0"] == "Answer 2."
             assert all(replies[f"python-private-{i}"] == "" for i in (1, 2))
-            assert replies["python-private-3"] == "Answer 3."
+            assert replies["python-private-3"] == "Message added to the active conversation. Its response will be delivered there."
             assert "Closing native dialogue" in replies["python-private-4"]
             assert events[-1]["delivered"] == 5 and events[-1]["delivery_failed"] == 0
             second = _message_texts(requests[1])
             assert second.index("same actor addition one") < second.index("same actor addition two")
-            assert "other actor question" not in second and "other actor question" in _message_texts(requests[2])
+            assert second.index("same actor addition two") < second.index("other actor question")
             assert "private-fixture-peer" not in json.dumps(requests)
     finally:
         server.shutdown()

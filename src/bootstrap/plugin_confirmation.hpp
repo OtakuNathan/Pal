@@ -40,7 +40,7 @@ public:
   [[nodiscard]] Result consume(std::uint64_t scope, std::string id, std::uint64_t now) {
     using Code = control::PendingCode;
     if(!draft_) return Code::missing;
-    if(!now || scope != draft_->scope || id != draft_->id) return discard() ? Code::stale : Code::invalid;
+    if(!now || scope != draft_->scope || id != draft_->id) return Code::stale;
     auto begun = pending_.transition({key(scope), id, draft_->token, control::PendingEvent::begin, now});
     if(begun.code != Code::ok || begun.stage != control::PendingStage::executing) {
       if(!discard() || begun.code == Code::ok) return Code::invalid;

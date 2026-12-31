@@ -34,6 +34,18 @@ def test_cpp_cache_click_retires_once(tmp_path, provider, request, mode):
     _exercise(tmp_path, provider, mode, request)
 
 
+@pytest.mark.parametrize("mode", ["one-topic", "many-topics"])
+def test_completed_topics_do_not_consume_admission_capacity(tmp_path, provider, request, mode):
+    actual = _exercise(tmp_path, provider, mode, request, capture=True)
+    assert actual["rc"] == 0, actual["stderr"]
+    assert actual["rounds"] == 0 and len(actual["sends"]) == 66
+    assert all("Pal status" in item["text"] for item in actual["sends"][:-1])
+    assert [int(item["message_thread_id"]) for item in actual["sends"]] == (
+        list(range(1, 67)) if mode == "many-topics" else [7] * 66)
+    assert "actor_limit" not in actual["stderr"]
+    assert not (tmp_path / "runtime/channel/last_user_route.json").exists()
+
+
 def test_cold_open_refusal_retries_with_local_control(tmp_path, provider, request):
     actual = _exercise(tmp_path, provider, "recover_cold", request, capture=True)
     assert actual["rc"] == 0, actual["stderr"]
@@ -153,11 +165,6 @@ console.log(hello);
     else:
         db = _seed(root, url)
     _endpoint_row(db)
-    if mode.startswith("recover"):
-        with sqlite3.connect(db) as c:
-            c.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                      ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0,
-                       0, "{}", "{}", "created", "original", None))
     review = mode.startswith("review")
     actions = (["Edit", "Title", None] if mode == "review_edit" else []) + [
         "Reject", "Review c1", "Reject", "Finish without saving",
@@ -277,11 +284,28 @@ def register_native_tools(register, root, set_approval_policy):
                     status=502
                 if mode == "auth":
                     status = 401
+                    if methods.count("getMe") == 1:
+                        def quit_over_socket():
+                            import asyncio
+                            from pal.socket_client import send_message
+                            asyncio.run(send_message(root / "pal.sock", "/quit"))
+                        threading.Timer(.5, quit_over_socket).start()
             elif self.path.endswith("/getUpdates"):
                 assert not relay_port or self.path == "/fixture/getUpdates"
                 offsets.append(req["offset"])
                 result = []
-                if len(offsets) == 1:
+                if mode in ("one-topic", "many-topics"):
+                    i = max(1, req["offset"])
+                    if req["timeout"] and i <= 66:
+                        for _ in range(150):
+                            if len(sends) >= i - 1:
+                                break
+                            threading.Event().wait(.01)
+                        result = [{"update_id": i, "message": {
+                            "message_id": 50 + i, "chat": {"id": 100},
+                            "message_thread_id": i if mode == "many-topics" else 7,
+                            "from": {"id": 200}, "text": "/status" if i <= 65 else "/quit"}}]
+                elif len(offsets) == 1:
                     status = 502
                 elif req["timeout"] and req["offset"] <= (4 + len(actions) if review else 7 if panel or decision else 4):
                     i = max(1, req["offset"])
@@ -480,15 +504,15 @@ def register_native_tools(register, root, set_approval_policy):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         with sqlite3.connect(db) as connection:
             if decision:
-                connection.execute("UPDATE channel_endpoints SET binding_key='chat:100'")
+                connection.execute("UPDATE channel_endpoints SET binding_key='chat:100' WHERE endpoint_id='telegram-fixture'")
             if mode == "user":
-                connection.execute("UPDATE channel_endpoints SET binding_key='user:200',max_message_chars=NULL")
+                connection.execute("UPDATE channel_endpoints SET binding_key='user:200',max_message_chars=NULL WHERE endpoint_id='telegram-fixture'")
             if mode == "display":
-                connection.execute("UPDATE channel_endpoints SET supports_typing=1")
+                connection.execute("UPDATE channel_endpoints SET supports_typing=1 WHERE endpoint_id='telegram-fixture'")
             if photo:
                 connection.execute("UPDATE llm_endpoints SET supports_vision=1,input_modalities_blob=?",
                                    (json.dumps(["text", "image"]),))
-            connection.execute("UPDATE channel_endpoints SET binding_metadata=?", (json.dumps({
+            connection.execute("UPDATE channel_endpoints SET binding_metadata=? WHERE endpoint_id='telegram-fixture'", (json.dumps({
                 "bot_token": "offline-fixture-bot-token", "base_url": f"http://127.0.0.1:{server.server_port}"}),))
         if relay_port:
             from tests.isolated_demo.developer.test_telegram_relay import call
@@ -545,7 +569,7 @@ def register_native_tools(register, root, set_approval_policy):
                     failed='"delivery_failed":1' in process.stdout,
                     inputs=[m["content"] for r in seen[:1] for m in r["messages"] if m["role"] == "user"])
     if mode == "auth":
-        assert process.returncode != 0 and not offsets and not sends and not seen
+        assert process.returncode == 0 and not offsets and not sends and not seen
         assert "telegram getMe rejected" in process.stderr
         return
     assert [r for r in markers if r["message_id"] == 52] == [{
@@ -676,7 +700,7 @@ def test_semantics(tmp_path, provider, mode, request):
             assert not menu["text"].startswith("# ") and "**" not in menu["text"]
             assert not re.search(r"\\[_.+-]", menu["text"])
         if mode == "auth":
-            assert raw["rc"] and not raw["offsets"] and not raw["sends"]
+            assert not raw["rc"] and not raw["offsets"] and not raw["sends"]
             continue
         assert raw["rc"] == 0, (raw["stderr"], raw["methods"][:10])
         assert all(str(m["chat_id"]) == "100" and m["message_thread_id"] == 7

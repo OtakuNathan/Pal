@@ -52,7 +52,7 @@ struct HumanStartupFailure {
 };
 // The admitted adapter allocates nonzero scope/request identifiers, and
 // keeps protocol-specific reply targets exclusively in its own owner.
-// A scope must not be reused for a different connection/actor lifetime.
+// A reply ticket is a physical address. Never infer a user identity from it.
 struct HumanReplyRoute {
   std::uint64_t scope, request;
   bool operator==(HumanReplyRoute other) const noexcept { return scope == other.scope && request == other.request; }
@@ -60,6 +60,8 @@ struct HumanReplyRoute {
 struct HumanEnvelope {
   HumanReplyRoute route;
   std::variant<std::string, history::HumanBody> input;
+  std::string actor{};
+  HumanOrigin origin() const { return {route.scope, actor}; }
 };
 struct HumanDelivery {
   HumanReplyRoute route;

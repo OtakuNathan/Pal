@@ -38,7 +38,7 @@ struct UserRouteWriteJob {
   uv_loop_t* loop;
   std::string root;
   channel::UserRoute route;
-  bool ordinary;
+  bool commit;
 };
 struct RouteWriteResult {
   channel::UserRouteReceipt saved;
@@ -90,8 +90,11 @@ PreparedAttachment execute(AttachmentJob job) noexcept { return attachment_file:
 RouteWriteResult execute(UserRouteWriteJob job) noexcept {
   channel::UserRouteOwner owner(job.root);
   auto scope = notice_scope(&job.route);
-  RouteWriteResult result{owner.save(std::exchange(job.route, {}))};
-  if(job.ordinary && result.saved.failure.ok()) {
+  if(job.commit) return {owner.save(std::exchange(job.route,{}))};
+  // Validate the existing storage before admission. Only a started turn
+  // publishes its opening route. Control traffic never touches this file.
+  RouteWriteResult result{owner.read()};
+  if(result.saved.failure.ok()) {
     // A role workspace cannot receive the resident's background results.
     auto marker = job.root + "/role_pack.json";
     struct stat st{};
@@ -160,7 +163,7 @@ EventReply execute(EventJob job) noexcept {
   // The physical channel receipt alone determines delivery. A lost device
   // settlement must not cause a second send or erase a confirmed delivery.
   if(job.confirmation) {
-    auto persisted = background::confirm(std::exchange(job.root,{}), std::exchange(job.confirmation,{}).value());
+    auto persisted = background::confirm(std::exchange(job.root, {}), std::exchange(job.confirmation, {}).value());
     lease::access::make_rw(result.confirmed).assign(transfer::move(persisted));
   }
   return result;
@@ -203,24 +206,25 @@ public:
           }
         };
         auto ticket = storage::try_owner<Completion>(this);
-        int error = ticket && job_->loop ? uv_async_init(job_->loop, &ticket->ready,
-                                                         [](uv_async_t* handle) {
-                                                           auto* done = static_cast<Completion*>(handle->data);
-                                                           auto* owner = done->owner;
-                                                           owner->job_->received.emplace(std::exchange(done->result, {}).value());
-                                                           uv_close(interop::uv_handle(handle), [](uv_handle_t* h) {
-                                                             std::unique_ptr<Completion> retired(static_cast<Completion*>(uv_handle_get_data(h)));
-                                                           });
-                                                           // Complete before the channel check callback. A close callback runs
-                                                           // afterwards and might be the final event before the loop parks.
-                                                           if(!owner->job_->confirmation && (owner->job_->snapshot_root.empty() ||
-                                                              (!owner->job_->discard && std::holds_alternative<TaskPoll>(owner->job_->received->read)))) {
-                                                             auto result = execute(std::exchange(owner->job_, {}).value());
+        int error =
+            ticket && job_->loop
+                ? uv_async_init(job_->loop, &ticket->ready,
+                                [](uv_async_t* handle) {
+                                  auto* done = static_cast<Completion*>(handle->data);
+                                  auto* owner = done->owner;
+                                  owner->job_->received.emplace(std::exchange(done->result, {}).value());
+                                  uv_close(interop::uv_handle(handle),
+                                           [](uv_handle_t* h) { std::unique_ptr<Completion> retired(static_cast<Completion*>(uv_handle_get_data(h))); });
+                                  // Complete before the channel check callback. A close callback runs
+                                  // afterwards and might be the final event before the loop parks.
+                                  if(!owner->job_->confirmation && (owner->job_->snapshot_root.empty() ||
+                                                                    (!owner->job_->discard && std::holds_alternative<TaskPoll>(owner->job_->received->read)))) {
+                                    auto result = execute(std::exchange(owner->job_, {}).value());
 
-                                                             owner->resume(async_result_type(flux_foundry::value_tag, transfer::move(result)));
-                                                           } else owner->submit_work();
-                                                         })
-                                         : UV_ENOMEM;
+                                    owner->resume(async_result_type(flux_foundry::value_tag, transfer::move(result)));
+                                  } else owner->submit_work();
+                                })
+                : UV_ENOMEM;
         if(error) {
           job_.reset();
           this->resume(async_result_type(flux_foundry::error_tag, UserRouteWriteError{error}));
@@ -376,6 +380,7 @@ class LocalResidentTextChannel::Impl {
     OpeningContext opening{};
     std::optional<channel::UserRoute> observation_origin{};
     std::vector<background::Item> notices{};
+    std::string actor{};
   };
   ThreadAffinity owner_{};
   std::unique_ptr<LocalHumanSocket> socket_;
@@ -393,6 +398,7 @@ class LocalResidentTextChannel::Impl {
     std::optional<InterruptClaim> interrupt;
   };
   using RouteInput = std::variant<LocalSocketMessage, QueuedImmediate>;
+  std::optional<HumanReplyRoute> publishing_;
   std::optional<RouteInput> route_write_; // exact reserved ingress, no model or channel data in worker
   uv_loop_t* loop_ = nullptr;
   std::optional<Pending> pending_;
@@ -404,6 +410,7 @@ class LocalResidentTextChannel::Impl {
   struct ControlRoute {
     HumanReplyRoute route;
     std::string external;
+    std::string actor{};
   };
   std::optional<ControlRoute> control_route_, configuration_route_;
   std::vector<ControlRoute> compact_waiters_;
@@ -412,12 +419,13 @@ class LocalResidentTextChannel::Impl {
   ControlPorts controls_;
   LocalPluginControl plugin_control_;
   PluginConfirmation plugin_confirmation_;
+  std::optional<HumanOrigin> plugin_origin_;
   LocalCacheReminderPort cache_;
   std::optional<channel::HumanFrames> catalogue_stage_;
   // Only published cards can authorize an exact selection. Scope is
   // allocated by the physical owner, not supplied by the peer.
   struct BoundReview {
-    std::uint64_t scope;
+    HumanOrigin source;
     ReviewBinding binding;
     std::optional<channel::UserRoute> task_route{};
     std::string_view batch() const { return binding.batch; }
@@ -477,7 +485,7 @@ class LocalResidentTextChannel::Impl {
   void send_notice(TaskNotice notice) noexcept {
     auto sent = socket_->task_notice(std::exchange(notice.route, {}), std::exchange(notice.id, {}), std::get<TaskContent>(std::exchange(notice.content, {})));
     if(sent.accepted()) {
-      notice_.emplace(NoticeCredit{sent.route, std::exchange(notice.claim, {}), std::exchange(notice.receipt,{})});
+      notice_.emplace(NoticeCredit{sent.route, std::exchange(notice.claim, {}), std::exchange(notice.receipt, {})});
       admission(sent);
     } else {
       staged_review_.reset();
@@ -520,22 +528,22 @@ class LocalResidentTextChannel::Impl {
     events_.reset(reply.source.release());
     if(!reply.confirmed.status.ok()) {
       auto status = reply.confirmed.status;
-      stdio::line(stderr, {"confirmed notification inbox write failed sqlite=",std::to_string(status.sqlite),
-                           " system=",std::to_string(status.system)," cleanup=",std::to_string(status.cleanup)});
+      stdio::line(stderr, {"confirmed notification inbox write failed sqlite=", std::to_string(status.sqlite), " system=", std::to_string(status.system),
+                           " cleanup=", std::to_string(status.cleanup)});
     }
     if(pending_ && pending_->observation_origin && !pending_->terminal && notice_binding_ &&
-       notice_scope(&*pending_->observation_origin)==notice_scope(&notice_binding_->route)) {
-      for(auto item: transfer::Drain{std::exchange(reply.confirmed.items,{})}) {
-        if(!read_range::any(pending_->notices.cbegin(), pending_->notices.cend(),[key=&item.id](auto const* seen){return seen->id==*key;}))
+       notice_scope(&*pending_->observation_origin) == notice_scope(&notice_binding_->route)) {
+      for(auto item : transfer::Drain{std::exchange(reply.confirmed.items, {})}) {
+        if(!read_range::any(pending_->notices.cbegin(), pending_->notices.cend(), [key = &item.id](auto const* seen) { return seen->id == *key; }))
           pending_->notices.push_back(transfer::move(item));
       }
     }
     if(reply.decision && control_route_) {
       auto code = *reply.decision;
       catalogue_reply(control_route_->route, code == TaskDecision::accepted
-                        ? control_reply("Response recorded.")
-                        : error_reply(code == TaskDecision::refused ? "Request is invalid or no longer active."
-                                                                   : "Response unconfirmed. Check its status before retrying."));
+                                                 ? control_reply("Response recorded.")
+                                                 : error_reply(code == TaskDecision::refused ? "Request is invalid or no longer active."
+                                                                                             : "Response unconfirmed. Check its status before retrying."));
     }
     if(auto* notice = std::get_if<TaskNotice>(&reply.result)) {
       if(notice_binding_ && (notice->id != notice_binding_->id || notice->route != notice_binding_->route)) {
@@ -651,7 +659,7 @@ class LocalResidentTextChannel::Impl {
     auto selection = claim.empty() ? std::exchange(task_selection_, {}) : std::nullopt;
     EventJob job{loop_, std::exchange(events_, {}), transfer::move(claim), disposition, transfer::move(selection)};
     job.background = background;
-    if(confirmation && disposition==TaskDisposition::accepted) {
+    if(confirmation && disposition == TaskDisposition::accepted) {
       job.confirmation.emplace(*transfer::move(confirmation));
       job.root.assign(root_);
     }
@@ -666,10 +674,12 @@ class LocalResidentTextChannel::Impl {
     if(notice_ && notice_->route == receipt.route) {
       auto credit = std::exchange(notice_, {});
       if(auto binding = std::exchange(staged_review_, {}); binding && receipt.code == LocalDeliveryCode::ok)
-        publish_binding(credit->route, *transfer::move(binding), true, notice_binding_->route);
-      event_work(std::exchange(credit->claim, {}), receipt.code == LocalDeliveryCode::ok                             ? TaskDisposition::accepted
-                                                   : (receipt.written || receipt.code == LocalDeliveryCode::cleanup) ? TaskDisposition::uncertain
-                                                                                                                     : TaskDisposition::refused, false, std::exchange(credit->receipt,{}));
+        publish_binding(credit->route, *transfer::move(binding), true, notice_binding_->route, {});
+      event_work(std::exchange(credit->claim, {}),
+                 receipt.code == LocalDeliveryCode::ok                             ? TaskDisposition::accepted
+                 : (receipt.written || receipt.code == LocalDeliveryCode::cleanup) ? TaskDisposition::uncertain
+                                                                                   : TaskDisposition::refused,
+                 false, std::exchange(credit->receipt, {}));
     }
     if(receipt.kind == LocalDeliveryKind::preview || receipt.preview_bytes) {
       // An appended terminal shares one physical batch with its preview.
@@ -827,7 +837,7 @@ class LocalResidentTextChannel::Impl {
     for(auto waiter = waiters.begin(); waiter != waiters.end(); ++waiter) {
       auto admitted = socket_->deliver_immediate(waiter->route, std::exchange(waiter->external, {}), frames);
       if(!bindings.empty()) {
-        for(auto binding : transfer::Drain{std::exchange(bindings, {})}) publish_binding(waiter->route, transfer::move(binding), admitted.accepted());
+        for(auto binding : transfer::Drain{std::exchange(bindings, {})}) publish_binding(waiter->route, transfer::move(binding), admitted.accepted(),{}, waiter->actor);
       }
       admission(transfer::move(admitted));
     }
@@ -841,7 +851,7 @@ class LocalResidentTextChannel::Impl {
                                              error_reply("Compact queue unavailable. Try again when the current turn ends.")));
         return;
       }
-      compact_waiters_.push_back({route, std::exchange(request.message.request_id, {})});
+      compact_waiters_.push_back({route, std::exchange(request.message.request_id, {}),std::exchange(request.message.envelope.actor,{})});
       admission(socket_->present_preview(route, {channel::TextDelta{"Compact requested. Waiting for the next round boundary.\n"}}));
       return;
     }
@@ -861,19 +871,17 @@ class LocalResidentTextChannel::Impl {
         request.command == HumanImmediateControl::interrupt ? (claim ? interrupt(transfer::move(claim)) : control_reply("No active turn.")) : status();
     admission(socket_->deliver_immediate(request.message.envelope.route, std::exchange(request.message.request_id, {}), transfer::move(frames)));
   }
-  void publish_binding(HumanReplyRoute route, ReviewBinding binding, bool admitted, std::optional<channel::UserRoute> task_route) {
+  void publish_binding(HumanReplyRoute route, ReviewBinding binding, bool admitted, std::optional<channel::UserRoute> task_route,std::string actor) {
     // The durable revision remains authoritative; a bounded recent-card
     // table resolves only issued physical selections.
     auto retired = std::ranges::remove(review_bindings_, binding.batch, &BoundReview::batch);
     review_bindings_.erase(retired.begin(), retired.end());
     if(admitted && !binding.actions.empty()) {
       if(review_bindings_.size() == review_binding_limit) review_bindings_.erase(review_bindings_.begin());
-      review_bindings_.push_back({route.scope, transfer::move(binding), transfer::move(task_route)});
+      review_bindings_.push_back({{route.scope,transfer::move(actor)}, transfer::move(binding), transfer::move(task_route)});
     }
   }
-  void publish_binding(HumanReplyRoute route, ReviewBinding binding, bool admitted) {
-    return publish_binding(transfer::move(route), transfer::move(binding), admitted, {});
-  }
+
 
   static ReviewResponse proposal_warning(std::string text) {
     return {{channel::TextDelta{"\n\nMemory proposal publication unconfirmed: " + transfer::move(text)}}, {}};
@@ -909,8 +917,8 @@ class LocalResidentTextChannel::Impl {
       return finish_compact_waiters(transfer::move(combined), transfer::move(bindings));
     }
     auto admitted = socket_->deliver(route, std::exchange(exact->external, {}), transfer::move(combined));
-    if(!admitted.accepted() && !plugin_confirmation_.discard()) report_.system = UV_EINVAL;
-    for(auto binding : transfer::Drain{transfer::move(bindings)}) publish_binding(route, transfer::move(binding), admitted.accepted());
+    if(!admitted.accepted() && plugin_origin_ && plugin_origin_->scope==route.scope && !plugin_confirmation_.discard()) report_.system = UV_EINVAL;
+    for(auto binding : transfer::Drain{transfer::move(bindings)}) publish_binding(route, transfer::move(binding), admitted.accepted(),{},exact->actor);
     admission(transfer::move(admitted));
     wake();
   }
@@ -940,14 +948,14 @@ class LocalResidentTextChannel::Impl {
     if(!on_owner() || !socket_ || !control_route_ || control_route_->route != route) return;
     auto exact = std::exchange(control_route_, {});
     auto admitted = socket_->deliver(route, std::exchange(exact->external, {}), std::exchange(response.frames, {}));
-    if(response.binding) publish_binding(route, std::exchange(response.binding, {}).value(), admitted.accepted());
+    if(response.binding) publish_binding(route, std::exchange(response.binding, {}).value(), admitted.accepted(),{},exact->actor);
     admission(transfer::move(admitted));
     wake();
   }
   void begin_review(ControlRoute value, ReviewRequest request) {
     auto route = value.route;
     auto authority = socket_->user_route(route, value.external, session_);
-    if(!controls_.retire_advice(route.scope) || !authority) {
+    if(!authority) {
       admission(socket_->deliver(route, std::exchange(value.external, {}), error_reply("Native memory review route unavailable.")));
       return;
     }
@@ -959,8 +967,9 @@ class LocalResidentTextChannel::Impl {
   }
   void begin_catalogue(LocalSocketMessage value, HumanLine line) {
     auto route = value.envelope.route;
+    line.actor.assign(value.envelope.actor);
     // One exact local route owns the control until terminal settlement.
-    control_route_.emplace(ControlRoute{route, transfer::move(value).request_id});
+    control_route_.emplace(ControlRoute{route, std::exchange(value.request_id,{}), std::exchange(value.envelope.actor,{})});
     auto admitted = controls_.catalogue(transfer::move(line), [this, route](CatalogueResponse result) { catalogue_result(route, transfer::move(result)); });
     if(admitted != Enqueue::queued)
       catalogue_reply(route, error_reply(admitted == Enqueue::invalid ? "This native text composition does not admit that control."
@@ -968,23 +977,24 @@ class LocalResidentTextChannel::Impl {
   }
   void begin_plugin_control(LocalSocketMessage value, PluginControlInput input, std::string text) {
     auto route = value.envelope.route;
-    control_route_.emplace(ControlRoute{route, transfer::move(value).request_id});
-    if(!plugin_control_ || !controls_.retire_advice(route.scope)) return catalogue_reply(route, error_reply("Plugin control unavailable."));
-    if(auto* command=std::get_if<PluginCommandCall>(&input)) {
-      auto origin = socket_->user_route(route,control_route_->external,session_);
-      if(origin && supports(socket_->capabilities(route),ChannelCapabilities::interaction)) {
-        command->control_scope.push_back(std::exchange(origin->endpoint,{}));
-        command->control_scope.push_back(std::exchange(origin->channel,{}));
-        command->control_scope.push_back(std::exchange(origin->scope,{}));
+    control_route_.emplace(ControlRoute{route, std::exchange(value.request_id,{}), std::exchange(value.envelope.actor,{})});
+    if(!plugin_control_) return catalogue_reply(route, error_reply("Plugin control unavailable."));
+    if(auto* command = std::get_if<PluginCommandCall>(&input)) {
+      auto origin = socket_->user_route(route, control_route_->external, session_);
+      if(origin && supports(socket_->capabilities(route), ChannelCapabilities::interaction)) {
+        command->control_scope.push_back(std::exchange(origin->endpoint, {}));
+        command->control_scope.push_back(std::exchange(origin->channel, {}));
+        command->control_scope.push_back(std::exchange(origin->scope, {}));
       }
     }
     auto code = plugin_control_(transfer::move(input), transfer::move(text), [this, route](PluginControlReply reply) {
       if(!reply.ok) return catalogue_reply(route, error_reply(std::exchange(reply.text, {})));
       if(reply.draft) {
         auto id = session_id();
-        if(!id || !plugin_confirmation_.publish(route.scope, *id, uv_hrtime() / 1000000, std::exchange(reply.draft, {}).value()))
+        if(!id || !plugin_confirmation_.discard() || !plugin_confirmation_.publish(route.scope, *id, uv_hrtime() / 1000000, std::exchange(reply.draft, {}).value()))
           return catalogue_reply(route, error_reply("Plugin confirmation unavailable."));
-        reply.text += "\nConfirm within 60 seconds on this connection. Any other message cancels.\n/confirm plugin-" + *id;
+        plugin_origin_.emplace(HumanOrigin{route.scope,control_route_->actor});
+        reply.text += "\nConfirm within 60 seconds from the same source.\n/confirm plugin-" + *id;
       }
       if(reply.text.empty()) return catalogue_reply(route, {channel::Completed{channel::CompletionKind::control, channel::FinishReason::stop}});
       catalogue_reply(route, control_reply(transfer::move(reply).text));
@@ -998,14 +1008,11 @@ class LocalResidentTextChannel::Impl {
   void dispatch_control(LocalSocketMessage value, HumanControlPlan command) {
     auto route = value.envelope.route;
     if(command.route == HumanControlRoute::side_question) {
-      if(controls_.retire_advice(route.scope)) return begin_side(transfer::move(value), std::exchange(command.text, {}), false);
-      return control_response(transfer::move(value), error_reply("Native human control boundary refused."));
+      return begin_side(transfer::move(value),std::exchange(command.text,{}),false);
     } else if(command.route == HumanControlRoute::invalid_side_question) {
-      (void)controls_.retire_advice(route.scope);
       return control_response(transfer::move(value), error_reply("Invalid native side question."));
     } else if(command.route == HumanControlRoute::status || command.route == HumanControlRoute::interrupt || command.route == HumanControlRoute::quit) {
-      if(!controls_.retire_advice(route.scope)) return control_response(transfer::move(value), error_reply("Native human control boundary refused."));
-      else if(command.route == HumanControlRoute::status) return control_response(transfer::move(value), status());
+      if(command.route == HumanControlRoute::status) return control_response(transfer::move(value), status());
       else if(command.route == HumanControlRoute::interrupt) return control_response(transfer::move(value), interrupt({}));
       else {
         control_response(transfer::move(value), control_reply("Closing native dialogue."));
@@ -1013,10 +1020,9 @@ class LocalResidentTextChannel::Impl {
         ingress_->stop();
       }
     } else if(command.route == HumanControlRoute::invalid_review) {
-      (void)controls_.retire_advice(route.scope);
       return control_response(transfer::move(value), error_reply("Usage: /memory_review [batch_id]"));
     } else if(command.route == HumanControlRoute::review_open) {
-      return begin_review({route, std::exchange(value.request_id, {})}, {std::exchange(command.text, {}), {}});
+      return begin_review({route, std::exchange(value.request_id, {}), std::exchange(value.envelope.actor,{})}, {std::exchange(command.text, {}), {}});
     } else if(command.route == HumanControlRoute::plugin) {
       if(command.plugin) return begin_plugin_control(transfer::move(value), std::exchange(command.plugin, {}).value(), std::exchange(command.text, {}));
       return control_response(transfer::move(value), error_reply("Plugin control unavailable."));
@@ -1033,7 +1039,7 @@ class LocalResidentTextChannel::Impl {
         admission(socket_->deliver(route, std::exchange(value.request_id, {}), error_reply("Native control panel selection is invalid.")));
         return;
       }
-      auto selected = controls_.panel({std::exchange(selection.id, {}), std::exchange(selection.token, {}), HumanMenuKind::panel}, route.scope);
+      auto selected = controls_.panel({std::exchange(selection.id, {}), std::exchange(selection.token, {}), HumanMenuKind::panel,value.envelope.actor}, route.scope);
       if(std::holds_alternative<channel::HumanFrames>(selected)) {
         admission(socket_->deliver(route, std::exchange(value.request_id, {}), std::get<channel::HumanFrames>(transfer::move(selected))));
         return;
@@ -1073,7 +1079,7 @@ class LocalResidentTextChannel::Impl {
         admission(socket_->deliver(route, std::exchange(value.request_id, {}), error_reply("Native cache reminder selection is unavailable.")));
         return;
       }
-      control_route_.emplace(ControlRoute{route, std::exchange(value.request_id, {})});
+      control_route_.emplace(ControlRoute{route, std::exchange(value.request_id, {}),std::exchange(value.envelope.actor,{})});
       auto accepted = cache_.select(std::exchange(value.interaction, {}).value(), *transfer::move(authority), route.scope,
                                     [this, route](CatalogueResponse response) { catalogue_result(route, transfer::move(response)); });
       if(accepted != Enqueue::queued) catalogue_reply(route, error_reply("Native cache reminder selection refused."));
@@ -1085,7 +1091,7 @@ class LocalResidentTextChannel::Impl {
         admission(socket_->deliver(route, std::exchange(value.request_id, {}), error_reply("Task selection unavailable.")));
         return;
       }
-      control_route_.emplace(ControlRoute{route, std::exchange(value.request_id, {})});
+      control_route_.emplace(ControlRoute{route, std::exchange(value.request_id, {}),std::exchange(value.envelope.actor,{})});
       auto selection = std::exchange(value.interaction, {}).value();
       task_selection_.emplace(
           TaskSelection{std::exchange(selection.id, {}), std::exchange(selection.token, {}), std::exchange(selection.input, {}), *transfer::move(authority)});
@@ -1098,10 +1104,11 @@ class LocalResidentTextChannel::Impl {
   void select_review(LocalSocketMessage value) {
     auto selection = std::exchange(value.interaction, {}).value();
     auto route = value.envelope.route;
+    auto source=value.envelope.origin();
     auto found =
-        read_range::first(review_bindings_.begin(), review_bindings_.end(), [this, id = &selection.id, route, request = &value.request_id](auto const* entry) {
+        read_range::first(review_bindings_.begin(), review_bindings_.end(), [this, id = &selection.id, route, request = &value.request_id,origin=&source](auto const* entry) {
           if(entry->binding.batch != *id) return false;
-          if(!entry->task_route) return entry->scope == route.scope;
+          if(!entry->task_route) return entry->source.matches(origin);
           // Detached tickets have a different transport scope. Compare authenticated actors.
           auto actual = socket_->user_route(route, *request, session_);
           return actual && entry->task_route->endpoint == actual->endpoint && entry->task_route->channel == actual->channel &&
@@ -1115,17 +1122,13 @@ class LocalResidentTextChannel::Impl {
         if(selection.input) decision.input.emplace(std::exchange(selection.input, {}).value());
         else decision.input.reset();
         ReviewRequest request{std::exchange(selection.id, {}), transfer::move(decision)};
-        return begin_review({route, std::exchange(value.request_id, {})}, transfer::move(request));
+        return begin_review({route, std::exchange(value.request_id, {}), std::exchange(value.envelope.actor,{})}, transfer::move(request));
       }
     }
     admission(socket_->deliver(route, transfer::move(value).request_id, error_reply("interaction is unavailable or the selection is invalid")));
   }
   void offer_ordinary(LocalSocketMessage value, history::HumanBody body) {
     auto route = value.envelope.route;
-    if(!controls_.retire_advice(route.scope)) {
-      admission(socket_->deliver(route, std::exchange(value.request_id, {}), error_reply("Native human control boundary refused.")));
-      return;
-    }
     auto message = identity(route);
     auto binding = "binding:" + message;
     const auto available = socket_->capabilities(route);
@@ -1139,7 +1142,7 @@ class LocalResidentTextChannel::Impl {
                              .cache_route = transfer::move(cache_route),
                              .cache_hot_capable = supports(available, ChannelCapabilities::cache_hot_result),
                              .opening = {std::exchange(value.opening_route, {}), std::exchange(value.handoffs, {})},
-                             .observation_origin = transfer::move(origin)});
+                             .observation_origin = transfer::move(origin), .actor=std::exchange(value.envelope.actor,{})});
     auto offered = ingress_->offer({transfer::move(message), std::nullopt, transfer::move(binding), {}, transfer::move(body)});
     if(offered == Enqueue::queued) ++report_.offered;
     else {
@@ -1155,23 +1158,20 @@ class LocalResidentTextChannel::Impl {
          control::slash_candidate(*raw, false)) {
         auto command = control::lex_command(*raw);
         if(command.name == "confirm" && command.arguments.size() == 1 && command.arguments.front().starts_with("plugin-")) {
-          auto result = plugin_confirmation_.consume(route.scope, command.arguments.front().substr(7), uv_hrtime() / 1000000);
+          const auto origin=value.envelope.origin();
+          const auto scope=plugin_origin_ && plugin_origin_->matches(&origin)?plugin_origin_->scope:0;
+          auto result = plugin_confirmation_.consume(scope, command.arguments.front().substr(7), uv_hrtime() / 1000000);
           if(std::holds_alternative<ConfirmedPluginAction>(result))
             return begin_plugin_control(transfer::move(value), std::get<ConfirmedPluginAction>(transfer::move(result)), {});
           admission(socket_->deliver(route, std::exchange(value.request_id, {}), error_reply("Plugin confirmation expired or invalid.")));
           return;
         }
       }
-      if(!plugin_confirmation_.discard()) {
-        admission(socket_->deliver(route, std::exchange(value.request_id, {}), error_reply("Plugin confirmation retirement failed.")));
-        return;
-      }
     }
     if(value.interaction) return select_interaction(transfer::move(value));
     auto route = value.envelope.route;
     if(auto* body = std::get_if<history::HumanBody>(&value.envelope.input)) {
       if(body->code() == history::HumanBodyCode::invalid) {
-        (void)controls_.retire_advice(route.scope);
         admission(socket_->deliver(route, std::exchange(value.request_id, {}), error_reply("Invalid native human semantic body.")));
         return;
       }
@@ -1185,7 +1185,6 @@ class LocalResidentTextChannel::Impl {
       return;
     }
     if(text.size() > 1024 * 1024 || !ir::valid_utf8(text) || text.find('\0') != text.npos) {
-      (void)controls_.retire_advice(route.scope);
       admission(socket_->deliver(route, std::exchange(value.request_id, {}), error_reply("Invalid native human text.")));
       return;
     }
@@ -1211,12 +1210,24 @@ class LocalResidentTextChannel::Impl {
     else admission(socket_->deliver(route, transfer::move(value).request_id, error_reply(transfer::move(reason))));
   }
   void route_joined(HumanReplyRoute expected, RouteWriteResult result) {
-    if(!on_owner() || !route_write_ || route_message(&*route_write_)->envelope.route != expected) std::terminate(); // internal exact receipt invariant
+    if(!on_owner()) std::terminate();
+    auto failure=result.saved.failure;
+    if(publishing_ && *publishing_==expected) {
+       publishing_.reset();
+       if(failure.extent==persistence::Extent::committed) ++report_.route_committed;
+       if(!failure.ok() || failure.extent!=persistence::Extent::committed || result.saved.value) {
+          ++report_.route_write_failed;
+          auto message = "user route commit failed code=" + std::to_string(static_cast<int>(failure.code)) +
+                      " extent=" + std::to_string(static_cast<int>(failure.extent)) + " system=" + std::to_string(failure.system) +
+                      " cleanup=" + std::to_string(failure.cleanup) + "\n";
+          std::fputs(message.c_str(), stderr);
+       }
+       wake();
+       return;
+    }
+    if(!route_write_ || route_message(&*route_write_)->envelope.route != expected) std::terminate();
     auto input = std::exchange(route_write_, {});
-    auto receipt = std::exchange(result.saved, {});
-    auto failure = receipt.failure;
-    if(failure.extent == persistence::Extent::committed) ++report_.route_committed;
-    if(!failure.ok() || receipt.value || failure.extent != persistence::Extent::committed) {
+    if(!failure.ok()) {
       ++report_.route_write_failed;
       auto reason = "Native user route persistence refused (code=" + std::to_string(static_cast<int>(failure.code)) +
                     ", extent=" + std::to_string(static_cast<int>(failure.extent)) + ", system=" + std::to_string(failure.system) +
@@ -1252,20 +1263,24 @@ class LocalResidentTextChannel::Impl {
     } else if(std::get<history::HumanBody>(message->envelope.input).code() == history::HumanBodyCode::invalid) return dispatch_route(transfer::move(input));
     if(cache_.activity && !message->interaction) cache_.activity();
     auto route = message->envelope.route;
-    auto value = socket_->user_route(route, message->request_id, session_, true);
+    auto value = socket_->user_route(route, message->request_id, session_);
     if(!value) return refuse_route(transfer::move(input), "Native human route identity refused.");
     // Copy the exact admitted route before the persistence worker consumes it.
     // An immediate command or later channel activity cannot replace this value.
     message->opening_route.emplace(*value);
     auto* text = std::get_if<std::string>(&message->envelope.input);
     bool ordinary_turn = std::holds_alternative<LocalSocketMessage>(input) && !message->interaction && (!text || !control::slash_candidate(*text, false));
+    if(!ordinary_turn) return dispatch_route(transfer::move(input));
     route_write_.emplace(transfer::move(input));
     ++report_.route_writes;
+    route_job(route,*transfer::move(value),false);
+  }
+  void route_job(HumanReplyRoute route,channel::UserRoute value,bool commit) {
     static const auto blueprint =
         flux_foundry::make_blueprint<UserRouteWriteJob, UserRouteWriteError>() | ff_static::await_inline<UserRouteWriteAwaitable>() | flux_foundry::end();
     RouteReceiver receiver{this, route};
     auto runner = flux_foundry::make_runner_view(blueprint, receiver);
-    if(!runner(UserRouteWriteJob{loop_, root_, *transfer::move(value), ordinary_turn}))
+    if(!runner(UserRouteWriteJob{loop_, root_, transfer::move(value), commit}))
       receiver.emplace(flux_foundry::error_t<UserRouteWriteError>{UserRouteWriteError{UV_ENOMEM}});
   }
   template <class Handle> static void retire_loop_handle(Handle* handle) noexcept {
@@ -1438,7 +1453,7 @@ class LocalResidentTextChannel::Impl {
       if(!compact_waiters_.empty() && !control_route_ && !pending_) finish_compact_waiters(error_reply("Resident stopped before compact could complete."), {});
       if(tool_job_ || (observation_ && (tool_notice_ || !observation_->task_claim.empty()))) return;
       if(tool_notice_ && !observation_) return settle_tool(TaskDisposition::refused);
-      if(event_job_ || preference_.done || !attachments_.pending.empty() || notice_ || staging_notice_ || route_write_ || pending_ || control_route_ ||
+      if(event_job_ || preference_.done || !attachments_.pending.empty() || notice_ || staging_notice_ || publishing_ || route_write_ || pending_ || control_route_ ||
          side_route_ || configuration_route_ || socket_->output_pending() || (configuration_ && configuration_->output_pending()))
         return;
       advance<E::Close>();
@@ -1485,7 +1500,7 @@ class LocalResidentTextChannel::Impl {
     // A dialogue settlement can precede the common program's final
     // receipt by one owner tick. Do not start an idle control in that gap.
     auto facts = ingress_->view();
-    if((configuration_route_ && !configuration_background_copy_) || !facts.serving || !std::holds_alternative<Idle>(facts.phase) || facts.pending_users ||
+    if(publishing_ || (configuration_route_ && !configuration_background_copy_) || !facts.serving || !std::holds_alternative<Idle>(facts.phase) || facts.pending_users ||
        (facts.control_hold && facts.control_hold->kind == ControlWorkKind::memory_maintenance))
       return;
     // The final answer or interruption may close the turn without a
@@ -1568,8 +1583,8 @@ public:
     std::optional<HumanReplyRoute> origin;
     if(pending_ && pending_->message == msg.turn) origin.emplace(pending_->route);
     auto result = socket_->active_message(transfer::move(msg), transfer::move(origin));
-    if(auto* immediate=std::get_if<A>(&result)) return *immediate;
-    auto sent=std::get<LocalDeliveryAdmission>(transfer::move(result));
+    if(auto* immediate = std::get_if<A>(&result)) return *immediate;
+    auto sent = std::get<LocalDeliveryAdmission>(transfer::move(result));
     admission(sent);
     switch(sent.code) {
     case LocalDeliveryCode::ok:
@@ -1622,10 +1637,10 @@ public:
   bool refresh_menu(channel::CommandMenu menu) noexcept { return on_owner() && socket_ && socket_->refresh_menu(transfer::move(menu)); }
   int bind_inputs(DeviceInputs inputs) noexcept {
     if(!inputs.model && !inputs.deliveries) return 0;
-    if(!inputs.model || !inputs.deliveries || !on_owner() || phase_.state()!=S::Serving || events_ || tool_source_) return UV_EINVAL;
-    if(int rc=observation_watch_.attach(loop_, inputs.model->descriptor(), this, readable_observation)) return rc;
+    if(!inputs.model || !inputs.deliveries || !on_owner() || phase_.state() != S::Serving || events_ || tool_source_) return UV_EINVAL;
+    if(int rc = observation_watch_.attach(loop_, inputs.model->descriptor(), this, readable_observation)) return rc;
     tool_source_.reset(inputs.model.release());
-    if(int rc=event_watch_.attach(loop_, inputs.deliveries->descriptor(), this, readable_event)) return rc;
+    if(int rc = event_watch_.attach(loop_, inputs.deliveries->descriptor(), this, readable_event)) return rc;
     events_.reset(inputs.deliveries.release());
     return 0;
   }
@@ -1689,7 +1704,18 @@ public:
   OpeningContext take_opening_context(std::string_view binding, std::string_view message) noexcept {
     if(!on_owner() || !pending_ || pending_->terminal || pending_->binding != binding || pending_->message != message) return {};
     auto opening = std::exchange(pending_->opening, {});
-    if(opening.route && socket_) lease::access::make_rw(opening.destinations).assign(socket_->task_destinations(true));
+    if(opening.route && socket_) {
+      auto route=pending_->route;
+      auto observed=socket_->user_route(route,pending_->external,session_,true);
+      if(!observed || *observed!=*opening.route) {
+        ++report_.route_write_failed;
+        std::fputs("opening route unavailable at turn start\n",stderr);
+      } else {
+        publishing_.emplace(route);
+        route_job(route,*transfer::move(observed),true);
+      }
+      lease::access::make_rw(opening.destinations).assign(socket_->task_destinations(true));
+    }
     return opening;
   }
   bool compact_pending(std::string_view binding, std::string_view message) const noexcept {
@@ -1723,9 +1749,9 @@ public:
     // Preview only measures. The actual round appends to the checkpoint
     // ledger and the text together. A declined item remains in the inbox.
     auto* items = &pending_->notices;
-    for(std::size_t index=0; index<items->size();) {
+    for(std::size_t index = 0; index < items->size();) {
       auto const* item = &(*items)[index];
-      if(port->observe(item->text, {}, item->id)) items->erase(items->begin()+static_cast<std::ptrdiff_t>(index));
+      if(port->observe(item->text, {}, item->id)) items->erase(items->begin() + static_cast<std::ptrdiff_t>(index));
       else ++index;
     }
     for(auto receipt : socket_->interject(pending_->route, transfer::move(port))) admission(receipt);
@@ -1912,7 +1938,7 @@ public:
     auto combined = transfer::move(publication).frames;
     auto observed = socket_->deliver(pending_->route, std::exchange(pending_->external, {}), transfer::move(combined));
     for(auto binding = bindings.begin(); binding != bindings.end(); ++binding)
-      publish_binding(pending_->route, std::exchange(*binding, {}), observed.accepted());
+      publish_binding(pending_->route, std::exchange(*binding, {}), observed.accepted(),{},pending_->actor);
     admission(observed);
     if(!observed.accepted()) return DeliveryRejected{"native local outbox refused reply"};
     return OutboxAccepted{transfer::move(value).binding};
@@ -1942,7 +1968,7 @@ public:
       auto bindings = std::exchange(publication.bindings, {});
       auto combined = transfer::move(publication).frames;
       auto admitted = socket_->deliver(pending_->route, std::exchange(pending_->external, {}), transfer::move(combined));
-      for(auto binding : transfer::Drain{transfer::move(bindings)}) publish_binding(pending_->route, transfer::move(binding), admitted.accepted());
+      for(auto binding : transfer::Drain{transfer::move(bindings)}) publish_binding(pending_->route, transfer::move(binding), admitted.accepted(),{},pending_->actor);
       admission(transfer::move(admitted));
     }
     auto cache_route = std::exchange(pending_->cache_route, {});
@@ -1987,7 +2013,7 @@ public:
     auto code = socket_->cache_notice(std::exchange(publication.route, {}), std::exchange(publication.result, {}),
                                       ff_static::bind_once(
                                           [this, scope = publication.scope, stage_failed](auto binding, auto done, LocalDeliveryCode result) {
-                                            if(binding) publish_binding(scope, std::exchange(*binding, {}), result == LocalDeliveryCode::ok);
+                                            if(binding) publish_binding(scope, std::exchange(*binding, {}), result == LocalDeliveryCode::ok,cache_authority_ ? std::optional(cache_authority_->first) : std::nullopt, {});
                                             done(result == LocalDeliveryCode::ok && !stage_failed);
                                             wake();
                                           },
@@ -2062,9 +2088,7 @@ public:
   LocalResidentChannelReport report() const { return report_; }
 };
 void LocalResidentTextChannel::wake_observations() const noexcept { impl_->wake_observations(); }
-int LocalResidentTextChannel::bind_inputs(DeviceInputs source) const noexcept {
-  return impl_->bind_inputs(transfer::move(source));
-}
+int LocalResidentTextChannel::bind_inputs(DeviceInputs source) const noexcept { return impl_->bind_inputs(transfer::move(source)); }
 void LocalResidentTextChannel::bind_observations(BackgroundIngress offer, LocalObservationSource source) const {
   impl_->bind_observations(transfer::move(offer), transfer::move(source));
 }

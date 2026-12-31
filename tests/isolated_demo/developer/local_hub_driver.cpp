@@ -534,11 +534,13 @@ void stable_resident_directory() {
   assert(next.code == c::HubCode::ok && next.created && next.row);
   assert(next.row->pin.mount == pin.mount + 3);
 }
-enum class AckCase { reorder, duplicate, unknown, extent, held_duplicate, selection, wrong_actor, wrong_token, expired, refused };
+enum class AckCase { reorder, duplicate, unknown, extent, held_duplicate, load, join, pressure, selection, wrong_actor, wrong_token, expired, refused };
 class AckPort final {
   int fd_[2]{-1, -1};
   bool initial_ = true;
   AckCase mode_;
+  std::uint64_t sequence_ = 0;
+  bool blocked_ = true;
   std::deque<b::QueuedHumanReceipt> replies_;
   b::QueuedHumanReceipt preview_{};
   bool selection_ = false;
@@ -576,6 +578,13 @@ public:
   bool open(std::string, c::ExternalChannelDeclaration) noexcept { return ::pipe(fd_) == 0 && n::posix::set_nonblocking(fd_[0]); }
   int wake_fd() noexcept { return fd_[0]; }
   b::QueuedHumanIngress take_input() noexcept {
+    if(mode_ == AckCase::load || mode_ == AckCase::join || mode_ == AckCase::pressure) {
+      if(sequence_ == (mode_ == AckCase::load ? 10000U : 4U)) return b::QueueRead::empty;
+      auto token = ++sequence_;
+      auto source = mode_ != AckCase::load && token == 2 ? 1 : token;
+      return b::QueuedHumanInput{"topic-" + std::to_string(source), "request-" + std::to_string(token), token,
+                                  std::string(mode_ != AckCase::load && token == 4 ? "/status" : "text-" + std::to_string(token))};
+    }
     if(std::exchange(selection_, false))
       return b::QueuedHumanInput{
           mode_ == AckCase::wrong_actor ? "other" : "actor", "callback", 2, std::string{},
@@ -590,7 +599,18 @@ public:
   }
   b::LocalDeliveryCode submit(b::QueuedHumanPresentation p) noexcept {
     using Code = b::LocalDeliveryCode;
-    if(cache()) {
+    if(mode_ == AckCase::load) {
+      assert(p.request == "request-" + std::to_string(p.route_token));
+    } else if(mode_ == AckCase::join || mode_ == AckCase::pressure) {
+      if(p.route_token == 2) {
+        assert(p.frames.size() == 1 && std::holds_alternative<c::Completed>(p.frames.front()));
+        if(mode_ == AckCase::pressure && std::exchange(blocked_, false)) return Code::busy;
+      }
+      if(p.route_token == 3) {
+        assert(p.frames.size() == 2 && std::get<c::TextDelta>(p.frames.front()).text == b::interjection_ack);
+      }
+    }
+    if(cache() || mode_ == AckCase::load || mode_ == AckCase::join || mode_ == AckCase::pressure) {
       replies_.push_back({p.ticket, Code::ok, p.extent});
       assert(::write(fd_[1], "x", 1) == 1);
       return Code::ok;
@@ -635,6 +655,83 @@ public:
     return b::make_queued_human_transport(loop, transfer::move(d), prefix, pal::native_v1::port::make<b::HumanQueuePort, AckPort>(mode_));
   }
 };
+struct Capture {
+  bool commit = false;
+  b::InterjectionKeys members{};
+  unsigned accepted = 0;
+  b::InterjectionKeys expected() noexcept { return members; }
+  bool publish(std::vector<std::string> messages, b::InterjectionKeys keys) noexcept {
+    assert(messages.size() == 3);
+    assert(std::ranges::count(messages, "hello") == 1 && std::ranges::count(messages, "text-2") == 1 &&
+           std::ranges::count(messages, "text-3") == 1);
+    if(commit) assert(keys == members);
+    else lease::access::make_rw(members).assign(transfer::move(keys));
+    return commit;
+  }
+  bool observe(std::string, n::execution::ObservationCapture, std::string) noexcept { std::abort(); }
+  void admitted(b::InputAdmission input) noexcept {
+    assert(input.endpoint == (input.request == "fixture" ? "recovery" : "external"));
+    ++accepted;
+  }
+};
+void drain_success(uv_loop_t* loop, b::LocalHumanSocket* owner, unsigned count) {
+  for(unsigned i = 0; i < 1000 && count; ++i) {
+    uv_run(loop, UV_RUN_NOWAIT);
+    while(auto receipt = owner->take_delivery()) {
+      assert(receipt->code == b::LocalDeliveryCode::ok && count);
+      --count;
+    }
+    if(count) ::usleep(1000);
+  }
+  assert(!count && !owner->output_pending());
+}
+void bounded_mailbox(AckCase mode) {
+  Root root;
+  Loop loop;
+  b::LocalHumanSocket owner(&loop.loop);
+  c::ConfiguredChannelPlan plan;
+  plan.sockets.push_back({root.path(), "recovery", root.socket()});
+  plan.external.push_back({"external", "fixture", "provider", "1"});
+  assert(!owner.start_provider_group(root.path(), transfer::move(plan),
+                                     {{{"fixture", "provider", "1"}}, n::port::make<b::ExternalChannelFactoryPort, AckFactory>(mode)}));
+  if(mode == AckCase::load) {
+    for(unsigned i = 1; i <= 10000; ++i) {
+      auto request = opening(&loop.loop, &owner);
+      assert(request.envelope.actor == "topic-" + std::to_string(i));
+      assert(owner.buffered_messages() <= 64);
+      assert(owner.deliver(request.envelope.route, request.request_id, {c::MessageEnd{}}).accepted());
+      if(i == 64) assert(std::get<b::LocalSocketError>(owner.take()) == b::LocalSocketError::pending);
+      if(i % 64 == 0 || i == 10000) drain_success(&loop.loop, &owner, i == 10000 ? 16 : 64);
+    }
+  } else {
+    auto request = opening(&loop.loop, &owner);
+    assert(request.envelope.actor == "topic-1");
+    auto fd = send_human(root.socket());
+    uv_run(&loop.loop, UV_RUN_NOWAIT);
+    auto control = owner.take_immediate(true, true);
+    assert(control && control->message.request_id == "request-4");
+    assert(owner.deliver_immediate(control->message.envelope.route, control->message.request_id, {c::MessageEnd{}}).accepted());
+    drain_success(&loop.loop, &owner, 1);
+    for(unsigned i = 0; i < 5; ++i) {
+      uv_run(&loop.loop, UV_RUN_NOWAIT);
+      assert(!owner.take_immediate(true, true));
+    }
+    Capture probe;
+    n::ResidentSlot<b::HumanInterjection, Capture> receiver(&probe);
+    auto route = request.envelope.route;
+    assert(owner.interject(route, receiver.bind_input()).empty());
+    assert(!probe.accepted && probe.members.size() == 3);
+    probe.commit = true;
+    auto acks = owner.interject(route, receiver.bind_input());
+    assert(acks.size() == 3 && probe.accepted == 3);
+    for(auto it = acks.cbegin(); it != acks.cend(); ++it) assert(it->accepted() && it->route != route);
+    drain_success(&loop.loop, &owner, 3);
+    assert(owner.deliver(route, request.request_id, {c::MessageEnd{}}).accepted());
+    drain_success(&loop.loop, &owner, 1);
+    assert(!::close(fd));
+  }
+  assert(owner.buffered_messages() == 0 && !owner.close());
+}
 void receipt_order(AckCase mode) {
   Root root;
   Loop loop;
@@ -939,6 +1036,7 @@ int main() {
   asynchronous_close_and_reuse();
   refused_bind();
   stable_resident_directory();
+  for(auto mode : {AckCase::load, AckCase::join,AckCase::pressure}) bounded_mailbox(mode);
   for(auto mode : {AckCase::reorder, AckCase::duplicate, AckCase::unknown, AckCase::extent, AckCase::held_duplicate}) receipt_order(mode);
   for(auto mode : {AckCase::selection, AckCase::wrong_actor, AckCase::wrong_token, AckCase::expired, AckCase::refused}) cache_card_detach(mode);
   unresolved_delivery();

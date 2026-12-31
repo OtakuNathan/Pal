@@ -78,8 +78,8 @@ native fallback failure ledger owns same-reason cooldown and terminal
 retirement; the provider callback still supplies the existing
 transient/permanent classification and safe diagnostic.
 
-The last accepted user route is a separate native local persistence
-owner. Native bootstrap selects it in the actual ChannelRuntime.
+The last ordinary turn's opening route has a separate native persistence
+owner. Controls, interjections and notices leave this destination intact. Native bootstrap selects it in the actual ChannelRuntime.
 It reads and publishes the existing `channel/last_user_route.json`
 format, with the provider-specific reply target represented as opaque
 JSON bytes rather than model IR. Wide integers and the legacy JSON
@@ -353,12 +353,12 @@ I/O correctness.
 
 `bootstrap/queued_human_transport.hpp` separates the physical queue
 contract from both the resident reducer and the language binding. One
-unique transport maps provider actor/request identities to native scopes
-and exact replies. It owns bounded normalized ingress, delivery credits,
-and a nonblocking pipe watch; no polling timer is used for ingress.
-A one-shot libuv deadline exists only while a delivery receipt is
-outstanding. A missing receipt retains unresolved credit and refuses
-clean retirement rather than replaying an unknown delivery.
+unique transport binds each admitted input to a fresh reply handle. The
+provider owns actor identity, namespaced by the mounted generation. The
+64-credit limit bounds live work. Finished topics consume no capacity.
+A terminal reserves credit at input admission. A confirmed busy refusal
+can defer its submission within the original deadline. Unknown outcomes
+settle once on isolation. No submitted operation is retried.
 
 The six basic queue operations in `bootstrap/human_queue_import.def` open
 a channel, take input, read the exact route snapshot, submit presentation,

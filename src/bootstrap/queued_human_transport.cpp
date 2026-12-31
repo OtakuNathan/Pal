@@ -71,13 +71,14 @@ class QueuedTransport final {
     MaintenanceNoticeDone notice{};
     bool task = false;
     std::optional<QueuedHumanReceipt> completed{};
+    // Only a definitive refusal before submission is eligible for dispatch.
+    std::optional<QueuedHumanPresentation> unsubmitted{};
   };
   uv_loop_s* loop_;
   channel::ExternalChannelDeclaration declaration_;
   std::uint64_t prefix_, next_scope_ = 1, next_request_ = 1, next_ticket_ = 1, last_route_token_ = 0;
   port::Owner<HumanQueuePort> port_;
   std::deque<QueuedHumanInput> input_;
-  std::map<std::string, std::uint64_t, std::less<>> actors_;
   std::map<std::uint64_t, Active> active_;
   std::deque<Credit> pending_;
   std::optional<channel::UserRoute> observed_;
@@ -123,35 +124,18 @@ class QueuedTransport final {
       if(auto done = std::exchange(credit->notice, {})) done(code);
     }
   }
-  // A rejected ingress has no delivery receipt to retire. Keep unobserved
-  // listener failures fatal even if shutdown races the next take().
   bool listener_error_reported_ = false;
-  bool receipt_failure_ = false;
-  LocalSocketError report_failure() noexcept {
-    if(receipt_failure_) return listener_error_reported_ ? LocalSocketError::pending : LocalSocketError::receipt_failed;
-    listener_error_reported_ = true;
-    return LocalSocketError::listener_failed;
+  LocalSocketError report_failure() const noexcept { return listener_error_reported_ ? LocalSocketError::pending : LocalSocketError::receipt_failed; }
+  void fault(char const* reason, int code) noexcept {
+    if(code) stdio::line(stderr, {"native queue fault reason=", reason, " code=", std::to_string(code)});
+    receipt_failure(reason);
   }
-  void fault(char const* reason, bool ingress_only, int code) noexcept {
-    if(opened_ && !closing_ && port_->framed_ingress()) return receipt_failure(reason);
-    if(!failure_)
-      stdio::line(stderr, {"native queue fault provider=", declaration_.provider.c_str(), " kind=", declaration_.kind.c_str(), " reason=", reason,
-                           " code=", std::to_string(code), " pending=", std::to_string(pending_.size()), " receipts=", std::to_string(receipts_.size()),
-                           " active=", std::to_string(active_.size())});
-    failure_ = true;
-    if(!ingress_only) clean_ = false;
-    if(poll_initialized_ && uv_poll_stop(&poll_)) clean_ = false;
-    if(deadline_initialized_ && uv_timer_stop(&deadline_)) clean_ = false;
-    fail_notices(LocalDeliveryCode::io);
-    notify();
-  }
-  void fault(char const* reason) noexcept { return fault(reason, false, 0); }
+  void fault(char const* reason) noexcept { receipt_failure(reason); }
 
   // Return one outcome per admitted credit. A lost ACK cannot establish
   // refusal, so pending effects remain uncertain. Keep already known results.
   void receipt_failure(char const* reason) noexcept {
     if(failure_) return;
-    receipt_failure_ = true;
     stdio::line(stderr,
                 {"native channel receipt failure provider=", declaration_.provider.c_str(), " kind=", declaration_.kind.c_str(), " reason=", reason,
                  " pending=", std::to_string(pending_.size()), " buffered=", std::to_string(input_.size()), " active=", std::to_string(active_.size())});
@@ -167,11 +151,25 @@ class QueuedTransport final {
       pending_.pop_front();
       if(credit.notice) credit.notice(LocalDeliveryCode::cleanup);
       else {
-        auto result = credit.completed.value_or(QueuedHumanReceipt{credit.ticket, LocalDeliveryCode::cleanup, 0});
+        auto result =
+            credit.completed.value_or(QueuedHumanReceipt{credit.ticket, credit.unsubmitted ? LocalDeliveryCode::busy : LocalDeliveryCode::cleanup, 0});
         receipts_.push_back({result.code, credit.route, result.written, credit.extent, 0, 0, credit.kind});
       }
     }
     notify();
+  }
+  bool deferred() const noexcept { return !pending_.empty() && pending_.back().unsubmitted.has_value(); }
+  void flush_deferred() noexcept {
+    if(!deferred()) return;
+    uv_update_time(loop_);
+    for(auto it = pending_.begin(); it != pending_.end(); ++it) {
+      if(!it->unsubmitted) continue;
+      if(it->deadline <= uv_now(loop_)) return receipt_failure("submission_deadline");
+      auto code = port_->submit(*it->unsubmitted);
+      if(code == LocalDeliveryCode::busy) return;
+      if(code != LocalDeliveryCode::ok) return fault("terminal_submit", static_cast<int>(code));
+      it->unsubmitted.reset();
+    }
   }
   void arm_deadline() noexcept {
     if(!deadline_initialized_ || closing_ || failure_) return;
@@ -182,10 +180,12 @@ class QueuedTransport final {
     uv_update_time(loop_);
     auto now = uv_now(loop_);
     auto left = pending_.front().deadline > now ? pending_.front().deadline - now : 0;
+    if(deferred() && left > 25) left = 25;
     if(uv_timer_start(
            &deadline_,
            [](uv_timer_t* timer) {
              auto* self = static_cast<QueuedTransport*>(timer->data);
+             self->flush_deferred();
              self->pump();
              if(!self->pending_.empty()) {
                uv_update_time(self->loop_);
@@ -211,12 +211,12 @@ class QueuedTransport final {
     for(unsigned i = 0; i < limit && input_.size() < limit; ++i) {
       auto taken = port_->take_input();
       if(auto* error = std::get_if<QueueRead>(&taken)) {
-        if(*error == QueueRead::failed) fault("ingress_read", true, 0);
+        if(*error == QueueRead::failed) fault("ingress_read", 0);
         break;
       }
       auto message = std::get<QueuedHumanInput>(transfer::move(taken));
       if(!field(message.actor) || !field(message.request) || message.route_token <= last_route_token_) {
-        fault("ingress_identity", true, 0);
+        fault("ingress_identity", 0);
         break;
       }
       last_route_token_ = message.route_token;
@@ -237,11 +237,11 @@ class QueuedTransport final {
           !field(message.interaction->token) || message.interaction->id.size() > 256 || message.interaction->token.size() > 256 ||
           (message.interaction->input &&
            (message.interaction->input->size() > history::human_text_limit || message.interaction->input->find('\0') != std::string::npos)))) {
-        fault("interaction", true, 0);
+        fault("interaction", 0);
         break;
       }
       if(auto* plain = std::get_if<std::string>(&message.body); plain && plain->size() > history::human_text_limit) {
-        fault("text_limit", true, 0);
+        fault("text_limit", 0);
         break;
       }
       input_.push_back(transfer::move(message));
@@ -259,7 +259,7 @@ class QueuedTransport final {
       auto receipt = std::get<QueuedHumanReceipt>(transfer::move(taken));
       // The bounded ledger stays in admission order for the deadline timer.
       auto found = std::ranges::find(pending_, receipt.ticket, &Credit::ticket);
-      if(found == pending_.end() || found->completed || receipt.written > found->extent ||
+      if(found == pending_.end() || found->completed || found->unsubmitted || receipt.written > found->extent ||
          (receipt.code == LocalDeliveryCode::ok && receipt.written != found->extent)) {
         stdio::line(stderr, {"native queue receipt ticket=", std::to_string(receipt.ticket),
                              " expected_extent=", std::to_string(found == pending_.end() ? std::size_t{} : found->extent),
@@ -301,47 +301,58 @@ class QueuedTransport final {
       notify();
     }
   }
-  std::optional<LocalSocketMessage> accept(QueuedHumanInput input) noexcept {
-    auto found = actors_.find(input.actor);
-    if(found == actors_.end() && (actors_.size() >= limit || next_scope_ > human_scope_mask)) {
-      fault("actor_limit");
-      return {};
-    }
-    auto scope = found != actors_.end() ? found->second : actors_.emplace(input.actor, prefix_ + next_scope_++).first->second;
-    if(!next_request_ || active_.size() >= limit) {
-      fault("request_limit");
-      return {};
-    }
-    HumanReplyRoute route{scope, next_request_++};
-    auto request = input.request;
-    active_.emplace(route.request, Active{route, std::exchange(input.request, {}), std::exchange(input.actor, {}), input.route_token});
-    return LocalSocketMessage{{route, std::exchange(input.body, {})}, transfer::move(request), std::exchange(input.interaction, {})};
+  // A terminal needs a credit even if a preview or a detached notice is
+  // concurrently awaiting its receipt. Never sell that credit twice.
+  std::size_t occupied() const noexcept {
+    std::size_t count = pending_.size() + receipts_.size();
+    for(auto it = active_.cbegin(); it != active_.cend(); ++it)
+      if(!it->second.terminal) ++count;
+    return count;
+  }
+  bool capacity(std::size_t count) const noexcept {
+    return !deferred() && count <= limit - active_.size() && occupied() + count <= limit && next_scope_ <= human_scope_mask &&
+           count <= human_scope_mask - next_scope_ + 1 && next_request_ && next_ticket_ && count <= UINT64_MAX - next_request_ &&
+           count <= UINT64_MAX - next_ticket_;
+  }
+  LocalSocketMessage accept(QueuedHumanInput input) noexcept {
+    HumanReplyRoute route{prefix_ + next_scope_++, next_request_++};
+    active_.emplace(route.request, Active{route, input.request, input.actor, input.route_token});
+    return {{route, std::exchange(input.body, {}), std::exchange(input.actor, {})}, std::exchange(input.request, {}), std::exchange(input.interaction, {})};
   }
   LocalDeliveryAdmission send(HumanReplyRoute route, std::optional<std::string> request, channel::HumanFrames frames, LocalDeliveryKind kind) noexcept {
     auto found = active_.find(route.request);
     if(closing_ || failure_ || found == active_.end() || found->second.route != route || (request && *request != found->second.request))
       return {LocalDeliveryCode::wrong_route, route, 0, kind};
     auto* value = &found->second;
-    if(value->terminal || (kind == LocalDeliveryKind::preview && value->preview) || pending_.size() >= limit) return {LocalDeliveryCode::busy, route, 0, kind};
+    if(value->terminal || (kind == LocalDeliveryKind::preview && (value->preview || !capacity(1))) || pending_.size() >= limit)
+      return {LocalDeliveryCode::busy, route, 0, kind};
     if(!supports(port_->capabilities(), ChannelCapabilities::interaction))
       for(auto frame = frames.cbegin(); frame != frames.cend(); ++frame)
         if(std::holds_alternative<channel::InteractiveCard>(*frame)) return {LocalDeliveryCode::invalid_frame, route, 0, kind};
     auto size = extent(frames);
     if(!size || !next_ticket_) return {LocalDeliveryCode::frame_limit, route, 0, kind};
     auto ticket = next_ticket_;
-    auto code = port_->submit({ticket, value->request, value->token, transfer::move(frames), *size, kind});
-    if(code != LocalDeliveryCode::ok) {
-      if(code != LocalDeliveryCode::busy) fault("submit", false, static_cast<int>(code));
+    QueuedHumanPresentation offer{ticket, value->request, value->token, transfer::move(frames), *size, kind};
+    std::optional<QueuedHumanPresentation> blocked;
+    LocalDeliveryCode code;
+    if(kind == LocalDeliveryKind::terminal) {
+      code = deferred() ? LocalDeliveryCode::busy : port_->submit(offer);
+      if(code == LocalDeliveryCode::busy) blocked.emplace(transfer::move(offer));
+    } else code = port_->submit(transfer::move(offer));
+    if(code != LocalDeliveryCode::ok && (kind != LocalDeliveryKind::terminal || code != LocalDeliveryCode::busy)) {
+      if(code != LocalDeliveryCode::busy) fault("submit", static_cast<int>(code));
       return {code, route, 0, kind};
     }
     ++next_ticket_;
     uv_update_time(loop_);
     pending_.push_back({ticket, route, *size, kind, uv_now(loop_) + receipt_timeout_ms});
-    arm_deadline();
+    if(blocked) pending_.back().unsubmitted.emplace(*transfer::move(blocked));
     if(kind == LocalDeliveryKind::terminal) value->terminal = true;
     else value->preview = true;
+    // Timer failure synchronously retires active routes. Finish using value first.
+    arm_deadline();
     notify();
-    return {code, route, *size, kind};
+    return {LocalDeliveryCode::ok, route, *size, kind};
   }
 
 public:
@@ -365,7 +376,7 @@ public:
     if(uv_poll_start(&poll_, UV_READABLE, [](uv_poll_t* handle, int status, int) {
          auto* self = static_cast<QueuedTransport*>(handle->data);
          if(status < 0) {
-           self->fault("poll", false, status);
+           self->fault("poll", status);
            return;
          }
          // A byte announces that at least one queue can be observed. Do not
@@ -378,7 +389,7 @@ public:
          char bytes[256];
          auto n = ::read(self->fd_, bytes, sizeof(bytes));
          if(n == 0 || (n < 0 && errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)) {
-           self->fault("notify_read", false, n == 0 ? 0 : errno);
+           self->fault("notify_read", n == 0 ? 0 : errno);
            return;
          }
          self->pump();
@@ -391,7 +402,8 @@ public:
     return true;
   }
   ChannelCapabilities capabilities() const noexcept { return opened_ && !closing_ ? port_->capabilities() : ChannelCapabilities::none; }
-  bool ready() const noexcept { return opened_ && !closing_ && (failure_ ? !listener_error_reported_ : !input_.empty()); }
+  bool failed() const noexcept { return failure_; }
+  bool ready() const noexcept { return opened_ && !closing_ && (failure_ ? !listener_error_reported_ : !input_.empty() && capacity(1)); }
   std::string auth_fields() noexcept {
     if(!opened_ || closing_ || failure_ || reserved() || !input_.empty() || output_pending() || cache_pending()) return {};
     return port_->auth_fields();
@@ -399,7 +411,7 @@ public:
   IngressFence fence(bool pause) noexcept {
     // The broken stream has already stopped polling. The Hub acknowledges
     // isolation only if a recovery socket survives. Reload replaces the port.
-    if(opened_ && !closing_ && receipt_failure_) {
+    if(opened_ && !closing_ && failure_) {
       if(!pause) return IngressFence::failed;
       listener_error_reported_ = true;
       return IngressFence::ready;
@@ -408,71 +420,69 @@ public:
     if(pause && (reserved() || !input_.empty() || output_pending() || cache_pending())) return IngressFence::busy;
     return port_->fence(pause);
   }
-  bool reserved() const noexcept { return !active_.empty(); }
+  bool reserved() const noexcept {
+    for(auto it = active_.cbegin(); it != active_.cend(); ++it)
+      if(!it->second.terminal) return true;
+    return false;
+  }
   std::size_t buffered_messages() const noexcept { return input_.size(); }
-  std::vector<LocalDeliveryAdmission> interject(HumanReplyRoute route, InterjectionAccess port, std::size_t credits) noexcept {
+  void interject(InterjectionBatch* batch, std::size_t credits) noexcept {
+    if(!opened_ || closing_ || failure_) return;
+    auto route = batch->opening;
     auto active = active_.find(route.request);
-    if(!opened_ || closing_ || failure_ || active == active_.end() || active->second.route != route || active->second.terminal) return {};
-    std::vector<std::string> texts;
-    std::size_t room = history::human_text_limit;
-    for(auto value = input_.cbegin(); value != input_.cend(); ++value) {
-      auto* text = std::get_if<std::string>(&value->body);
-      if(value->actor != active->second.actor || value->interaction || !text || text->empty() || text->size() > room || text->find('\0') != text->npos ||
-         !ir::valid_utf8(*text) || control::slash_candidate(*text, false) || texts.size() >= credits || pending_.size() + texts.size() + 1 >= limit ||
-         active_.size() + texts.size() >= limit || !next_request_ || !next_ticket_ || next_request_ + texts.size() < next_request_ ||
-         next_ticket_ + texts.size() + 1 < next_ticket_)
+    const bool home = active != active_.end() && active->second.route == route;
+    if(home && active->second.terminal) return;
+    std::size_t count = 0;
+    for(auto item = input_.cbegin(); item != input_.cend() && count < credits && capacity(count + 1); ++item) {
+      auto* text = std::get_if<std::string>(&item->body);
+      InterjectionKey key{prefix_, item->route_token, item->request};
+      if(item->interaction || !text || text->empty() || !batch->accepts(&key, text->size()) || text->find('\0') != text->npos || !ir::valid_utf8(*text) ||
+         control::slash_candidate(*text, false))
         break;
-      room -= text->size();
-      texts.push_back(*text);
+      batch->append(transfer::move(key), *text);
+      ++count;
     }
-    auto count = texts.size();
-    if(!count || !port->publish(transfer::move(texts))) return {};
-    std::vector<LocalDeliveryAdmission> results;
-    for(std::size_t n = 0; n < count; ++n) {
-      auto input = std::exchange(input_.front(), {});
-      input_.pop_front();
-      if(failure_) continue;
-      auto message = accept(transfer::move(input));
-      if(!message) {
-        fault("merge_accept");
-        continue;
+    if(!count) return;
+    batch->commits.emplace_back([this, count, home, route](InterjectionBatch* committed) {
+      // First remove every committed input. A send failure may isolate
+      // this mount and retain only the unconsumed tail for recovery.
+      std::vector<LocalSocketMessage> members;
+      members.reserve(count);
+      for(std::size_t n = 0; n < count; ++n) {
+        members.push_back(accept(std::exchange(input_.front(), {})));
+        input_.pop_front();
       }
-      port->admitted(message->request_id);
-      // Only this endpoint's active actor can join. Retire the extra
-      // reply handle without sending a cross-conversation notice.
-      results.push_back(deliver(message->envelope.route, std::exchange(message->request_id, {}),
-                                {channel::Completed{channel::CompletionKind::control, channel::FinishReason::stop}}));
-      if(!results.back().accepted() && !failure_) fault("merge_delivery");
-    }
-    return results;
+      for(auto member : transfer::Drain{transfer::move(members)}) {
+        channel::HumanFrames frames;
+        auto origin = active_.find(route.request);
+        if(!home || origin == active_.end() || member.envelope.actor != origin->second.actor) frames.emplace_back(channel::TextDelta{interjection_ack});
+        frames.emplace_back(channel::Completed{channel::CompletionKind::control, channel::FinishReason::stop});
+        committed->receipts.push_back(deliver(member.envelope.route, std::exchange(member.request_id, {}), transfer::move(frames)));
+        if(!committed->receipts.back().accepted() && !failure_) fault("merge_delivery");
+      }
+      notify();
+    });
   }
   LocalSocketInput take() noexcept {
     if(failure_) return report_failure();
     if(!opened_ || closing_) return LocalSocketError::stopped;
-    if(input_.empty() || reserved()) return LocalSocketError::pending;
-    auto message = std::exchange(input_.front(), {});
+    if(input_.empty() || reserved() || !capacity(1)) return LocalSocketError::pending;
+    auto accepted = accept(std::exchange(input_.front(), {}));
     input_.pop_front();
-    pump();
-    if(failure_) return report_failure();
-    auto accepted = accept(transfer::move(message));
-    if(!accepted) return LocalSocketError::listener_failed;
-    return transfer::move(accepted).value();
+    return accepted;
   }
   std::optional<LocalImmediateRequest> take_immediate(bool interrupt, bool side, HumanImmediateResolver resolver) noexcept {
-    if(failure_ || !opened_ || closing_ || active_.size() >= limit || pending_.size() >= limit) return {};
+    pump();
+    if(failure_ || !opened_ || closing_ || !capacity(1)) return {};
     for(auto it = input_.begin(); it != input_.end(); ++it) {
       auto* plain = std::get_if<std::string>(&it->body);
-      // Actor identifies a conversation. The request and physical token
-      // independently pin each reply, including controls from that actor.
+      // The request and physical token pin each reply independently.
       if(it->interaction || !plain) continue;
       auto kind = resolver ? resolver(*plain) : human_immediate_candidate(*plain);
       if(!kind || (*kind == HumanImmediateControl::interrupt && !interrupt) || (*kind == HumanImmediateControl::side_question && !side)) continue;
-      auto message = std::exchange(*it, {});
+      auto accepted = accept(std::exchange(*it, {}));
       input_.erase(it);
-      pump();
-      if(failure_) return {};
-      if(auto accepted = accept(transfer::move(message))) return LocalImmediateRequest{transfer::move(accepted).value(), *kind};
-      return {};
+      return LocalImmediateRequest{transfer::move(accepted), *kind};
     }
     return {};
   }
@@ -534,13 +544,13 @@ public:
     if(!opened_ || closing_ || failure_ || route.endpoint != declaration_.endpoint || route.channel != declaration_.kind || !field(route.scope) ||
        !field(route.reply_target) || !field(id))
       return {LocalDeliveryCode::wrong_route, {}};
-    if(!next_request_ || !next_ticket_ || next_scope_ > human_scope_mask || pending_.size() >= limit) return {LocalDeliveryCode::busy, {}};
+    if(!capacity(1)) return {LocalDeliveryCode::busy, {}};
     // A detached notification has its own ticket and never retires a live turn.
     auto ticket = next_ticket_++;
     auto code =
         port_->submit_task_notice({ticket, std::exchange(route.scope, {}), std::exchange(route.reply_target, {}), transfer::move(id), transfer::move(content)});
     if(code != LocalDeliveryCode::ok) {
-      if(code == LocalDeliveryCode::cleanup) fault("task_submit", false, static_cast<int>(code));
+      if(code == LocalDeliveryCode::cleanup) fault("task_submit", static_cast<int>(code));
       return {code, {}};
     }
     HumanReplyRoute address{prefix_ + next_scope_++, next_request_++};
@@ -554,7 +564,7 @@ public:
     if(!opened_ || closing_ || failure_ || !done || !supports(port_->capabilities(), ChannelCapabilities::sleep_notice) || !observed_ || *observed_ != route ||
        !route.correlation)
       return LocalDeliveryCode::wrong_route;
-    if(pending_.size() >= limit || !next_ticket_) return LocalDeliveryCode::busy;
+    if(!capacity(1)) return LocalDeliveryCode::busy;
     auto ticket = next_ticket_;
     auto code = port_->submit_sleep_notice({ticket, std::exchange(route.correlation, {}).value(), std::exchange(route.reply_target, {})});
     if(code != LocalDeliveryCode::ok) return code;
@@ -569,7 +579,7 @@ public:
     if(!opened_ || closing_ || failure_ || !done || !supports(port_->capabilities(), ChannelCapabilities::cache_notice) || !route.correlation)
       return LocalDeliveryCode::wrong_route;
     if(auto* result = std::get_if<CacheHotResult>(&value)) {
-      if(pending_.size() >= limit || !next_ticket_) return LocalDeliveryCode::busy;
+      if(!capacity(1)) return LocalDeliveryCode::busy;
       if(!supports(capabilities(), ChannelCapabilities::cache_hot_result) || !observed_ || *observed_ != route || hot_result_admitted_)
         return LocalDeliveryCode::wrong_route;
       if(!result->identity.starts_with("cache_warm_") || result->identity.size() > 256 || !field(result->identity) ||
@@ -581,7 +591,7 @@ public:
       auto code = port_->submit_cache_notice({ticket, *route.correlation, route.reply_target, transfer::move(value)});
       if(code != LocalDeliveryCode::ok) {
         if(code == LocalDeliveryCode::io || code == LocalDeliveryCode::timeout || code == LocalDeliveryCode::cleanup)
-          fault("cache_notice_submit", false, static_cast<int>(code));
+          fault("cache_notice_submit", static_cast<int>(code));
         return code;
       }
       hot_result_admitted_ = true;
@@ -611,7 +621,7 @@ public:
       cache_routes_.erase(found);
       if(owned) return LocalDeliveryCode::channel_owned;
     }
-    if(pending_.size() >= limit || !next_ticket_) return LocalDeliveryCode::busy;
+    if(!capacity(1)) return LocalDeliveryCode::busy;
     std::optional<std::array<std::string, 3>> choices;
     if(card) choices.emplace(std::array{card->compact, card->dismiss, card->disable});
     auto ticket = next_ticket_;
@@ -620,7 +630,7 @@ public:
       // A lost admission receipt is not evidence that no SDK effect
       // escaped the language boundary. Fence the uncertain transport.
       if(code == LocalDeliveryCode::io || code == LocalDeliveryCode::timeout || code == LocalDeliveryCode::cleanup)
-        fault("cache_card_submit", false, static_cast<int>(code));
+        fault("cache_card_submit", static_cast<int>(code));
       return code;
     }
     if(choices) cache_routes_.emplace(transfer::move(identity), CacheRoute{transfer::move(route), transfer::move(choices)});
@@ -639,7 +649,7 @@ public:
   void begin_close() noexcept {
     if(closing_) return;
     closing_ = true;
-    clean_ = clean_ && (!failure_ || listener_error_reported_) && pending_.empty() && receipts_.empty() && !cache_pending();
+    clean_ = clean_ && pending_.empty() && receipts_.empty() && !cache_pending();
     fail_notices(LocalDeliveryCode::cleanup);
     observed_.reset();
     cache_routes_.clear();

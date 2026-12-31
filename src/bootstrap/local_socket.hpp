@@ -67,23 +67,44 @@ using HumanImmediateResolver = std::function<std::optional<HumanImmediateControl
 // A provider adapter owns only physical input/output. It is constructed
 // and destroyed on the resident owner lane. Its assigned scope prefix
 // stays unique across the complete mounted group.
-inline constexpr unsigned human_scope_bits = 48;
+
 inline constexpr std::uint64_t human_scope_mask = (std::uint64_t{1} << human_scope_bits) - 1;
 struct HumanRouteFacts {
   std::string reply_target, scope;
 };
 enum class IngressFence { ready, busy, failed, unsupported };
+// The owner gathers eligible FIFO prefixes synchronously. Only the
+// identifiers go through preflight. Commit functions never leave this stack.
+struct InterjectionBatch {
+  HumanReplyRoute opening;
+  InterjectionKeys allowed;
+  std::size_t room;
+  InterjectionKeys keys{};
+  std::vector<std::string> texts{};
+  std::vector<std::function<void(InterjectionBatch*)>> commits{};
+  std::vector<LocalDeliveryAdmission> receipts{};
+  bool accepts(InterjectionKey const* key, std::size_t bytes) const noexcept {
+    if (keys.size()>=64 || bytes>room) return false;
+    return allowed.empty() || (keys.size()<allowed.size() && allowed[keys.size()]==*key);
+  }
+  void append(InterjectionKey key,std::string text) {
+    room-=text.size();
+    keys.emplace_back(transfer::move(key));
+    texts.emplace_back(transfer::move(text));
+  }
+};
 class HumanPhysicalTransport {
   using Self = HumanPhysicalTransport;
   struct Operations {
     bool (*start)(Self*, std::string, std::optional<std::string>) noexcept;
     ChannelCapabilities (*capabilities)(Self const*) noexcept;
     bool (*ready)(Self const*) noexcept;
+    bool (*failed)(Self const*) noexcept;
     std::string (*auth_fields)(Self*) noexcept;
     IngressFence (*fence)(Self*, bool) noexcept;
     bool (*reserved)(Self const*) noexcept;
     std::size_t (*buffered_messages)(Self const*) noexcept;
-    std::vector<LocalDeliveryAdmission> (*interject)(Self*, HumanReplyRoute, InterjectionAccess, std::size_t) noexcept;
+    void (*interject)(Self*,InterjectionBatch*,std::size_t) noexcept;
     LocalSocketInput (*take)(Self*) noexcept;
     std::optional<LocalImmediateRequest> (*take_immediate)(Self*, bool, bool, HumanImmediateResolver) noexcept;
     LocalDeliveryAdmission (*deliver)(Self*, HumanReplyRoute, std::string, channel::HumanFrames) noexcept;
@@ -118,6 +139,7 @@ class HumanPhysicalTransport {
     return {.start = Box::template method<&Impl::start>(),
             .capabilities = Box::template method<&Impl::capabilities>(),
             .ready = Box::template method<&Impl::ready>(),
+            .failed = Box::template method<&Impl::failed>(),
             .auth_fields = Box::template method<&Impl::auth_fields>(),
             .fence = Box::template method<&Impl::fence>(),
             .reserved = Box::template method<&Impl::reserved>(),
@@ -153,12 +175,13 @@ public:
   bool start(std::string root, std::optional<std::string> binding) noexcept { return ops_->start(this, transfer::move(root), transfer::move(binding)); }
   ChannelCapabilities capabilities() const noexcept { return ops_->capabilities(this); }
   bool ready() const noexcept { return ops_->ready(this); }
+  bool failed() const noexcept {return ops_->failed(this);}
   std::string auth_fields() noexcept { return ops_->auth_fields(this); }
   IngressFence fence(bool pause) noexcept { return ops_->fence(this, transfer::move(pause)); }
   bool reserved() const noexcept { return ops_->reserved(this); }
   std::size_t buffered_messages() const noexcept { return ops_->buffered_messages(this); }
-  std::vector<LocalDeliveryAdmission> interject(HumanReplyRoute route, InterjectionAccess input, std::size_t credits) noexcept {
-    return ops_->interject(this, transfer::move(route), transfer::move(input), transfer::move(credits));
+  void interject(InterjectionBatch* batch, std::size_t credits) noexcept {
+    ops_->interject(this,batch,credits);
   }
   LocalSocketInput take() noexcept { return ops_->take(this); }
   std::optional<LocalImmediateRequest> take_immediate(bool interrupt, bool side, HumanImmediateResolver resolver) noexcept {
@@ -310,8 +333,8 @@ public:
   [[nodiscard]] LocalDeliveryAdmission present_delta(HumanReplyRoute, std::string text);
   [[nodiscard]] LocalDeliveryAdmission deliver(HumanReplyRoute, std::string request_id, channel::HumanFrames frames);
   [[nodiscard]] std::optional<LocalDeliveryReceipt> take_delivery();
-  using ActiveAdmission = std::variant<channel::MessageAdmission,LocalDeliveryAdmission>;
-  [[nodiscard]] ActiveAdmission active_message(channel::ActiveMessage message,std::optional<HumanReplyRoute> origin);
+  using ActiveAdmission = std::variant<channel::MessageAdmission, LocalDeliveryAdmission>;
+  [[nodiscard]] ActiveAdmission active_message(channel::ActiveMessage message, std::optional<HumanReplyRoute> origin);
   [[nodiscard]] channel::HubObservation channel_inventory(std::string detail) const;
   [[nodiscard]] channel::TaskDestinations task_destinations(bool include_unbound) const noexcept;
   [[nodiscard]] LocalDeliveryAdmission task_notice(channel::UserRoute, std::string delivery_id, TaskContent content) noexcept;

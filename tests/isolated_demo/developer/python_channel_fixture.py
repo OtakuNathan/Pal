@@ -58,7 +58,7 @@ class Provider(NativeEndpointAdapter):
             first = (("text", "Compare image: "), ("image", data, "image/png"), ("text", " with this text."))
         if self.mode == "after-image":
             first = (("text", "Follow up after image."),)
-        bodies = (first,) if self.mode.startswith("memory-notice") else (first, "/status", "/quit")
+        bodies = (first,) if self.mode.startswith("memory-notice") or self.mode in {"bad-receipt", "lost-receipt"} else (first, "/status", "/quit")
         if self.mode == "model-choice-native":
             bodies = ("/model mirror-offline low",)
         if self.mode == "reset-choice-native":

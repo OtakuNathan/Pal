@@ -858,12 +858,10 @@ print(json.dumps([manager.status(job) for job in json.load(sys.stdin)], ensure_a
                             panel = await send(second, "/CONTROL@Pal")
                             assert panel[-1]["type"] == "done"
                             assert_native_control_panel(json.loads(panel[0]["text"]), common=mode.startswith("cli-common"))
-                            second_session = observed_route(panel[-1]["request_id"], alternate=True)
+                            assert not route_path.exists()
                             bad = await send(first, "/control extra")
                             assert bad[-1]["type"] == "error"
-                            first_session = observed_route(bad[-1]["request_id"])
-                            assert first_session != second_session
-                            assert route_path.stat().st_mode & 0o777 == 0o600
+                            assert not route_path.exists()
                             assert not seen
                             log_path = tmp_path / "private-debug" / "pal.log"
                             async def log_state(command, enabled):
@@ -875,21 +873,19 @@ print(json.dumps([manager.status(job) for job in json.load(sys.stdin)], ensure_a
                             assert not log_path.exists() and not seen
                             # A real publication failure must return to exactly
                             # its human route without starting generation.
-                            backup = route_path.with_suffix(".backup")
-                            route_path.rename(backup)
-                            route_path.mkdir()
+                            route_path.mkdir(parents=True)
                             denied_route = await send(first, "unpublished route fixture")
                             assert denied_route[-1]["type"] == "error"
                             assert "Native user route persistence refused" in denied_route[-1]["error_text"]
                             assert not seen and route_path.is_dir()
                             assert not list(route_path.parent.glob(".last_user_route.*.tmp"))
                             route_path.rmdir()
-                            backup.rename(route_path)
                             cancelled = await first.send("cancelled question")
                             assert await asyncio.to_thread(mailbox_entered.wait, 10)
-                            assert observed_route(cancelled) == first_session
+                            first_session = observed_route(cancelled)
+                            assert route_path.stat().st_mode & 0o777 == 0o600
                             status = await send(second, "/status")
-                            assert observed_route(status[-1]["request_id"], alternate=True) == second_session
+                            assert observed_route(cancelled) == first_session
                             assert json.loads(status[0]["text"])["active_turns"] == 1
                             interrupt = await send(second, "/interrupt")
                             assert interrupt[-1]["type"] == "done" and "Interrupt requested" in interrupt[0]["text"]
@@ -945,12 +941,9 @@ print(json.dumps([manager.status(job) for job in json.load(sys.stdin)], ensure_a
                             assert (await send(second, "/confirm"))[-1]["type"] == "error"
                             advice = await send(second, "/model mirror-offline low")
                             assert advice[-1]["type"] == "done" and "/confirm" in advice[0]["text"]
-                            # A different exact human scope cannot consume a
-                            # pending confirmation, and invalidates that draft.
+                            # A foreign click cannot commit or destroy the proposal.
                             assert (await send(first, "/confirm"))[-1]["type"] == "error"
-                            assert (await send(second, "/confirm"))[-1]["type"] == "error"
-                            advice = await send(second, "/model mirror-offline low")
-                            assert advice[-1]["type"] == "done" and "/confirm" in advice[0]["text"]
+                            assert (await send(first, "/status"))[-1]["type"] == "done"
                             committed = await send(second, "/confirm")
                             assert committed[-1]["type"] == "done"
                             selected = json.loads(committed[0]["text"])
@@ -976,10 +969,12 @@ print(json.dumps([manager.status(job) for job in json.load(sys.stdin)], ensure_a
                             assert "private first answer" in wire and "discarded cancellation" not in wire
                             assert "failing question" in wire and "after failure" in wire
                             assert "unpublished route fixture" not in wire
+                            second_session = observed_route(resumed[-1]["request_id"], alternate=True)
+                            assert first_session != second_session
                             assert first_session not in wire and second_session not in wire and "control_scope_key" not in wire
                             quit_frames = await send(first, "/quit")
                             assert quit_frames[-1]["type"] == "done"
-                            assert observed_route(quit_frames[-1]["request_id"]) == first_session
+                            assert observed_route(resumed[-1]["request_id"], alternate=True) == second_session
                             closed = json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))
                             assert closed["event"] == "closed" and closed["common_resident"]
                             assert closed["offered"] == 4 and closed["delivery_failed"] == 0
@@ -1323,7 +1318,8 @@ print(json.dumps([manager.status(job) for job in json.load(sys.stdin)], ensure_a
                             assert reset_token(await send(first, "/reset")) == token
                             assert (await send(first, "/reset confirm wrong"))[-1]["type"] == "error"
                             assert (await send(second, "/reset confirm " + token))[-1]["type"] == "error"
-                            assert (await send(first, "/reset confirm " + token))[-1]["type"] == "error"
+                            assert reset_token(await send(first, "/reset")) == token
+                            assert (await send(first, "/control"))[-1]["type"] == "done"
                             fresh = reset_token(await send(first, "/reset"))
                             assert fresh != token
                             assert (await send(first, "/confirm"))[-1]["type"] == "error"

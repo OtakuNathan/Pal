@@ -1438,6 +1438,36 @@ print(json.dumps([{"file": ConversationTextJournal(Path("."), row["configured"] 
     assert json.loads(result.stdout) == [{"file": row["file"], "zone": row["zone"]} for row in records]
 
 
+@pytest.mark.parametrize("replacement", [False, True])
+def test_recovery_listener_lost_is_fatal_without_removing_replacement(tmp_path, provider, replacement):
+    import select
+
+    url, seen = provider
+    with tempfile.TemporaryDirectory(dir="/tmp") as sandbox:
+        root = Path(sandbox)
+        _seed(root, url)
+        binding = root / "pal.sock"
+        with subprocess.Popen(_command(_build() / "pal-native", root, entry="dialogue-resident-socket"),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=_environment()) as proc:
+            try:
+                assert select.select([proc.stdout], [], [], 20)[0]
+                assert json.loads(proc.stdout.readline())["event"] == "ready"
+                assert binding.is_socket()
+                binding.unlink()
+                if replacement:
+                    binding.write_text("other owner")
+                out, err = proc.communicate(timeout=12)
+                assert proc.returncode == 1, (out, err)
+                assert ("reason=recovery_binding" if replacement else "reason=recovery_path") in err
+                assert "common_resident_close" in out and not seen
+                if replacement:
+                    assert binding.read_text() == "other owner"
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+
+
 @pytest.mark.parametrize("mode", ["empty", "custom", "relocated", "collision", "schema", "write_refused",
                                   "invalid_enabled", "invalid_identity", "insert_rewrite", "other_write", "ignore"])
 def test_common_configured_recovery_endpoint(tmp_path, provider, mode):
@@ -2000,8 +2030,10 @@ def test_common_resident_external_physical_provider(tmp_path, provider, mode):
     with sqlite3.connect(db) as connection:
         connection.execute("DELETE FROM channel_endpoints")
         rows = [("fixture-external", "fixture_provider", "private-provider-binding")]
+        if mode != "external-only":
+            rows.append(("fixture-socket", "socket", str(root / "pal.sock")))
         if mixed:
-            rows += [("fixture-socket", "socket", str(root / "pal.sock")), ("fixture-sink", "null", "/dev/null")]
+            rows.append(("fixture-sink", "null", "/dev/null"))
         for identity, kind, binding in rows:
             connection.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                                (identity, kind, binding, 1, None, None, 0, 1, 0, 0, 0, '{}', '{}', "created", "original", None))
@@ -2033,6 +2065,10 @@ def test_common_resident_external_physical_provider(tmp_path, provider, mode):
         assert not config.exists()
         with sqlite3.connect(db) as connection:
             assert connection.execute("SELECT * FROM channel_endpoints ORDER BY endpoint_id").fetchall() == before
+        if mode == "external-only":
+            assert result.returncode != 0 and messages[0]["stage"] == "recovery_socket_required", messages
+            assert not seen and not (root / "channel" / "last_user_route.json").exists()
+            return
         if mode in ("bad-route", "setup-refused"):
             assert result.returncode == 1, (messages, result.stderr)
             assert not seen and not (root / "channel" / "last_user_route.json").exists()
@@ -2054,7 +2090,7 @@ def test_common_resident_external_physical_provider(tmp_path, provider, mode):
         assert result.returncode == 0, (messages, result.stderr)
         ready, *replies, closed = messages
         assert ready["event"] == "ready" and ready["restored"] == bool(iteration)
-        assert ready["channel_endpoints"] == (["fixture-socket", "fixture-sink", "fixture-external"] if mixed else ["fixture-external"])
+        assert ready["channel_endpoints"] == (["fixture-socket", "fixture-sink", "fixture-external"] if mixed else ["fixture-socket", "fixture-external"])
         assert ready["checkpoint"] == iteration * 3
         # /status can overtake an active turn. Shutdown fences both replies.
         assert replies[-1]["request"] == "fixture-private-2"
@@ -2065,7 +2101,7 @@ def test_common_resident_external_physical_provider(tmp_path, provider, mode):
         assert "Pal status" in replies[1]["text"] and "> **State**:" in replies[1]["text"]
         assert replies[2]["text"] == "Closing native dialogue."
         assert closed["event"] == "closed" and closed["outbox_accepted"] == closed["delivered"] == 3
-        assert closed["route_writes"] == closed["route_committed"] == 3
+        assert closed["route_writes"] == closed["route_committed"] == 1
         wire = json.dumps(seen[-1])
         assert "/status as ordinary user text" in wire and "external fixture question" in wire
         assert "private-fixture-peer" not in wire and "fixture-private-" not in wire
@@ -2073,7 +2109,7 @@ def test_common_resident_external_physical_provider(tmp_path, provider, mode):
         from pal.channel.user_route import load_user_route
         route = load_user_route(root / "channel" / "last_user_route.json")
         assert route.endpoint_id == "fixture-external" and route.channel_kind == "fixture_provider"
-        assert route.correlation_id == "fixture-private-2"
+        assert route.correlation_id == "fixture-private-0"
         assert route.control_scope_key == ("fixture-external:fixture-actor" if mode == "queued-native" else "fixture:fixture-external:actor")
-        assert route.reply_target == {"opaque_peer": "private-fixture-peer", "private_request": "fixture-private-2"}
+        assert route.reply_target == {"opaque_peer": "private-fixture-peer", "private_request": "fixture-private-0"}
     assert len(seen) == 2

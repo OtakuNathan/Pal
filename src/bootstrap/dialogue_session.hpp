@@ -19,6 +19,18 @@ enum class PendingCode : unsigned;
 namespace pal::native_v1::bootstrap {
 // The trusted human ingress adapter supplies this value. No model output,
 // tool result or general event can enter this command namespace.
+inline constexpr unsigned human_scope_bits = 48;
+// Only live requests and outstanding permits own an origin. Providers
+// authenticate the opaque actor. The Hub supplies the mount namespace.
+struct HumanOrigin {
+  std::uint64_t scope{};
+  std::string actor{};
+  bool matches(HumanOrigin const* other) const noexcept {
+    if (!scope || !other->scope) return false;
+    if (actor.empty()) return other->actor.empty() && scope==other->scope;
+    return (scope>>human_scope_bits)==(other->scope>>human_scope_bits) && actor==other->actor;
+  }
+};
 struct HumanModelChoice {
   std::string identity, token;
 };
@@ -29,6 +41,7 @@ enum class HumanMenuKind { model, panel };
 struct HumanMenuChoice {
   std::string identity, token;
   HumanMenuKind kind = HumanMenuKind::model;
+  std::string actor{};
 };
 using HumanChoice = std::variant<std::monostate, HumanModelChoice, HumanResetChoice, HumanMenuChoice>;
 struct HumanLine {
@@ -37,6 +50,7 @@ struct HumanLine {
   std::uint64_t scope = 0;
   HumanChoice choice{};
   ChannelCapabilities capabilities{};
+  std::string actor{};
 };
 struct HumanMenuButton {
   std::string label, token;

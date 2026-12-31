@@ -48,7 +48,7 @@ public:
   b::ChannelCapabilities capabilities() const noexcept { return b::ChannelCapabilities::none; }
   std::string auth_fields() noexcept { return {}; }
   b::IngressFence fence(bool) noexcept { return b::IngressFence::unsupported; }
-  std::vector<b::LocalDeliveryAdmission> interject(b::HumanReplyRoute, b::InterjectionAccess, std::size_t) noexcept { return {}; }
+  void interject(b::InterjectionBatch*,std::size_t) noexcept {}
   b::LocalDeliveryAdmission present_attachment(b::HumanReplyRoute route, b::TaskAttachment) noexcept {
     return {b::LocalDeliveryCode::wrong_route, route, 0, b::LocalDeliveryKind::preview};
   }
@@ -72,6 +72,7 @@ public:
     if(wake_) (*wake_)();
     return true;
   }
+  bool failed() const noexcept {return false;}
   bool ready() const noexcept { return started_ && !closing_ && (!receipts_.empty() || (!active_ && next_ < 3)); }
   bool reserved() const noexcept { return bool(active_); }
   std::size_t buffered_messages() const noexcept { return next_ ? 0 : 1; }

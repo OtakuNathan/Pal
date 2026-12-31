@@ -261,6 +261,30 @@ Async SDKs may run within the endpoint's own worker/event loop. Queue acceptance
 actual remote delivery are separate: end of turn does not wait for platform acknowledgment. No invented
 `AsyncIterator[ChannelEnvelope]` interface is required here, and routing values are not treated as callable transports.
 
+### One conversation and scoped replies
+
+A resident has one working conversation. Each physical provider authenticates
+its source and supplies an opaque actor, request ID and reply token. The hub
+namespaces that actor by the current mount. Socket clients keep their own
+connection identity. A fresh reply handle carries one delivery, while a
+confirmation checks the source, the issued choice and its domain permit.
+An unrelated message or a rejected click cannot commit a proposal.
+
+At a sealed tool round, take a bounded FIFO prefix from each eligible input
+in hub admission order. Count the exact members before publication. If the
+members change, leave uncommitted input queued. A successful publication
+acknowledges each member on its own route. The opening source gets no extra
+text. Other sources receive a short acknowledgement without the answer.
+Only the opening route receives previews, tool echoes and the final answer.
+Only an ordinary turn start updates the remembered user route.
+
+Configured startup requires the enabled, attached socket at the canonical
+runtime path `pal.sock`. Missing or invalid declarations fail before the
+resident reports ready. An unlinked, replaced or insecure recovery socket
+causes a controlled failure. Do not remove a replacement owned by another
+listener. A disconnected client or an unavailable plugin does not imply
+loss of the recovery listener.
+
 ### Native queued delivery receipts
 
 A provider presents messages in best-effort FIFO order. Return one receipt per
@@ -272,6 +296,12 @@ An early terminal receipt waits only for the preview on that same route.
 Each queued delivery has five minutes to return its receipt. Later receipts
 never extend an earlier ticket's deadline. Individual network operations
 retain their provider-specific deadlines.
+
+The queue limits outstanding work, independent of how many different
+actors have sent messages over the life of a mount. Reserve terminal
+capacity for each admitted input. Leave excess input queued. A definite
+pre-submission busy response can defer a terminal within its original
+deadline. A submitted ticket never becomes eligible for resubmission.
 
 Unknown, duplicate, malformed or expired receipts invalidate the affected
 queue. Preserve known results and report unresolved effects as uncertain.

@@ -116,8 +116,9 @@ int main() {
   CHECK(!confirmations.active());
   CHECK(confirmations.publish(7, "test", 10, prepare()));
   CHECK(std::get<PendingCode>(confirmations.consume(8, "test", 11)) == PendingCode::stale);
-  CHECK(!confirmations.active());
-  CHECK(confirmations.publish(7, "test", 10, prepare()));
+  CHECK(confirmations.active());
+  CHECK(std::get<PendingCode>(confirmations.consume(7, "wrong-id", 12)) == PendingCode::stale);
+  CHECK(confirmations.active());
   CHECK(std::holds_alternative<b::ConfirmedPluginAction>(confirmations.consume(7, "test", 60009)));
   CHECK(std::get<PendingCode>(confirmations.consume(7, "test", 60009)) == PendingCode::missing);
 

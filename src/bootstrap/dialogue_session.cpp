@@ -712,6 +712,11 @@ public:
 private:
   std::array<std::uint64_t, command_domains.size()> command_mounts_{};
   std::uint64_t generation_ = 0, scope_ = 0;
+  std::string permit_actor_;
+  bool same_source(std::uint64_t scope,std::string actor) const {
+    HumanOrigin candidate{scope,transfer::move(actor)};
+    return HumanOrigin{scope_,permit_actor_}.matches(&candidate);
+  }
   [[nodiscard]] bool controls_mounted() const noexcept { return command_mounts_[domain_index(CommandDomain::resident)] != 0; }
   [[nodiscard]] std::optional<Command> bound_command(control::RoutePin pin) const noexcept {
     if(pin.code != execution::GateCode::ok || !pin.mount || !pin.slot || pin.slot >= command_slots.size()) return {};
@@ -1336,6 +1341,7 @@ public:
     draft_.reset();
     menu_.reset();
     scope_ = 0;
+    permit_actor_.clear();
     generation_ = 0;
     identity_.reset();
     refresh_source_.reset();
@@ -1478,6 +1484,7 @@ public:
     if(!on_owner() || phase_.state() != S::Ready || !scope) return false;
     if(discard_all() != control::PendingCode::ok) return false;
     scope_ = scope;
+    permit_actor_.clear();
     return true;
   }
   bool abandon_resident_control() {
@@ -1553,8 +1560,9 @@ public:
   HumanPanelSelection select_panel(HumanMenuChoice input, std::uint64_t scope) {
     if(!on_owner() || phase_.state() != S::Ready || !generation_) return HumanFailed{HumanError::not_ready};
     if(input.kind != HumanMenuKind::panel) return HumanRefused{HumanRefusal::no_confirmation};
+    if(!same_source(scope,input.actor)) return HumanRefused{HumanRefusal::no_confirmation};
     auto identity = input.identity;
-    auto selected = select_menu(transfer::move(input), scope);
+    auto selected = select_menu(transfer::move(input), scope_);
     if(std::holds_alternative<HumanFailed>(selected)) return std::get<HumanFailed>(transfer::move(selected));
     if(std::holds_alternative<HumanRefused>(selected)) return std::get<HumanRefused>(transfer::move(selected));
     auto* action = std::get_if<MenuAction>(&selected);
@@ -1626,6 +1634,7 @@ public:
     // A card selection has no authority to change the current human
     // scope or replace an existing draft. Match the issued card and its
     // one pending permit before entering the ordinary confirm route.
+    if(same_source(line.scope,line.actor)) line.scope=scope_;
     std::optional<MenuAction> selected_menu;
     if(auto* choice = std::get_if<HumanMenuChoice>(&line.choice)) {
       if(!line.text.empty() || !supports(line.capabilities, ChannelCapabilities::model_menu) || choice->kind != HumanMenuKind::model)
@@ -1659,6 +1668,10 @@ public:
       } else return resident_finish(HumanRefused{HumanRefusal::no_confirmation});
     }
     if(line.scope != scope_) {
+      auto attempt=control::lex_command(line.text);
+      if(attempt.name=="confirm" || (attempt.name=="reset" && !attempt.arguments.empty() && !reset_offer_scope(&attempt.arguments)))
+        return resident_finish(HumanRefused{HumanRefusal::no_confirmation});
+      permit_actor_.assign(std::exchange(line.actor,{}));
       if(auto code = discard_all(); code != control::PendingCode::ok) return resident_finish(pending_failure(code));
       scope_ = line.scope;
     }

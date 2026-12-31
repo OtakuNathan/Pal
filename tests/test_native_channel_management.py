@@ -114,10 +114,13 @@ class Provider:
         if name == "first" and (self.root / "self").exists():
             self.later = asyncio.create_task(self.followup())
 
-    async def followup(self):
+        if name == "first" and (self.root / "deferred").exists():
+            self.later = asyncio.create_task(self.followup((self.root / "deferred").read_text()))
+
+    async def followup(self, text="/status"):
         while not (self.root / "ask").exists():
             await asyncio.sleep(.01)
-        self.ask("/status")
+        self.ask(text)
 
     def ask(self, text):
         name = self.binding.endpoint
@@ -322,11 +325,15 @@ class Provider:
     try:
         with installed_services(root, url, "checklist", management=True, channel_fixture=configure) as proc:
             verify("old", ["old plan"])
+            # A message emitted during reload joins the socket turn and its
+            # echoes go to the socket. Open a new provider turn after reload.
+            (root / "emit").rename(root / "deferred")
             (folder / "revision.py").write_text('revision = "updated"\n')
             _send_socket_turn(root / "pal.sock", "Reload the provider", "reload")
             assert '"logical_unload_committed":true' in _message_texts(requests[3])
             discovered = next(m for m in requests[3]["messages"] if m.get("tool_call_id") == "discover")
             assert "read_checklist" in _message_texts({"messages": [discovered]})
+            (root / "ask").touch()
             verify("updated", ["old plan", "updated plan"])
             assert proc.poll() is None and len(requests) == 6
             assert all(req["tools"] == requests[0]["tools"] for req in requests)
@@ -985,9 +992,9 @@ def test_channel_and_tools_share_one_physical_attachment(plugin_inspector):
     import subprocess
 
     root, url, invoke, requests = plugin_inspector
-    prefix = Path(os.environ["PAL_NATIVE_RELEASE_TEST_PREFIX"])
 
     def composite(root, db):
+        prefix = Path(os.environ["PAL_NATIVE_RELEASE_TEST_PREFIX"])
         _providers(root, db)
         folder = root / "channel/providers/fixture-provider"
         script = folder / "channel_host.py"

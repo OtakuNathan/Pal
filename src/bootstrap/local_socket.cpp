@@ -546,6 +546,17 @@ class LocalFramedSocket {
   bool path_owned_ = false, cleanup_ok_ = true;
   std::string path_;
   struct stat bound_{};
+  uv_timer_t path_check_{};
+  bool checking_=false;
+  void verify_binding() noexcept {
+    if(phase_.state()!=S::Reading && phase_.state()!=S::Paused) return;
+    struct stat current{};
+    if(::lstat(path_.c_str(),&current)){
+      if(errno!=EINTR) fail("recovery_path",errno,std::source_location::current());
+    } else if(!S_ISSOCK(current.st_mode) || current.st_dev!=bound_.st_dev || current.st_ino!=bound_.st_ino ||
+      current.st_uid!=::geteuid() || (current.st_mode&0777)!=0600)
+      fail("recovery_binding",ESTALE,std::source_location::current());
+  }
   std::array<std::unique_ptr<Peer>, max_peers> peers_{}, retiring_{};
   bool fenced_ = false;
   std::function<void()> close_wake_;
@@ -734,6 +745,14 @@ public:
     }
     initialized_ = true;
     uv_handle_set_data(interop::uv_handle(&poll_), this);
+    if(profile_==SocketProfile::human && path_==root+"/pal.sock") {
+      if(uv_timer_init(loop_,&path_check_)){fail(); return false;}
+      checking_=true;
+      uv_handle_set_data(interop::uv_handle(&path_check_),this);
+      if(uv_timer_start(&path_check_,[](uv_timer_t* timer){
+        static_cast<LocalFramedSocket*>(timer->data)->verify_binding();
+      },5000,5000)){fail(); return false;}
+    }
     move<E::Start>();
     arm();
     return phase_.state() == S::Reading;
@@ -963,31 +982,32 @@ public:
     }
     return {};
   }
-  std::vector<LocalDeliveryAdmission> interject(HumanReplyRoute route, InterjectionAccess port, std::size_t credits) {
-    // A private local endpoint is one conversation. Peer scopes retain
-    // separate reply handles. Inspect only complete, contiguous user frames.
-    if(profile_ != SocketProfile::human || outstanding_ != route || immediate_route_ || side_route_) return {};
+  void interject(InterjectionBatch* batch, std::size_t credits) {
+    auto route=batch->opening;
+    if(profile_ != SocketProfile::human || (outstanding_ && outstanding_!=route) || immediate_route_ || side_route_ ||
+       request_>UINT64_MAX-max_peers || phase_.state()==S::Failed) return;
     struct Prefix {
       std::size_t peer, frames = 0;
       WireBatch ack;
-      std::vector<std::string> admitted;
+
     };
     std::vector<Prefix> prefixes;
-    std::vector<std::string> texts;
-    std::size_t room = history::human_text_limit;
-    for(std::size_t i = 0; i < max_peers && texts.size() < 64; ++i) {
+
+    for(std::size_t i = 0; i < max_peers && batch->keys.size() < 64; ++i) {
       auto index = (cursor_ + i) % max_peers;
       auto* peer = peers_[index].get();
       if(!peer || peer->retire_after_output) continue;
       bool original = peer->scope == route.scope;
       if(!original && (!credits || !peer->outbox.available())) continue;
-      Prefix prefix{index, 0, {}, {}};
-      auto collect = [prefix = &prefix, room = &room, texts = &texts, this, original](Parsed const* parsed) {
+      Prefix prefix{index, 0, {}};
+      auto collect = [prefix = &prefix, batch, this, original, peer](Parsed const* parsed) {
         auto* value = std::get_if<Request>(parsed);
-        if(!value || value->interaction || value->text.empty() || value->text.size() > *room || texts->size() >= 64 ||
+        if(!value || value->interaction || value->text.empty() ||
            value->text.find('\0') != std::string::npos || !utf8::valid_utf8(value->text) || control::slash_candidate(value->text, false) ||
            (original && value->id == external_id_))
           return false;
+        InterjectionKey key{peer->scope,prefix->frames,value->id};
+        if(!batch->accepts(&key,value->text.size())) return false;
         std::vector<Json> frames;
         if(!original) frames.push_back({{"type", "text_delta"}, {"text", interjection_ack}});
         frames.push_back({{"type", "done"}, {"finish_reason", "stop"}});
@@ -995,9 +1015,7 @@ public:
         auto* bytes = std::get_if<WireBatch>(&ack);
         if(!bytes || (original ? joined_ack_.size() : 0) + prefix->ack.size() + bytes->size() > max_preview) return false;
         prefix->ack.insert(prefix->ack.end(), bytes->begin(), bytes->end());
-        *room -= value->text.size();
-        prefix->admitted.push_back(value->id);
-        texts->push_back(value->text);
+        batch->append(transfer::move(key),value->text);
         return true;
       };
       if(peer->deferred && !collect(&*peer->deferred)) continue;
@@ -1010,27 +1028,31 @@ public:
       if(!original) --credits;
       prefixes.push_back(transfer::move(prefix));
     }
-    if(texts.empty() || request_ > std::numeric_limits<std::uint64_t>::max() - prefixes.size() || !port->publish(transfer::move(texts))) return {};
-    // Publication and consumption are synchronous on this lane. A failed
-    // physical receipt cannot undo the append or submit the input again.
-    std::vector<LocalDeliveryAdmission> results;
+    if(prefixes.empty())return;
+    struct CommitPrefixes {
+      LocalFramedSocket* owner;
+      HumanReplyRoute route;
+      std::vector<Prefix> prefixes;
+      void operator()(InterjectionBatch* committed) {
     for(auto prefix = prefixes.begin(); prefix != prefixes.end(); ++prefix) {
-      auto* peer = peers_[prefix->peer].get();
+      auto* peer = owner->peers_[prefix->peer].get();
       peer->deferred.reset();
       peer->deferred_control.reset();
       for(std::size_t n = 0; n < prefix->frames; ++n)
         if(!std::holds_alternative<std::string>(peer->ingress.take_frame())) {
-          fail();
-          return results;
+          owner->fail();
+          return;
         }
-      for(auto id : transfer::Drain{std::exchange(prefix->admitted, {})}) port->admitted(transfer::move(id));
       if(peer->scope == route.scope) {
         // The original peer can have an in-flight preview. Its acknowledgements
         // share its terminal write and physical receipt, with distinct IDs.
-        joined_ack_.insert(joined_ack_.end(), prefix->ack.begin(), prefix->ack.end());
-      } else results.push_back(peer->outbox.begin({peer->scope, ++request_}, std::exchange(prefix->ack, {}), LocalDeliveryKind::terminal));
+        owner->joined_ack_.insert(owner->joined_ack_.end(), prefix->ack.begin(), prefix->ack.end());
+      } else committed->receipts.push_back(peer->outbox.begin({peer->scope, ++owner->request_}, std::exchange(prefix->ack, {}), LocalDeliveryKind::terminal));
     }
-    return results;
+      }
+    };
+    batch->commits.emplace_back(CommitPrefixes{this, route, transfer::move(prefixes)});
+
   }
   std::size_t buffered_messages() const {
     auto ordinary = [](Parsed const* parsed) {
@@ -1074,6 +1096,7 @@ public:
     }
     return {LocalDeliveryCode::wrong_route, route};
   }
+  bool failed() const noexcept {return phase_.state()==S::Failed;}
   bool ready() const noexcept {
     if(phase_.state() != S::Reading && phase_.state() != S::Paused) return true;
     if(retired_ready() || (phase_.state() == S::Paused && vacant())) return true;
@@ -1086,7 +1109,7 @@ public:
     reap();
     if(auto receipt = take_delivery()) return *transfer::move(receipt);
     if(phase_.state() != S::Reading && phase_.state() != S::Paused) return LocalSocketError::listener_failed;
-    if(outstanding_ || immediate_route_ || side_route_) return LocalSocketError::listener_failed;
+    if(outstanding_ || immediate_route_ || side_route_) return LocalSocketError::pending;
     accept_ready();
     if(phase_.state() == S::Failed) return LocalSocketError::listener_failed;
     bool again = false;
@@ -1194,6 +1217,13 @@ public:
   void begin_close() noexcept {
     if(phase_.state() == S::Closed || phase_.state() == S::Closing) return;
     move<E::Close>();
+    if(checking_) {
+      uv_close(interop::uv_handle(&path_check_),[](uv_handle_t* handle){
+        auto* self=static_cast<LocalFramedSocket*>(handle->data);
+        self->checking_=false;
+        self->notify_close();
+      });
+    }
     if(initialized_) {
       if(uv_poll_stop(&poll_)) cleanup_ok_ = false;
       uv_close(interop::uv_handle(&poll_), [](uv_handle_t* handle) {
@@ -1206,7 +1236,7 @@ public:
   }
   [[nodiscard]] bool close_ready() const noexcept {
     return phase_.state() == S::Closed ||
-           (phase_.state() == S::Closing && (!initialized_ || joined_) &&
+           (phase_.state() == S::Closing && !checking_ && (!initialized_ || joined_) &&
             read_range::all(retiring_.begin(), retiring_.end(), [](auto const* peer) { return !*peer || (*peer)->close_ready(); }));
   }
   [[nodiscard]] std::optional<bool> finish_close() noexcept {
@@ -1300,11 +1330,12 @@ public:
     return transport_.control_cards() ? ChannelCapabilities::interaction | control_cards : ChannelCapabilities::interaction;
   }
   bool ready() const noexcept { return transport_.ready(); }
+  bool failed() const noexcept {return transport_.failed();}
   IngressFence fence(bool pause) noexcept { return transport_.fence(pause); }
   bool reserved() const noexcept { return transport_.reserved(); }
   std::size_t buffered_messages() const noexcept { return transport_.buffered_messages(); }
-  std::vector<LocalDeliveryAdmission> interject(HumanReplyRoute route, InterjectionAccess port, std::size_t credits) noexcept {
-    return transport_.interject(route, transfer::move(port), credits);
+  void interject(InterjectionBatch* batch,std::size_t credits) noexcept {
+    transport_.interject(batch,credits);
   }
   LocalSocketInput take() noexcept {
     return std::visit(
@@ -1594,7 +1625,8 @@ class LocalHumanSocket::Impl {
   [[nodiscard]] bool has_recovery_socket() const noexcept {
     return read_range::any(slots_.begin(), slots_.end(), [this](auto const* peer) {
       return (*peer)->socket_reader && (*peer)->transport && (*peer)->admitted(directory_.borrow_ro()) &&
-             (!(*peer)->declaration || (*peer)->declaration->accepts);
+             (!(*peer)->declaration || ((*peer)->declaration->accepts && !(*peer)->declaration->detached &&
+             std::get<channel::LocalSocketDeclaration>((*peer)->declaration->source).recovery()));
     });
   }
   // Refused opens have not published a route. Retain the logical endpoint only
@@ -1730,6 +1762,13 @@ public:
     return !admitted() ||
            (!reserved() && read_range::any(slots_.begin(), slots_.end(), [](auto const* slot) { return (*slot)->transport && (*slot)->transport->ready(); }));
   }
+  bool isolate(Slot* slot) {
+    if(slot->socket_reader || !has_recovery_socket() || slot->transport->fence(true)!=IngressFence::ready) return false;
+    slot->isolated=true;
+    if(slot->declaration) lost(slot->declaration->provider);
+    stdio::line(stderr, {"native channel isolated kind=",slot->kind.c_str()," reason=receipt_failure; reload provider"});
+    return true;
+  }
   [[nodiscard]] LocalSocketInput take() {
     if(!admitted()) {
       if(!transport_fault_) std::fputs("native channel admission unavailable\n", stderr);
@@ -1752,12 +1791,7 @@ public:
           continue;
         }
         if(*error == LocalSocketError::receipt_failed) {
-          if(has_recovery_socket() && slot->transport->fence(true) == IngressFence::ready) {
-            slot->isolated = true;
-            if(slot->declaration) lost(slot->declaration->provider);
-            stdio::line(stderr, {"native channel isolated kind=", slot->kind.c_str(), " reason=receipt_failure; reload provider"});
-            continue;
-          }
+          if(isolate(slot)) continue;
           return LocalSocketError::listener_failed;
         }
         stdio::line(stderr, {"native channel take failed kind=", slot->kind.c_str(), " error=", std::to_string(static_cast<unsigned>(*error)),
@@ -1907,7 +1941,16 @@ public:
     if(close_wake_) close_wake_();
   }
   bool poll_provider_change() {
-    if(!changing_ && !factory_retired_) recover_due();
+    if(!changing_ && !factory_retired_) {
+      // A turn can be generating for minutes and take() runs only at idle.
+      // Observe a dead device even while its opening reply is outstanding.
+      for(auto it=slots_.begin();it!=slots_.end();++it) {
+        auto* slot=it->get();
+        if(!slot->transport || slot->isolated || slot->socket_reader || slot->transport->close_started()) continue;
+        if(slot->transport->failed() && !isolate(slot)) transport_fault(slot,"isolation_refused");
+      }
+      recover_due();
+    }
     if(!changing_) return true;
     auto* change = &*changing_;
     for(auto index : change->members) {
@@ -2249,15 +2292,32 @@ std::size_t LocalHumanSocket::buffered_messages() const {
 }
 std::vector<LocalDeliveryAdmission> LocalHumanSocket::interject(HumanReplyRoute route, InterjectionAccess port) {
   auto* slot = impl_->select(route);
-  if(!slot || !slot->transport || slot->credits.size() >= 63) return {};
-  auto results = slot->transport->interject(route, transfer::move(port), 63 - slot->credits.size());
-  for(auto result = results.begin(); result != results.end(); ++result) {
-    if(impl_->select(result->route) != slot || result->kind != LocalDeliveryKind::terminal || !slot->record(*result)) {
-      impl_->transport_fault(slot, "interject_admission");
-      result->code = LocalDeliveryCode::wrong_route;
+  if(!slot || !slot->transport || slot->isolated) return {};
+  InterjectionBatch batch{route,port->expected(),history::human_text_limit};
+  std::vector<InputAdmission> admissions;
+  // One bounded Hub pass. Each provider contributes its eligible FIFO
+  // prefix in the same order as ordinary admission. Reserve a final reply.
+  for(std::size_t n=0;n<impl_->slots_.size() && batch.keys.size()<64;++n) {
+    auto* source=impl_->slots_[(impl_->cursor_+n)%impl_->slots_.size()].get();
+    if(!source->transport || source->isolated || source->credits.size()>=63 || !source->admitted(impl_->directory_.borrow_ro())) continue;
+    auto first = batch.keys.size();
+    source->transport->interject(&batch,63-source->credits.size());
+    if(first == batch.keys.size() || batch.allowed.empty()) continue;
+    auto endpoint = source->hub.endpoint();
+    if(!endpoint) return {};
+    for(;first < batch.keys.size();++first) admissions.push_back({batch.keys[first].request,*endpoint});
+  }
+  if(batch.keys.empty() || !port->publish(std::exchange(batch.texts,{}),batch.keys)) return {};
+  for(auto commit:transfer::Drain{std::exchange(batch.commits,{})}) commit(&batch);
+  for(auto input : transfer::Drain{std::exchange(admissions, {})}) port->admitted(transfer::move(input));
+  for(auto result=batch.receipts.begin(); result!=batch.receipts.end(); ++result) {
+    auto* source=impl_->select(result->route);
+    if(!source || result->kind!=LocalDeliveryKind::terminal || !source->record(*result)){
+      impl_->transport_fault(source ? source:slot,"interject_admission");
+      result->code=LocalDeliveryCode::wrong_route;
     }
   }
-  return results;
+  return std::exchange(batch.receipts,{});
 }
 std::optional<LocalImmediateRequest> LocalHumanSocket::take_immediate(bool interrupt_allowed, bool side_allowed, HumanImmediateResolver resolver) {
   return impl_->take_immediate(interrupt_allowed, side_allowed, transfer::move(resolver));

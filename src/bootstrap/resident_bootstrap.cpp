@@ -1953,10 +1953,12 @@ public:
       }
       declarations.sockets.push_back(std::get<channel::LocalSocketDeclaration>(transfer::move(configured)));
     }
-    auto active_provider = std::ranges::find_if(declarations.external, &channel::ExternalChannelDeclaration::opens);
-    auto active_socket = std::ranges::find_if(declarations.sockets, &channel::LocalSocketDeclaration::opens);
-    if(active_socket == declarations.sockets.end() && active_provider == declarations.external.end()) return false;
-    auto channel_id = active_socket == declarations.sockets.end() ? active_provider->endpoint : active_socket->endpoint;
+    auto active_socket=read_range::first(declarations.sockets.cbegin(),declarations.sockets.cend(),[](auto const* listener){return listener->opens() && listener->recovery();});
+    if(active_socket==declarations.sockets.end()){
+      report({{"event","error"},{"stage","recovery_socket_required"}});
+      return false;
+    }
+    auto channel_id=active_socket->endpoint;
     auto unmounted = declarations.unmounted + (declarations.sockets.empty() ? 0 : declarations.sockets.front().unmounted);
     std::vector<std::string> channel_ids, sink_ids;
     for(auto declaration = declarations.sockets.cbegin(); declaration != declarations.sockets.cend(); ++declaration)
@@ -1989,7 +1991,7 @@ public:
     // A registry can contain only disabled providers. Obtaining an
     // observation port initializes the language image, so only bind one
     // for an admitted consumer. A tool facet may attach channels later.
-    bool observe_language = active_provider != declarations.external.end() || review_bound();
+    bool observe_language = std::ranges::any_of(declarations.external,&channel::ExternalChannelDeclaration::opens) || review_bound();
     if(enable_tools_) {
       NativeToolHostOptions tool_options;
       std::error_code tool_ec;

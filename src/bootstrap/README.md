@@ -994,14 +994,12 @@ different actor/connection lifetimes. The stdin adapter allocates one
 scope and increasing request identifiers without changing the existing
 NDJSON presentation.
 
-Only normalized text enters the dialogue; the human control session
-uses the opaque scope solely to retire pending model-selection and reset
-confirmations on a scope change, before command classification. Neither
-scope nor request correlation enters the model request or History.
-The existing generated HumanSessionPhase still governs synchronous
-admission and completion; scope equality is a runtime payload guard,
-not a new lifecycle topology. A scope change conservatively invalidates
-the previous offer rather than maintaining per-actor pending queues.
+The resident uses the mount and opaque source to compare a selection
+with a pending permit, independently of the fresh reply handle. An invalid
+click leaves the permit intact. Scope, actor, request and private destination
+stay outside the model request. The standalone synchronous host retains
+its own connection policy. Source checks are runtime payload guards.
+
 This is the actual host's typed boundary, not a production socket
 adapter, replay/deduplication ledger, or general channel outbox.
 
@@ -2025,16 +2023,17 @@ authorities; the adapter holds their immutable receipt values.
 
 At a sealed tool round, before the next measurement, the active text
 binding may lend the channel a synchronous publication capability.
-The channel offers a bounded prefix of plain user text from the same
-physical endpoint and actor. Private local socket peers share the
-conversation and keep separate reply IDs. A control, interaction or
-non-text body ends that queue's prefix. Stop and finalization skip
-collection. No provider handle crosses the history boundary.
+The hub gathers bounded prefixes of plain user text from the global
+mailbox in the same order as ordinary admission. Each input keeps its own
+reply ID. Controls, interactions and rich bodies end that source's prefix.
+Stop and finalization skip collection. Preview pins the exact membership
+for budget admission. A later arrival waits for another round.
 
 The owner appends one user item after the tool results. Source IDs,
 text and the batch acceptance time stay with the conversation records
 for archive projection. Only publication consumes the queued input.
-Each request gets an acknowledgement. On the opening socket those
+Each request gets an acknowledgement. Only another source receives
+the explanatory text. On the opening socket those
 frames share the terminal write so they cannot collide with a preview.
 A delivery failure cannot replay a published batch. The opening route
 still owns the model response.
