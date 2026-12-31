@@ -361,7 +361,25 @@ struct Mount {
     }
     return true;
   }
+  // A callback can race the Bot API response on a different connection.
+  // Keep this single update in Offering until the in-flight presentation
+  // resolves. A matching handle alone never authorizes a selection.
+  std::optional<Json> early_selection;
+  bool presenting_choice(const std::string& actor, const std::string& data) const {
+    if(!outgoing.active() || sends.empty() || data.empty()) return false;
+    auto& send = sends.front();
+    if(send.card && send.card->scope == actor && (send.card->choices.contains(data) || send.card->edits.contains(data))) return true;
+    auto approval = approvals.find(send.decision);
+    return send.decision && approval != approvals.end() && approval->second.card.scope == actor && approval->second.card.choices.contains(data);
+  }
+  bool resume_selection() {
+    if(!early_selection || outgoing.active()) return true;
+    auto update = std::move(*early_selection);
+    early_selection.reset();
+    return ingress(std::move(update));
+  }
   bool ingress(Json update) {
+    if(early_selection) return false;
     auto& query = update["callback_query"];
     bool callback = query.is_object();
     auto& m = callback ? query["message"] : update["message"];
@@ -383,6 +401,11 @@ struct Mount {
     if(thread) address["message_thread_id"] = thread;
     auto actor = chat + ":" + scope + ":" + u;
     auto& reply = m["reply_to_message"];
+    if((callback && presenting_choice(actor, text(query, "data"))) ||
+       (!callback && reply.is_object() && outgoing.active() && !sends.empty() && sends.front().prompt && sends.front().prompt->scope == actor)) {
+      early_selection.emplace(std::move(update));
+      return true;
+    }
     if(!callback && reply.is_object()) {
       auto prompt = number(reply["message_id"]);
       auto found = std::find_if(cards.begin(), cards.end(), [&](auto& card) {

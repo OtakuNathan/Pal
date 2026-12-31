@@ -29,7 +29,7 @@ def test_cpp_memory_paging(tmp_path, provider, request, mode):
 
 
 @pytest.mark.parametrize("provider", ["cache_notice"], indirect=True)
-@pytest.mark.parametrize("mode", ["cache_click", "cache_edit_failed"])
+@pytest.mark.parametrize("mode", ["cache_click", "cache_edit_failed", "cache_early_click"])
 def test_cpp_cache_click_retires_once(tmp_path, provider, request, mode):
     _exercise(tmp_path, provider, mode, request)
 
@@ -180,6 +180,7 @@ console.log(hello);
         shutil.copyfile(Path(__file__).resolve().parents[3] / "python/pal/plugins_builtin/sqlite_vec_l3/plugin.toml", manifest)
         _legacy(root, seed.replace("fixture-memory", "sqlite_vec_l3"), "normal")
     pages = threading.Semaphore(0)
+    click_delivered = threading.Event()
     target = root / "channel/providers/telegram"
     target.mkdir(parents=True)
     source = Path(__file__).resolve().parents[3] / "providers/telegram"
@@ -481,13 +482,23 @@ def register_native_tools(register, root, set_approval_policy):
                 result.update(date=1700000000, chat={"id": int(req["chat_id"]), "type": "supergroup"})
             data = json.dumps({"ok": True, "result": result} if status == 200 else {
                 "ok": False, "error_code": status, "description": description}).encode()
+            early = mode == "cache_early_click" and method == "sendMessage" and "reply_markup" in req
+            if early:
+                # Telegram can deliver the callback before the independent
+                # HTTP connection returns the keyboard's message ID.
+                pages.release()
+                assert click_delivered.wait(5)
+                threading.Event().wait(.15)
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             try:
                 self.wfile.write(data)
-                if cache and method == "sendMessage" and "reply_markup" in req:
+                if mode == "cache_early_click" and method == "getUpdates" and result and "callback_query" in result[0]:
+                    self.wfile.flush()
+                    click_delivered.set()
+                if cache and not early and method == "sendMessage" and "reply_markup" in req:
                     self.wfile.flush()
                     pages.release()
                 # A simulated user only clicks after Telegram has acknowledged

@@ -70,6 +70,10 @@ Never run two pollers with the same credential.
   ID and route token. The provider waits for that receipt before reacting with
   👀, advancing the poll offset or committing relay acceptance. With no receipt
   for five minutes the provider exits. Legacy peers only confirm a socket write.
+* An early callback matching an in-flight keyboard, or a reply to an
+  in-flight ForceReply prompt, remains in the current Offering slot. Wait
+  for the send result, then check scope, message ID and choice as usual.
+  Neither the poll offset nor relay acceptance advances during this wait.
 * With `selection_ack`, a matching admission receipt consumes only the
   selected card revision. Telegram answers the callback and retires the
   controls locally. Where navigation reuses the message, the next panel

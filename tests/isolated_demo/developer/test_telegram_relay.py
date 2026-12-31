@@ -95,6 +95,11 @@ def test_relay_sidecar(relay,tmp_path,provider,mode,request):
     _exercise(tmp_path,provider,mode,request,relay_port=relay[0])
 
 
+@pytest.mark.parametrize('provider', ['cache_notice'], indirect=True)
+def test_relay_early_selection(relay, tmp_path, provider, request):
+    _exercise(tmp_path, provider, 'cache_early_click', request, relay_port=relay[0])
+
+
 @pytest.mark.parametrize('record',['hold','accepted'])
 def test_crash_receipt(relay, tmp_path, provider, request, record):
     state = tmp_path/'runtime/sidecars/channel.telegram'

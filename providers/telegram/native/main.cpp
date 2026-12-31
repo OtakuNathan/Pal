@@ -195,6 +195,7 @@ class Server {
   bool schedule() {
     if(!mount || closing || opening) return true;
     auto& m = *mount;
+    if(!m.resume_selection()) return false;
     if(m.pending_input && Clock::now() >= m.admission_until) {
       std::fputs("telegram ingress admission unconfirmed\n", stderr);
       return false;
@@ -225,7 +226,7 @@ class Server {
           m.poll.lookup() ? m.file.start(io, m.url + "getFile", {{"file_id", m.media.id}}, 12) : m.file.start(io, m.file_url + m.media.path, nullptr, 30);
       if(!started) return false;
     }
-    if(m.poll.offering() && !m.pending_input && m.output.empty() && !portal::call_ack_update(source, Ack{lease::access::make_rw(m), control.output.empty() && m.answers.empty()}))
+    if(m.poll.offering() && !m.early_selection && !m.pending_input && m.output.empty() && !portal::call_ack_update(source, Ack{lease::access::make_rw(m), control.output.empty() && m.answers.empty()}))
       return false;
     if(!portal::call_subscribe_updates(source, Subscribe{lease::access::make_rw(m)})) return false;
     if(m.sends.empty() || m.outgoing.active()) return true;
@@ -362,7 +363,7 @@ public:
       if(mount && !mount->output.flush(mount->stream.fd)) return 6;
       if(mount && !mount->poll.paused() && !closing && mount->output.empty() &&
          ((mount->poll.media() && !mount->file.active() && Clock::now() >= mount->media.due) ||
-          (mount->poll.offering() && !mount->pending_input && !source.target->writing() && control.output.empty()) ||
+          (mount->poll.offering() && (!mount->early_selection || !mount->outgoing.active()) && !mount->pending_input && !source.target->writing() && control.output.empty()) ||
           (source.target->ready(*mount) && mount->routes.size() < 128 && mount->poll.ready(Clock::now()))))
         continue;
       if(mount && !closing && !opening && !mount->sends.empty() && !mount->outgoing.active()) continue;
