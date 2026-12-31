@@ -36,12 +36,16 @@ def test_cpp_cache_click_retires_once(tmp_path, provider, request, mode):
 
 @pytest.mark.parametrize("mode", ["one-topic", "many-topics"])
 def test_completed_topics_do_not_consume_admission_capacity(tmp_path, provider, request, mode):
-    actual = _exercise(tmp_path, provider, mode, request, capture=True)
+    # Reproduce the original 65th-topic failure by default. Opt in to prolonged churn.
+    stress = mode == "many-topics" and os.environ.get("PAL_TEST_TELEGRAM_TOPIC_STRESS") == "1"
+    status_count = 4096 if stress else 65
+    actual = _exercise(tmp_path, provider, mode, request, capture=True, status_count=status_count)
     assert actual["rc"] == 0, actual["stderr"]
-    assert actual["rounds"] == 0 and len(actual["sends"]) == 66
+    reply_count = status_count + 1  # Final /quit goes through the same transport.
+    assert actual["rounds"] == 0 and len(actual["sends"]) == reply_count
     assert all("Pal status" in item["text"] for item in actual["sends"][:-1])
     assert [int(item["message_thread_id"]) for item in actual["sends"]] == (
-        list(range(1, 67)) if mode == "many-topics" else [7] * 66)
+        list(range(1, reply_count + 1)) if mode == "many-topics" else [7] * reply_count)
     assert "actor_limit" not in actual["stderr"]
     assert not (tmp_path / "runtime/channel/last_user_route.json").exists()
 
@@ -128,7 +132,7 @@ def _repair_from_socket(args, root, mode, repairs, resumed):
                 proc.wait()
 
 
-def _exercise(tmp_path, provider, mode, request, *, python=False, capture=False, relay_port=None):
+def _exercise(tmp_path, provider, mode, request, *, python=False, capture=False, relay_port=None, status_count=0):
     decision = mode in ("approve", "deny", "cleanup_failure", "cleanup_exhausted")
     photo = mode in ("photo", "photo_ok")
     panel = mode.startswith("panel")
@@ -353,7 +357,7 @@ def register_native_tools(register, root, set_approval_policy):
                 result = []
                 if mode in ("one-topic", "many-topics"):
                     i = max(1, req["offset"])
-                    if req["timeout"] and i <= 66:
+                    if req["timeout"] and i <= status_count + 1:
                         for _ in range(150):
                             if len(sends) >= i - 1:
                                 break
@@ -361,7 +365,7 @@ def register_native_tools(register, root, set_approval_policy):
                         result = [{"update_id": i, "message": {
                             "message_id": 50 + i, "chat": {"id": 100},
                             "message_thread_id": i if mode == "many-topics" else 7,
-                            "from": {"id": 200}, "text": "/status" if i <= 65 else "/quit"}}]
+                            "from": {"id": 200}, "text": "/status" if i <= status_count else "/quit"}}]
                 elif len(offsets) == 1:
                     status = 502
                 elif req["timeout"] and req["offset"] <= (4 + len(actions) if review else 7 if panel or decision else 4):
@@ -606,7 +610,10 @@ def register_native_tools(register, root, set_approval_policy):
             if recovery:
                 process = _repair_from_socket(args, root, mode, repairs, resumed)
             else:
-                process = subprocess.run(args, capture_output=True, text=True, timeout=20 if python else 15, env=_edge_environment())
+                timeout = 20 if python else 15
+                if status_count > 65:
+                    timeout = 160
+                process = subprocess.run(args, capture_output=True, text=True, timeout=timeout, env=_edge_environment())
         except subprocess.TimeoutExpired as error:
             pytest.fail(str((error.stdout, error.stderr, offsets[:12], sends[:4])))
         finally:
