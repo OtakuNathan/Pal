@@ -37,6 +37,9 @@ struct SocketObservation {
   std::size_t sessions{}, inbox{}, outbox{};
   bool listening{};
 };
+struct PassiveObservation {
+  std::string binding, delivery_mode;
+};
 struct EndpointDetails {
   HubSnapshot lifecycle;
   std::uint64_t epoch{};
@@ -45,6 +48,7 @@ struct EndpointDetails {
   std::string recovery_error{};
   std::uint64_t attempts{};
   bool isolated{}, exhausted{};
+  std::optional<PassiveObservation> passive{};
 };
 // The inventory never carries provider settings or reply targets.
 struct EndpointObservation {

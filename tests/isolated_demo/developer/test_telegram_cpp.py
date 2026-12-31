@@ -28,6 +28,12 @@ def test_cpp_memory_paging(tmp_path, provider, request, mode):
     _exercise(tmp_path, provider, mode, request)
 
 
+@pytest.mark.parametrize("provider", ["cache_notice"], indirect=True)
+@pytest.mark.parametrize("mode", ["cache_click", "cache_edit_failed"])
+def test_cpp_cache_click_retires_once(tmp_path, provider, request, mode):
+    _exercise(tmp_path, provider, mode, request)
+
+
 def test_cold_open_refusal_retries_with_local_control(tmp_path, provider, request):
     actual = _exercise(tmp_path, provider, "recover_cold", request, capture=True)
     assert actual["rc"] == 0, actual["stderr"]
@@ -132,7 +138,20 @@ console.log(hello);
         model, url = _start_model_server(respond)
         request.addfinalizer(model.server_close)
         request.addfinalizer(model.shutdown)
-    db = _seed(root, url)
+    cache = mode.startswith("cache_")
+    if cache:
+        from tests.isolated_demo.developer.test_native_bundle_deployment import DECLARATION
+        db = _seed(root, url, {**DECLARATION, "prompt_cache": {"protocol": "openai_automatic", "reminder_ttl_seconds": 30}})
+        plugin = root / "plugins/_builtin/cache_reminder"
+        plugin.mkdir(parents=True)
+        shutil.copy(Path(__file__).resolve().parents[3] / "python/pal/plugins_builtin/cache_reminder/plugin.toml", plugin)
+        with sqlite3.connect(db) as connection:
+            connection.execute("UPDATE llm_endpoints SET context_window=16000")
+            connection.executemany("INSERT INTO pal_runtime_settings VALUES(?,?,?)",
+                [("cache_warm_deadline_min_prefix_tokens", "1024", "fixture"),
+                 ("cache_warm_deadline_lead_seconds", "30", "fixture")])
+    else:
+        db = _seed(root, url)
     _endpoint_row(db)
     if mode.startswith("recover"):
         with sqlite3.connect(db) as c:
@@ -275,6 +294,15 @@ def register_native_tools(register, root, set_approval_policy):
                         "message_id": 50 + i, "chat": {"id": 101 if i == 1 else 100}, "message_thread_id": 7,
                         "from": {"id": 201 if i == 1 else 200},
                         "text": ["private", "/btw hello" if mode == "btw" else "hello", command][i - 1] if i <= 3 else "/quit"}}]
+                    if cache and i == 3:
+                        assert pages.acquire(timeout=6)
+                        mid, rows = keyboards[0]
+                        choice = next(b for line in rows for b in line if b["text"] == "Dismiss")
+                        result = [{"update_id": i, "callback_query": {
+                            "from": {"id": 200}, "id": "cache-cb", "data": choice["callback_data"],
+                            "message": {"message_id": mid, "chat": {"id": 100}, "message_thread_id": 7}}}]
+                    if cache and i == 4:
+                        assert answered.wait(5)
                     if review and i >= 4:
                         assert pages.acquire(timeout=3), (sends, edits)
                         if i <= 3 + len(actions):
@@ -353,7 +381,7 @@ def register_native_tools(register, root, set_approval_policy):
                 result = True
             elif self.path.endswith("/editMessageReplyMarkup"):
                 revoked.append(req)
-                if mode == "cleanup_exhausted" or (mode == "cleanup_failure" and len(revoked) == 1):
+                if mode in ("cleanup_exhausted", "cache_edit_failed") or (mode == "cleanup_failure" and len(revoked) == 1):
                     status = 502
                 else:
                     cleaned.set()
@@ -400,6 +428,8 @@ def register_native_tools(register, root, set_approval_policy):
                     panel_ready.set()
                 if "Consent checked" in req.get("rich_message", {}).get("markdown", req.get("text", "")):
                     answered.set()
+                if cache and "Cache reminder dismissed." in req.get("text", ""):
+                    answered.set()
                 if len(sends) >= 1:
                     finished.set()
                 result = {"message_id": 100 + len(sends)}
@@ -433,6 +463,9 @@ def register_native_tools(register, root, set_approval_policy):
             self.end_headers()
             try:
                 self.wfile.write(data)
+                if cache and method == "sendMessage" and "reply_markup" in req:
+                    self.wfile.flush()
+                    pages.release()
                 # A simulated user only clicks after Telegram has acknowledged
                 # the current keyboard, never while its HTTP reply is being built.
                 if review and ((method == "editMessageText" and not req["text"].startswith("Edit field · "))
@@ -484,6 +517,13 @@ def register_native_tools(register, root, set_approval_policy):
             pytest.fail(str((error.stdout, error.stderr, offsets[:12], sends[:4])))
         finally:
             server.shutdown()
+    if cache:
+        assert process.returncode == 0 and len(seen) == 1, (process.stderr, process.stdout[-800:])
+        assert answered.is_set() and len(answers) == len(keyboards) == len(revoked) == 1
+        assert revoked[0]["message_id"] == keyboards[0][0]
+        assert "withdrawal unconfirmed" not in process.stdout
+        assert ("auxiliary request unconfirmed" in process.stderr) == (mode == "cache_edit_failed")
+        return
     if review:
         assert process.returncode == 0 and len(seen) == 1, (process.stderr, sends, edits)
         assert [e["message_id"] for e in edits] == [102] * (7 if mode == "review_edit" else 4)

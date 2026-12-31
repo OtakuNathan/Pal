@@ -200,6 +200,16 @@ public:
     advance<E::Withdraw>();
     return Code::ok;
   }
+  // A selected notice was handed to the channel at ingress. No physical
+  // withdrawal was submitted and this is not evidence of a successful edit.
+  Code channel_owned(std::uint64_t ticket) noexcept {
+    if(!on_owner()) return Code::wrong_owner;
+    if(!ticket || withdrawal_ != ticket) return Code::stale;
+    if(state() != S::Withdrawing) return Code::wrong_phase;
+    advance<E::ChannelOwned>();
+    withdrawal_ = 0;
+    return Code::ok;
+  }
   Code settle_withdrawal(std::uint64_t ticket, bool confirmed) noexcept {
     if(!on_owner()) return Code::wrong_owner;
     if(!ticket || withdrawal_ != ticket) return Code::stale;

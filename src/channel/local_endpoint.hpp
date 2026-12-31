@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include "discard_channel.hpp"
 #include <string>
 #include <variant>
 #include <vector>
@@ -23,9 +24,10 @@ inline bool local_binding(std::string_view root, std::string_view binding) noexc
 constexpr std::size_t max_local_endpoints = 64;
 using LocalSocketPlan = std::vector<LocalSocketDeclaration>;
 // Detached cold declarations, before any adapter acquires authority.
-struct NullSinkDeclaration {
+inline constexpr bool reserved_channel_kind(std::string_view kind) noexcept { return kind == "socket" || kind == discard::kind; }
+struct PassiveDeclaration {
+  PassiveDevice device;
   std::string endpoint;
-  static constexpr std::string_view provider = "null_channel";
   std::string installed_version{};
   bool enabled = true, default_enabled = true;
   bool accepts = true, detached = false;
@@ -43,7 +45,7 @@ struct ExternalChannelDeclaration {
 };
 struct ConfiguredChannelPlan {
   LocalSocketPlan sockets;
-  std::vector<NullSinkDeclaration> sinks;
+  std::vector<PassiveDeclaration> sinks;
   std::uint64_t unmounted = 0;
   std::vector<ExternalChannelDeclaration> external{};
 };

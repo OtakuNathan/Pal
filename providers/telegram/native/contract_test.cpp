@@ -100,6 +100,53 @@ int main() {
   auto show = Json::array({4u, "key", target, Json::array({"show", "id", "a", "b", "c", 4200u, 100u, "reasoning_removed"})});
   CHECK(m.notice("cache", show));
   CHECK(m.sends.back().card && m.sends.back().card->choices.size() == 3);
+  for(auto choice : {"a", "b", "c"}) {
+    Mount q(Socket{}, Socket{});
+    q.endpoint = m.endpoint;
+    q.binding = m.binding;
+    q.link = 12;
+    q.ingress_ack = true;
+    q.cards.push_back(*m.sends.back().card);
+    q.selection_ack = true;
+    q.cards.back().message = 42;
+    auto click = parse(R"({"callback_query":{"id":"cb","from":{"id":200},"message":{"chat":{"id":-100},"message_thread_id":7,"message_id":42}}})");
+    for(auto& [key, value] : q.cards.back().choices)
+      if(value == choice) click["callback_query"]["data"] = key;
+    CHECK(q.ingress(click) && q.pending_input && q.cards.size() == 1 && q.sends.empty());
+    CHECK(!q.deliver({{"op", "ingress_ack"}, {"data", Json::array({"callback:cb", 2u})}}));
+    CHECK(q.cards.size() == 1 && q.sends.empty());
+    CHECK(q.deliver({{"op", "ingress_ack"}, {"data", Json::array({"callback:cb", 1u})}}));
+    CHECK(q.cards.empty() && !q.pending_input && q.routes.contains("callback:cb"));
+    CHECK(q.sends.size() == 2 && q.sends[0].method == "answerCallbackQuery" && q.sends[1].method == "editMessageReplyMarkup");
+    CHECK(q.sends[1].payload["message_id"] == 42);
+    CHECK(!q.deliver({{"op", "ingress_ack"}, {"data", Json::array({"callback:cb", 1u})}}));
+    click["callback_query"]["id"] = "second";
+    CHECK(q.ingress(click) && !q.pending_input && q.sends.size() == 3 && q.routes.size() == 1);
+  }
+  // A late receipt may answer the callback, but never clear a replacement
+  // keyboard. Legacy peers still withdraw an admitted cache notice explicitly.
+  for(bool replaced : {false, true}) {
+    Mount q(Socket{}, Socket{});
+    q.endpoint = m.endpoint;
+    q.binding = m.binding;
+    q.link = 12;
+    q.ingress_ack = true;
+    q.selection_ack = replaced;
+    q.cards.push_back(*m.sends.back().card);
+    q.cards.back().message = 42;
+    auto click = parse(R"({"callback_query":{"id":"old","from":{"id":200},"message":{"chat":{"id":-100},"message_thread_id":7,"message_id":42}}})");
+    click["callback_query"]["data"] = q.cards.back().choices.begin()->first;
+    CHECK(q.ingress(click) && q.pending_input);
+    if(replaced) {
+      q.cards.back().choices.clear();
+      q.cards.back().choices.emplace("new-handle", "new-choice");
+    }
+    CHECK(q.deliver({{"op", "ingress_ack"}, {"data", Json::array({"callback:old", 1u})}}));
+    CHECK(q.sends.size() == 1 && q.sends.front().method == "answerCallbackQuery");
+    CHECK(q.cards.size() == 1 && q.routes.contains("callback:old"));
+    if(replaced) CHECK(q.cards.back().choices.contains("new-handle"));
+    else CHECK(q.cards.back().choices.empty());
+  }
   m.cards.push_back(*m.sends.back().card);
   m.cards.back().message = 42;
   show[3] = Json::array({"withdraw", "id"});

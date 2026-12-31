@@ -73,6 +73,10 @@ class _Stream:
             self.stream.close()
 
     def deliver(self, op, data):
+        if op == "ingress_ack":
+            if len(data) != 2 or not isinstance(data[0], str) or type(data[1]) is not int:
+                return None
+            return b"0" if provider.accept_selection(self.ticket, *data) else None
         if op == "remember":
             return b"0" if provider.route_snapshot(self.ticket, data) is not None else None
         submit = {"present": provider.submit, "task": provider.submit_task_notice,
@@ -120,6 +124,7 @@ class Channel(Plugin):
                 os.environ["PAL_PLUGIN_STATE"], row["endpoint"], row["kind"], self.name, row["version"],
                 ticket, _tuple(row["menu"]), row["generation"], package_root=self.package,
                 endpoint_record=tuple(row["record"]), peer_call=self.peers.call, bindings=_tuple(row["bindings"]),
+                selection_ack=row.get("selection_ack") is True,
             )
             reader, *flags = (receipt,) if isinstance(receipt, int) else receipt
             if reader < 0:
@@ -127,6 +132,7 @@ class Channel(Plugin):
             mount = _Stream(ticket, link, reader, stream, echo)
             self.streams[ticket] = mount
             return _encode({"flags": flags, "echo": mount.echo_fd >= 0,
+                            "selection_ack": provider.accepts_selection_ack(ticket),
                             "activity": provider.channel_tool_activity(ticket) == 1,
                             "current_turn_final_only": provider.current_turn_final_only(ticket),
                             "auth": provider.channel_auth_fields(ticket)})

@@ -6,12 +6,13 @@
 #error Paid deadline composition must compile without exceptions
 #endif
 namespace p = pal::native_v1;
+namespace transfer = p::transfer;
 namespace c = p::bootstrap::cache_paid;
 namespace m = p::model;
 #define REQUIRE(expr)                                                                                                                                          \
   do {                                                                                                                                                         \
     if(!(expr)) {                                                                                                                                              \
-      std::fprintf(stderr, "failed: %s\n", #expr);                                                                                                             \
+      std::fputs("failed: " #expr "\n", stderr);                                                                                                               \
       std::abort();                                                                                                                                            \
     }                                                                                                                                                          \
   } while(false)
@@ -33,7 +34,7 @@ struct Harness {
             [this](std::uint64_t, p::ReceiptSink<p::TimerReceipt> done) {
               if(reject_timer) return p::CacheTimerAdmission{p::Enqueue::full};
               auto id = next++;
-              timers.emplace(id, std::move(done));
+              timers.emplace(id, transfer::move(done));
               return p::CacheTimerAdmission{p::Enqueue::queued, id};
             },
             [this](std::uint64_t id) {
@@ -48,7 +49,7 @@ struct Harness {
               }
               REQUIRE(!done);
               ++runs;
-              done = std::move(result);
+              lease::access::make_rw(done).assign(transfer::move(result));
               return p::Enqueue::queued;
             },
             [this](m::PaidHeartbeatCancel request, c::Owner::CancelDone result) {
@@ -59,20 +60,19 @@ struct Harness {
               }
               REQUIRE(!ack);
               ++cancels;
-              ack = std::move(result);
+              lease::access::make_rw(ack).assign(transfer::move(result));
               return p::Enqueue::queued;
             },
-            [this](std::string message) { diagnostics.push_back(std::move(message)); }) {}
-  void timer(std::uint64_t id, p::TimerDisposition disposition = p::TimerDisposition::due) {
+            [this](std::string message) { diagnostics.push_back(transfer::move(message)); }) {}
+  void timer(std::uint64_t id, p::TimerDisposition disposition) {
     auto found = timers.find(id);
     REQUIRE(found != timers.end());
-    auto receive = std::move(found->second);
-    timers.erase(found);
-    REQUIRE(receive({id, disposition}) == p::ReceiptDelivery::delivered);
+    auto timer = timers.extract(found);
+    REQUIRE(timer.mapped()({id, disposition}) == p::ReceiptDelivery::delivered);
   }
   void result(std::optional<c::Owner::Receipt> receipt) {
     REQUIRE(bool(done));
-    std::exchange(done, {})(std::move(receipt));
+    std::exchange(done, {})(transfer::move(receipt));
   }
   void cancel_ack(bool accepted) {
     REQUIRE(bool(ack));
@@ -80,7 +80,7 @@ struct Harness {
   }
   void start() {
     REQUIRE(owner.open(plan()));
-    timer(1);
+    timer(1, p::TimerDisposition::due);
     owner.pump(true);
     REQUIRE(runs == 1 && owner.observing());
   }
@@ -92,7 +92,7 @@ int main() {
     REQUIRE(!h.owner.open(plan()));
     m::PaidHeartbeatReceipt receipt;
     receipt.code = m::PaidHeartbeatCode::renewed;
-    h.result(std::move(receipt));
+    h.result(transfer::move(receipt));
     h.owner.pump(true);
     auto joined = h.owner.take_joined();
     REQUIRE(joined && joined->outcome && joined->outcome->code == m::PaidHeartbeatCode::renewed && !joined->retired && joined->action_admitted);
@@ -101,7 +101,7 @@ int main() {
   {
     Harness h;
     REQUIRE(h.owner.open(plan()));
-    h.timer(1);
+    h.timer(1, p::TimerDisposition::due);
     h.owner.pump(true, true); // pending input wins even on a due receipt
     auto joined = h.owner.take_joined();
     REQUIRE(joined && joined->retired && !joined->action_admitted && !h.runs);
@@ -119,7 +119,7 @@ int main() {
     REQUIRE(h.owner.observing() && !h.owner.take_joined());
     m::PaidHeartbeatReceipt stopped;
     stopped.code = m::PaidHeartbeatCode::stopped;
-    h.result(std::move(stopped));
+    h.result(transfer::move(stopped));
     h.owner.pump(false);
     auto joined = h.owner.take_joined();
     REQUIRE(joined && joined->retired && joined->outcome && h.owner.clean());
@@ -140,7 +140,7 @@ int main() {
     Harness h;
     h.refused = 1;
     REQUIRE(h.owner.open(plan()));
-    h.timer(1);
+    h.timer(1, p::TimerDisposition::due);
     h.owner.pump(true);
     REQUIRE(h.timers.size() == 1 && !h.runs && !h.owner.observing());
     h.owner.retire();

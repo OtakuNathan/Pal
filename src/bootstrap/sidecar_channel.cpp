@@ -209,6 +209,11 @@ class Queue final {
       if(only->get<bool>()) advertised = advertised | ChannelCapabilities::current_turn_final_only;
     }
     if(!valid_queue_capabilities(advertised)) return false;
+    if(info.contains("selection_ack") && !info["selection_ack"].is_boolean()) return false;
+    if(info.contains("selection_ack") && info["selection_ack"] == true) {
+      if(!supports(advertised, ChannelCapabilities::interaction)) return false;
+      advertised = advertised | ChannelCapabilities::selection_ack;
+    }
     if(flags->size() == queue_flag_order.size() + 1) {
       auto const* d = &flags->back();
       if(!supports(advertised, ChannelCapabilities::task_notice) || !d->is_array() || d->size() != 2 || !(*d)[0].is_string() || !(*d)[1].is_string())
@@ -257,6 +262,7 @@ public:
                     {"bindings", std::exchange(row->bindings, {})}};
     endpoint_.assign(endpoint.endpoint);
     wire_json::put(&request, "ingress_ack", true);
+    wire_json::put(&request, "selection_ack", true);
     auto cursor = recovery_->admitted.find(endpoint_);
     if(cursor != recovery_->admitted.end()) wire_json::put(&request, "admitted_cursor", cursor->second);
     auto prior = recovery_->inbox.find(endpoint_);
@@ -297,7 +303,8 @@ public:
     return true;
   }
   bool accept_input(QueuedHumanInput const* input) noexcept {
-    if(!ack_ || input->route_token <= restored_) return true;
+    if(!ack_ && !(input->interaction && supports(opened_.capabilities, ChannelCapabilities::selection_ack))) return true;
+    if(input->route_token <= restored_) return true;
     if(!cursor_.empty()) recovery_->admitted[endpoint_].assign(std::exchange(cursor_, {}));
     return send("ingress_ack", Json::array({input->request, input->route_token})) == LocalDeliveryCode::ok;
   }

@@ -1,6 +1,7 @@
 #include "hub_directory.hpp"
 #include <cassert>
-#include <thread>
+#include <lease/lease.hpp>
+#include "fixture_worker.hpp"
 #if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) && (defined(__EXCEPTIONS) || defined(_CPPUNWIND))
 #error Channel lifecycle must compile without exceptions
 #endif
@@ -18,29 +19,29 @@ int main() {
   assert(owner.commit({first.ticket + 1, true}).code == HubCode::stale);
   assert(owner.abort({first.ticket, true}).value == absent.value);
   assert(owner.abort({first.ticket, true}).code == HubCode::stale);
-  auto apply = [&](E event, bool empty = true) {
-    auto value = owner.prepare({event, empty});
+  auto apply = [target = &owner](E event, bool empty) {
+    auto value = target->prepare({event, empty});
     assert(value.code == HubCode::ok && value.ticket);
-    auto accepted = owner.commit({value.ticket, empty});
+    auto accepted = target->commit({value.ticket, empty});
     assert(accepted.code == HubCode::ok && !accepted.ticket && accepted.value == value.value);
     return accepted.value;
   };
-  assert(apply(E::Discover).state == S::Discovered);
-  assert(apply(E::BeginTransition).state == S::Transitioning);
-  assert(apply(E::RegisterTransport).transport);
+  assert(apply(E::Discover, true).state == S::Discovered);
+  assert(apply(E::BeginTransition, true).state == S::Transitioning);
+  assert(apply(E::RegisterTransport, true).transport);
   assert(apply(E::BeginDrain, false).state == S::Draining);
   assert(owner.prepare({E::DrainComplete, false}).code == HubCode::illegal_transition);
   assert(apply(E::RequestPublish, false).intent);
-  assert(apply(E::DrainComplete).published);
+  assert(apply(E::DrainComplete, true).published);
   auto pending = owner.prepare({E::Withdraw, true});
   assert(pending.code == HubCode::ok && !pending.value.published);
   auto restored = owner.abort({pending.ticket, true});
   assert(restored.code == HubCode::ok && restored.value.published && restored.value.intent);
-  assert(!apply(E::Withdraw).published);
-  assert(apply(E::TransportRemoved).state == S::Detached);
-  assert(apply(E::BeginRemove).state == S::Removing);
+  assert(!apply(E::Withdraw, true).published);
+  assert(apply(E::TransportRemoved, true).state == S::Detached);
+  assert(apply(E::BeginRemove, true).state == S::Removing);
   assert(owner.prepare({E::RemoveComplete, false}).code == HubCode::illegal_transition);
-  assert(apply(E::RemoveComplete) == absent.value);
+  assert(apply(E::RemoveComplete, true) == absent.value);
   HubDirectory directory;
   auto origin = directory.ensure({"origin", "provider-a", "z-kind", "binding-a"});
   assert(origin.code == HubCode::ok && origin.created && origin.row && origin.row->lifecycle.value.state == S::Discovered);
@@ -61,31 +62,37 @@ int main() {
   assert(candidate.code == HubCode::ok && candidate.row->lifecycle.ticket && candidate.row->lifecycle.epoch == 0);
   assert(directory.commit({{pin.endpoint, pin.mount + 1}, {candidate.row->lifecycle.ticket, true}}).code == HubCode::stale);
   assert(directory.abort({pin, {candidate.row->lifecycle.ticket, true}}).row->lifecycle.epoch == 0);
-  auto drive = [&](E event, bool empty = true) {
-    auto prepared = directory.prepare({pin, {event, empty}});
+  auto drive = [target = &directory, pin](E event, bool empty) {
+    auto prepared = target->prepare({pin, {event, empty}});
     assert(prepared.code == HubCode::ok && prepared.row && prepared.row->lifecycle.ticket);
-    auto receipt = directory.commit({pin, {prepared.row->lifecycle.ticket, empty}});
+    auto receipt = target->commit({pin, {prepared.row->lifecycle.ticket, empty}});
     assert(receipt.code == HubCode::ok && receipt.row && !receipt.row->lifecycle.ticket);
-    return std::move(*receipt.row);
+    return *pal::native_v1::transfer::move(receipt).row;
   };
-  assert(drive(E::BeginTransition).lifecycle.epoch == 1);
-  assert(drive(E::BeginTransition).lifecycle.epoch == 1);
-  assert(drive(E::RegisterTransport).lifecycle.value.transport);
-  assert(drive(E::BeginDrain).lifecycle.value.state == S::Draining);
-  assert(drive(E::DrainComplete).lifecycle.value.state == S::Attached);
-  assert(drive(E::RequestPublish).lifecycle.value.published);
+  assert(drive(E::BeginTransition, true).lifecycle.epoch == 1);
+  assert(drive(E::BeginTransition, true).lifecycle.epoch == 1);
+  assert(drive(E::RegisterTransport, true).lifecycle.value.transport);
+  assert(drive(E::BeginDrain, true).lifecycle.value.state == S::Draining);
+  assert(drive(E::DrainComplete, true).lifecycle.value.state == S::Attached);
+  assert(drive(E::RequestPublish, true).lifecycle.value.published);
   assert(directory.list(true).rows.size() == 1 && directory.list(true).rows.front().pin == pin);
   auto failed = directory.diagnostic({pin, "fixture diagnostic"});
   assert(failed.code == HubCode::ok && failed.row->diagnostic == "fixture diagnostic");
-  auto denied = HubCode::ok;
-  std::thread foreign([&] { denied = directory.update({pin, "forbidden", "", ""}).code; });
-  foreign.join();
-  assert(denied == HubCode::foreign_owner && directory.read(pin).row->identity.provider == "provider-a");
+  {
+    struct ForeignUpdate {
+      lease::access::exclusive_access<HubDirectory, lease::access::shared> target;
+      HubPin pin;
+      void operator()() noexcept { assert(target->update({pin, "forbidden", "", ""}).code == HubCode::foreign_owner); }
+    };
+    fixture::Worker foreign(ForeignUpdate{lease::access::make_rw<lease::access::shared>(directory), pin});
+    foreign.join();
+  }
+  assert(directory.read(pin).row->identity.provider == "provider-a");
   assert(directory.erase(pin).code == HubCode::illegal_transition);
-  assert(!drive(E::Withdraw).lifecycle.value.published);
-  assert(drive(E::TransportRemoved).lifecycle.value.state == S::Detached);
-  assert(drive(E::BeginRemove).lifecycle.value.state == S::Removing);
-  assert(drive(E::RemoveComplete).lifecycle.value == HubSnapshot{});
+  assert(!drive(E::Withdraw, true).lifecycle.value.published);
+  assert(drive(E::TransportRemoved, true).lifecycle.value.state == S::Detached);
+  assert(drive(E::BeginRemove, true).lifecycle.value.state == S::Removing);
+  assert(drive(E::RemoveComplete, true).lifecycle.value == HubSnapshot{});
   assert(directory.erase(pin).code == HubCode::ok && !directory.lookup("origin").row);
   auto again = directory.ensure({"origin", "provider-b", "", ""});
   assert(again.code == HubCode::ok && again.created && again.row->pin != pin && again.row->lifecycle.epoch == 0 && again.row->diagnostic.empty());
@@ -94,6 +101,8 @@ int main() {
   assert(directory.read(again.row->pin).row->identity.provider == "provider-b");
   assert(directory.observe(pin.endpoint, pin.mount).code == HubCode::stale);
   assert(directory.observe(again.row->pin.endpoint, again.row->pin.mount).value.state == S::Discovered);
-  std::thread foreign_observation([&] { assert(directory.observe(again.row->pin.endpoint, again.row->pin.mount).code == HubCode::foreign_owner); });
+  fixture::Worker foreign_observation([target = lease::access::make_ro<lease::access::shared>(std::as_const(directory)), current = again.row->pin]() noexcept {
+    assert(target->observe(current.endpoint, current.mount).code == HubCode::foreign_owner);
+  });
   foreign_observation.join();
 }

@@ -252,6 +252,13 @@ graph.
 
 ### Configured physical provider group
 
+A passive declaration supplies an explicit device with provider identity,
+binding, delivery mode, reply target and a synchronous text admission
+function. The Hub uses this device for publication, inspection and
+delivery. It refuses incomplete registrations before opening listeners.
+The discard provider owns the text validation and discard receipt.
+A passive endpoint cannot create a human request scope.
+
 The common independent Resident can mount the persisted local socket
 roster together with the built-in passive `null` declaration, without
 initializing a Python plugin host. The cold configuration projection

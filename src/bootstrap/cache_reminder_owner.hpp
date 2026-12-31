@@ -256,7 +256,8 @@ private:
     }
     auto admitted = present_(entry_->route, CacheNoticeWithdraw{entry_->card.identity},
                              [this, ticket = *ticket](bool confirmed) { physical_.push_back({ticket, true, confirmed}); });
-    if(admitted != CacheNoticeSubmission::accepted) (void)entry_->life->settle_withdrawal(*ticket, false);
+    if(admitted == CacheNoticeSubmission::channel_owned) (void)entry_->life->channel_owned(*ticket);
+    else if(admitted != CacheNoticeSubmission::accepted) (void)entry_->life->settle_withdrawal(*ticket, false);
   }
   void joined_query(bool idle) {
     if(!query_receipt_ || !query_) return;

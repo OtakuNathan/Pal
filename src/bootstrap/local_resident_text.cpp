@@ -1964,6 +1964,7 @@ public:
     if(!on_owner() || !socket_ || !done) return CacheNoticeSubmission::absent;
     auto code = socket_->cache_notice(transfer::move(route), transfer::move(value),
                                       [done = transfer::move(done)](LocalDeliveryCode code) { done(code == LocalDeliveryCode::ok); });
+    if(code == LocalDeliveryCode::channel_owned) return CacheNoticeSubmission::channel_owned;
     if(code == LocalDeliveryCode::ok) return CacheNoticeSubmission::accepted;
     if(code == LocalDeliveryCode::io || code == LocalDeliveryCode::timeout || code == LocalDeliveryCode::cleanup) return CacheNoticeSubmission::unconfirmed;
     return CacheNoticeSubmission::absent;

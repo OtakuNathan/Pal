@@ -159,6 +159,18 @@ int main() {
     REQUIRE(notice->settle_withdrawal(21, true) == C::ok && !notice->joined());
     REQUIRE(notice->timer({11, cancelled}, 36.) == C::ok && notice->joined() && notice->withdrawal_unconfirmed() == false);
   }
+  { // The selection ACK delegates UI cleanup without a physical withdrawal receipt.
+    auto notice = acquire();
+    REQUIRE(notice->timer({10, due}, 30.) == C::ok);
+    REQUIRE(notice->deliver(20, fresh(), 30.) == C::ok);
+    REQUIRE(notice->settle_delivery(20, b::Delivery::delivered, 31.) == C::ok);
+    REQUIRE(std::holds_alternative<b::Claim>(notice->claim(id(), b::Action::dismiss, 32.)));
+    REQUIRE(notice->withdraw(21) == C::ok);
+    REQUIRE(notice->channel_owned(22) == C::stale);
+    REQUIRE(notice->channel_owned(21) == C::ok && !notice->joined());
+    REQUIRE(notice->settle_withdrawal(21, true) == C::stale);
+    REQUIRE(notice->timer({11, cancelled}, 32.) == C::ok && notice->joined() && notice->withdrawal_unconfirmed() == false);
+  }
   { // expiry/cancel before notification joins both timer receipts.
     auto notice = acquire();
     REQUIRE(notice->retire() == C::ok && notice->state() == S::Closed && !notice->joined());

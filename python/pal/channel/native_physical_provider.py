@@ -40,6 +40,7 @@ class PhysicalBinding:
     endpoint_record: Row | None = None
     peer_call: PeerCall | None = None
     bindings: tuple[tuple[str, str], ...] = ()
+    selection_ack: bool = False
 
 
 class PhysicalProvider(Protocol):
@@ -104,6 +105,7 @@ class PhysicalRegistration:
     current_turn_final_only: bool = False
     # Exact required set of nonempty, trimmed credential strings. Empty disables rotation.
     auth_fields: tuple[str, ...] = ()
+    selection_ack: bool = False
 
 
 class PhysicalProviderRuntime:
@@ -132,7 +134,7 @@ class PhysicalProviderRuntime:
         self.echo: EchoMailbox | None = None
         self._queue_closed = False
         self._queue_clean = False
-        self.queue = NativePhysicalQueue(binding.endpoint, self._notify_output, interactive=interactive, sleep_notice=sleep_notice,
+        self.queue = NativePhysicalQueue(binding.endpoint, self._notify_output, interactive=interactive, sleep_notice=sleep_notice, selection_ack=binding.selection_ack,
                                          model_confirmation=model_confirmation, cache_notice=cache_notice, cache_hot_result=cache_hot_result, reset_confirmation=reset_confirmation, model_menu=model_menu, control_panel=control_panel, task_notice=task_notice,
                                          task_attachment=task_attachment, task_card=task_card)
         self._worker = threading.Thread(target=self._run, name="pal-physical-provider", daemon=True)
@@ -336,6 +338,7 @@ class PhysicalProviderRegistry:
                 or type(registration.task_card) is not bool or (registration.task_card and not registration.task_notice)
                 or type(registration.task_attachment) is not bool or (registration.task_attachment and not registration.task_notice)
                 or type(registration.interactive) is not bool or type(registration.sleep_notice) is not bool
+                or type(registration.selection_ack) is not bool or (registration.selection_ack and not registration.interactive)
                 or type(registration.model_confirmation) is not bool or type(registration.cache_notice) is not bool
                 or type(registration.model_menu) is not bool or (registration.model_menu and not registration.interactive)
                 or type(registration.control_panel) is not bool or (registration.control_panel and not registration.interactive)
@@ -356,7 +359,7 @@ class PhysicalProviderRegistry:
         self._last_ticket = 0
         self._timeout = timeout
 
-    def open_queue(self, root: str, endpoint: str, kind: str, provider: str, version: str, ticket: str, command_menu: CommandMenu = (), *, endpoint_record: Row | None = None, peer_call: PeerCall | None = None, bindings: tuple[tuple[str, str], ...] = ()) -> QueueOpening:
+    def open_queue(self, root: str, endpoint: str, kind: str, provider: str, version: str, ticket: str, command_menu: CommandMenu = (), *, endpoint_record: Row | None = None, peer_call: PeerCall | None = None, bindings: tuple[tuple[str, str], ...] = (), selection_ack: bool = False) -> QueueOpening:
         # Native allocates non-wrapping process-scoped tickets. A
         # watermark fences stale/malformed attempts without a retired
         # object or unbounded per-generation membership set.
@@ -376,7 +379,8 @@ class PhysicalProviderRegistry:
             return -1
         if not _valid_menu(command_menu):
             return -1
-        binding = PhysicalBinding(Path(root), endpoint, kind, provider, version, ticket, command_menu, endpoint_record, peer_call, bindings)
+        binding = PhysicalBinding(Path(root), endpoint, kind, provider, version, ticket, command_menu, endpoint_record, peer_call, bindings,
+                                  selection_ack=selection_ack and registration.selection_ack)
         owner = PhysicalProviderRuntime(binding, registration.factory, registration.lifecycle_seconds or self._timeout, interactive=registration.interactive, sleep_notice=registration.sleep_notice,
                                         model_confirmation=registration.model_confirmation, cache_notice=registration.cache_notice,
                                         cache_hot_result=registration.cache_hot_result, reset_confirmation=registration.reset_confirmation, model_menu=registration.model_menu, control_panel=registration.control_panel, task_notice=registration.task_notice,
@@ -440,6 +444,12 @@ class PhysicalProviderRegistry:
         if owner is None:
             return -2
         return -1 if owner.echo is None else owner.echo.fileno()
+
+    def accepts_selection_ack(self, ticket: str) -> bool:
+        return self._instances[ticket].binding.selection_ack
+
+    def accept_selection(self, ticket: str, request: str, token: int) -> bool:
+        return self._instances[ticket].queue.accept_selection(request, token)
 
     def take_input(self, ticket: str) -> NativeInput | None:
         return self._instances[ticket].queue.take_input()

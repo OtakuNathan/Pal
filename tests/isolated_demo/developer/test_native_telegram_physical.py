@@ -968,7 +968,10 @@ def test_native_telegram_fixed_cache_notice_and_withdrawal(tmp_path, lost):
     try:
         asyncio.run(scenario())
     finally:
-        assert queue.close() is not lost
+        # Failure was reported by the exact withdrawal receipt above.
+        # No detached cache route may pin a later endpoint transition.
+        assert queue.fence(True) == 0
+        assert queue.close()
 
 
 @pytest.mark.parametrize("provider", ["cache_notice"], indirect=True)

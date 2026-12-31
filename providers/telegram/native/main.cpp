@@ -102,6 +102,7 @@ class Server {
     mount->endpoint = text(row, "endpoint");
     mount->binding = std::move(binding);
     mount->ingress_ack = row["ingress_ack"] == true;
+    mount->selection_ack = mount->ingress_ack && row["selection_ack"] == true;
     if(mount->ingress_ack) mount->admitted_cursor = text(row,"admitted_cursor");
     if(row.contains("resume_inputs") && (!mount->ingress_ack || !mount->resume_inputs(row["resume_inputs"]))) {
       mount.reset();
@@ -258,6 +259,7 @@ class Server {
         auto info=capabilities(m.endpoint,m.binding);
         if(valid) m.bot_id = number(row["result"]["id"]);
         if(m.ingress_ack) info["ingress_ack"]=true;
+        if(m.selection_ack) info["selection_ack"]=true;
         auto ack = control.respond(*opening, valid, valid ? info.dump() : "");
         opening.reset();
         if(!valid) {

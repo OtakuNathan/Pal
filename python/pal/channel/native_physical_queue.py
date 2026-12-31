@@ -72,10 +72,12 @@ class _ObservedRoute:
     token: int
     target: str
     handle: ResponseHandle
+    actor: str
 
 @dataclass(slots=True)
 class _CacheRoute:
     route: _ObservedRoute
+    choices: tuple[str, str, str]
     started: bool = False
     withdraw_pending: bool = False
 
@@ -131,15 +133,17 @@ class NativePhysicalQueue:
     """
 
     CAPACITY = 64
-    # The 20s native watchdog still owns lost receipts and non-cooperative
+    # The five-minute native watchdog owns lost receipts and non-cooperative
     # lanes. Charge FIFO wait to this budget so a backlog cannot outrun it.
     DELIVERY_SECONDS = 15.0
 
     def __init__(self, endpoint_id: str, notify_output: Callable[[], None], *, interactive: bool = False, sleep_notice: bool = False,
                  model_confirmation: bool = False, cache_notice: bool = False, cache_hot_result: bool = False, reset_confirmation: bool = False, model_menu: bool = False, control_panel: bool = False,
-                 task_notice: bool = False, task_attachment: bool = False, task_card: bool = False) -> None:
+                 task_notice: bool = False, task_attachment: bool = False, task_card: bool = False, selection_ack: bool = False) -> None:
         self.endpoint_id = endpoint_id
         self.interactive = interactive
+        self.selection_ack = selection_ack
+        self._selections: dict[str, tuple[str, str, str, str]] = {}
         self._model_confirmation = model_confirmation
         self._sleep_notice = sleep_notice
         self._cache_notice = cache_notice
@@ -159,7 +163,7 @@ class NativePhysicalQueue:
         self._receipts: deque[NativeReceipt] = deque()
         # Provider-private reply authority and its existing durable snapshot
         # stay with the physical owner. The queue carries only an exact token.
-        self._routes: dict[str, tuple[ResponseHandle, int, str]] = {}
+        self._routes: dict[str, tuple[ResponseHandle, int, str, str]] = {}
         self._next_route = 1
         self._inflight = 0
         # Only the Native caller submits and takes receipts. Count that
@@ -260,7 +264,7 @@ class NativePhysicalQueue:
         target = json.dumps(handle.reply_target, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         token = self._next_route
         self._next_route += 1
-        self._routes[request] = (handle, token, target)
+        self._routes[request] = (handle, token, target, actor)
         self._input.append((actor, request, token, body))
         self._wake()
         return True
@@ -273,7 +277,30 @@ class NativePhysicalQueue:
     def take_input(self) -> NativeInput | None:
         if self._failed:
             raise RuntimeError("physical provider lane failed")
-        return self._input.popleft() if self._input else None
+        if not self._input:
+            return None
+        item = self._input.popleft()
+        actor, request, _, body = item
+        if self.selection_ack and isinstance(body, tuple) and len(body) == 4 and isinstance(body[0], str):
+            tag, identity, choice, _ = body
+            self._selections[request] = (actor, tag, identity, choice)
+        return item
+
+    def accept_selection(self, request: str, token: int) -> bool:
+        """A one-way admission ACK. The terminal result still owns the reply route."""
+        route = self._routes.get(request)
+        if self._closed or self._failed or route is None or type(token) is not int or route[1] != token:
+            return False
+        selection = self._selections.pop(request, None)
+        if selection is None:
+            return False
+        actor, tag, identity, choice = selection
+        if tag == "cache_notice":
+            card = self._cache_routes.get(identity)
+            if card is None or card.withdraw_pending or card.route.actor != actor or choice not in card.choices:
+                return False
+            self._cache_routes.pop(identity)
+        return self._admit((0, request, token, (("selection_ack", identity),), 0, "selection_ack")) == 0
 
     def route_snapshot(self, request: str, token: int, remember: bool = False) -> str | None:
         """Only the exact live route may export its existing durable metadata."""
@@ -284,7 +311,7 @@ class NativePhysicalQueue:
         # not the latest merely buffered ingress. Keep one bounded handle
         # after terminal delivery, and never reconstruct it from JSON.
         if (self._sleep_notice or self._cache_notice) and remember is True:
-            observed = _ObservedRoute(request, token, route[2], deepcopy(route[0]))
+            observed = _ObservedRoute(request, token, route[2], deepcopy(route[0]), route[3])
             if self._observed != observed:
                 self._hot_result_admitted = False
             self._observed = observed
@@ -340,7 +367,7 @@ class NativePhysicalQueue:
             if (route is None or route.request != request or route.target != target
                     or identity in self._cache_routes or len(self._cache_routes) >= self.CAPACITY):
                 return -1
-            retained = _CacheRoute(route)
+            retained = _CacheRoute(route, (projection[2], projection[3], projection[4]))
             self._cache_routes[identity] = retained
             code = self._admit(_CacheNotice(ticket, route, projection))
             if code:
@@ -353,14 +380,14 @@ class NativePhysicalQueue:
         existing.withdraw_pending = True
         code = self._admit(_CacheNotice(ticket, existing.route, projection))
         if code:
-            existing.withdraw_pending = False
+            self._cache_routes.pop(identity, None)
         return code
 
     def echo_target(self, token: int) -> ResponseHandle | None:
         """Resolve one mount-local, never reused token on the provider loop."""
         if self._closed or self._failed:
             return None
-        for handle, current, _ in tuple(self._routes.values()):
+        for handle, current, _, _ in tuple(self._routes.values()):
             if current == token:
                 return deepcopy(handle)
         return None
@@ -374,11 +401,15 @@ class NativePhysicalQueue:
         return self._admit(presentation)
 
     def _admit(self, presentation: NativePresentation | _SleepNotice | _CacheNotice | _TaskNotice) -> int:
-        if self._outstanding >= self.CAPACITY:
+        # UI acknowledgements are bounded by the live input routes. They
+        # never spend a terminal credit or create a receipt for ticket zero.
+        credit = not isinstance(presentation, tuple) or presentation[5] != "selection_ack"
+        if credit and self._outstanding >= self.CAPACITY:
             return 1
         entry = (time.monotonic() + self.DELIVERY_SECONDS, presentation)
         self._output.append(entry)
-        self._outstanding += 1
+        if credit:
+            self._outstanding += 1
         # Wake the real provider's own lane, not a native turn callback.
         try:
             self._notify_output()
@@ -393,7 +424,8 @@ class NativePhysicalQueue:
             except ValueError:
                 pass  # already taken: admission is not known absent
             else:
-                self._outstanding -= 1
+                if credit:
+                    self._outstanding -= 1
                 return -1
         return 0
 
@@ -491,6 +523,9 @@ class NativePhysicalQueue:
         if request is not None and (route is None or route[1] != token):
             # A delayed value must not be rendered against a replacement
             # request even if the provider reuses its correlation id.
+            if kind == "selection_ack":
+                logging.getLogger(__name__).warning("Selection ACK route already retired")
+                return True
             self._receipts.append((ticket, 1, 0))
             self._wake()
             return True
@@ -525,17 +560,16 @@ class NativePhysicalQueue:
             raise
         else:
             receipt = (ticket, 0, extent)
-            if isinstance(presentation, _CacheNotice) and presentation.projection[0] == "withdraw":
-                self._cache_routes.pop(presentation.projection[1], None)
-        if isinstance(presentation, _CacheNotice) and receipt[1] and presentation.projection[0] == "withdraw":
-            # Retain the unresolved physical obligation for close.
-            unresolved = self._cache_routes.get(presentation.projection[1])
-            if unresolved is not None:
-                unresolved.withdraw_pending = False
+        if isinstance(presentation, _CacheNotice) and presentation.projection[0] == "withdraw":
+            # The receipt retains the failure, not a live interaction route.
+            self._cache_routes.pop(presentation.projection[1], None)
         if kind == "terminal" and request is not None:
+            self._selections.pop(request, None)
             self._routes.pop(request, None)
-        self._receipts.append(receipt)
         self._inflight -= 1
+        if kind == "selection_ack":
+            return True
+        self._receipts.append(receipt)
         self._wake()
         return True
 
@@ -552,6 +586,7 @@ class NativePhysicalQueue:
         self._output.clear()
         self._receipts.clear()
         self._routes.clear()
+        self._selections.clear()
         self._observed = None
         self._cache_routes.clear()
         descriptors = (self._read, self._write)

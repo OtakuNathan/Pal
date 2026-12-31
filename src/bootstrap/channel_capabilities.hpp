@@ -16,7 +16,9 @@ enum class ChannelCapabilities : std::uint64_t {
   model_menu = 1ULL << 6,
   control_panel = 1ULL << 7,
   task_notice = 1ULL << 8,
-  current_turn_final_only = 1ULL << 10
+  current_turn_final_only = 1ULL << 10,
+  // Negotiated separately from replay support and the positional wire flags.
+  selection_ack = 1ULL << 9
 };
 [[nodiscard]] constexpr ChannelCapabilities operator|(ChannelCapabilities a, ChannelCapabilities b) noexcept {
   return static_cast<ChannelCapabilities>(static_cast<std::uint64_t>(a) | static_cast<std::uint64_t>(b));

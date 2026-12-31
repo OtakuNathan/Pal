@@ -182,7 +182,7 @@ if(PAL_NATIVE_LIMITED_CPP_DIR)
                 # Only fixture::Worker's existing typed uv_thread_create adapter.
                 list(APPEND thread_users native_http_pool_noexcept_driver native_ws_port_driver
                     native_model_service_driver native_model_socket_owner_driver native_cache_notice_lifetime_driver
-                    native_dialogue_driver native_text_portal_driver native_local_hub_driver
+                    native_dialogue_driver native_text_portal_driver native_local_hub_driver native_channel_hub_driver
                     native_tool_execution_driver native_dialogue_tool_loop_driver native_sidecar_driver
                     native_kernel_developer_fixture native_kernel_verifier_fixture)
                 if(target IN_LIST thread_users)

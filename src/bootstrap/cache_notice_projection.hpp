@@ -37,7 +37,7 @@ inline constexpr std::string_view cache_hot_outcome(CacheHotOutcome value) noexc
   }
   return {};
 }
-enum class CacheNoticeSubmission { accepted, absent, unconfirmed };
+enum class CacheNoticeSubmission { accepted, absent, unconfirmed, channel_owned };
 inline constexpr std::string_view cache_notice_reason(CacheNoticeFallback value) noexcept {
   switch(value) {
   case CacheNoticeFallback::none:

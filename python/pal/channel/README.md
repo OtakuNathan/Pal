@@ -274,7 +274,7 @@ The physical lane budgets 15 seconds per presentation from queue admission,
 including time spent behind earlier work. Expired work cannot begin a send.
 A cooperative render timeout produces a failed receipt. A submitted task
 notice whose delivery cannot be proved retains uncertain submission.
-The native queued transport has a separate 20-second watchdog for missing
+The native queued transport has a separate five-minute watchdog for missing
 receipts. A lost receipt or a non-cooperative provider still fails the
 listener. These deadlines do not change the local socket write timeout.
 
@@ -293,6 +293,16 @@ capability and opaque selection tag. A model-menu capability cannot
 admit a Control-panel selection; the event must be a trusted human
 interaction result and carries no input value. The Native Control
 owner owns all route resolution and pending permit admission.
+
+Interactive providers can opt in with `PhysicalRegistration(selection_ack=True)`.
+When `binding.selection_ack` is true, keep the selected card revision until
+the resident accepts the input. Deliveries with `kind="selection_ack"` carry
+`(("selection_ack", identity),)` on the original response handle. Match the
+session and pending request before retiring that revision. This one-way
+notification has no delivery receipt. Keep the reply route for the actual
+outcome, including a possible refusal. Unselected cards can still expire
+or be withdrawn independently.
+
 A provider explicitly supplies its normalized actor/body projection and
 actual async physical render callback. The provider-owned event loop
 executes startup, presentation, quiesce and stop on one lane. The Native

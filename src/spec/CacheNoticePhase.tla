@@ -5,7 +5,7 @@
 VARIABLES state, event
 
 States == {"Armed", "Due", "Delivering", "Visible", "RetiringDelivery", "WithdrawalNeeded", "Withdrawing", "Closed"}
-Events == {"NoticeDue", "Retry", "Deliver", "Delivered", "DeliveryAbsent", "DeliveryUncertain", "Retire", "Claim", "Withdraw", "Withdrawn", "WithdrawalUnconfirmed"}
+Events == {"NoticeDue", "Retry", "Deliver", "Delivered", "DeliveryAbsent", "DeliveryUncertain", "Retire", "Claim", "Withdraw", "Withdrawn", "ChannelOwned", "WithdrawalUnconfirmed"}
 AllowedTerminals == {"Closed"}
 
 Init == state = "Armed" /\ event = "NONE"
@@ -27,6 +27,7 @@ Next ==
   \/ /\ state = "RetiringDelivery" /\ state' = "WithdrawalNeeded" /\ event' = "DeliveryUncertain"
   \/ /\ state = "WithdrawalNeeded" /\ state' = "Withdrawing" /\ event' = "Withdraw"
   \/ /\ state = "Withdrawing" /\ state' = "Closed" /\ event' = "Withdrawn"
+  \/ /\ state = "Withdrawing" /\ state' = "Closed" /\ event' = "ChannelOwned"
   \/ /\ state = "Withdrawing" /\ state' = "Closed" /\ event' = "WithdrawalUnconfirmed"
 
 TypeOK == state \in States /\ event \in (Events \cup {"NONE"})

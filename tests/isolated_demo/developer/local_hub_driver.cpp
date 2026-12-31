@@ -534,19 +534,38 @@ void stable_resident_directory() {
   assert(next.code == c::HubCode::ok && next.created && next.row);
   assert(next.row->pin.mount == pin.mount + 3);
 }
-enum class AckCase { reorder, duplicate, unknown, extent, held_duplicate };
+enum class AckCase { reorder, duplicate, unknown, extent, held_duplicate, selection, wrong_actor, wrong_token, expired, refused };
 class AckPort final {
   int fd_[2]{-1, -1};
   bool initial_ = true;
   AckCase mode_;
   std::deque<b::QueuedHumanReceipt> replies_;
   b::QueuedHumanReceipt preview_{};
+  bool selection_ = false;
+  bool cache() const noexcept { return mode_ >= AckCase::selection; }
 
 public:
   std::string auth_fields() noexcept { return {}; }
-  b::IngressFence fence(bool) noexcept { return b::IngressFence::unsupported; }
-  b::ChannelCapabilities capabilities() const noexcept { return b::ChannelCapabilities::none; }
-  b::LocalDeliveryCode submit_cache_notice(b::QueuedCacheNotice) noexcept { return b::LocalDeliveryCode::wrong_route; }
+  b::IngressFence fence(bool) noexcept { return cache() ? b::IngressFence::ready : b::IngressFence::unsupported; }
+  b::ChannelCapabilities capabilities() const noexcept {
+    using C = b::ChannelCapabilities;
+    return cache() ? C::interaction | C::cache_notice | C::selection_ack : C::none;
+  }
+  bool accept_input(b::QueuedHumanInput const* input) noexcept { return !input->interaction || (input->request == "callback" && input->route_token == 2); }
+  b::LocalDeliveryCode submit_cache_notice(b::QueuedCacheNotice notice) noexcept {
+    using Code = b::LocalDeliveryCode;
+    assert(cache() && notice.request == "human");
+    if(std::holds_alternative<b::CacheNoticeCard>(notice.projection)) {
+      selection_ = mode_ != AckCase::expired && mode_ != AckCase::refused;
+      replies_.push_back({notice.ticket, Code::ok, 1});
+    } else {
+      assert(mode_ != AckCase::selection); // ACK is the only handoff for a consumed card.
+      if(mode_ == AckCase::refused) return Code::busy;
+      replies_.push_back({notice.ticket, Code::io, 0});
+    }
+    assert(::write(fd_[1], "x", 1) == 1);
+    return Code::ok;
+  }
   std::optional<b::HumanRouteFacts> task_default() const noexcept { return {}; }
   b::LocalDeliveryCode submit_sleep_notice(b::QueuedSleepNotice) noexcept { return b::LocalDeliveryCode::wrong_route; }
   bool tool_activity() const noexcept { return false; }
@@ -557,16 +576,25 @@ public:
   bool open(std::string, c::ExternalChannelDeclaration) noexcept { return ::pipe(fd_) == 0 && n::posix::set_nonblocking(fd_[0]); }
   int wake_fd() noexcept { return fd_[0]; }
   b::QueuedHumanIngress take_input() noexcept {
+    if(std::exchange(selection_, false))
+      return b::QueuedHumanInput{
+          mode_ == AckCase::wrong_actor ? "other" : "actor", "callback", 2, std::string{},
+          b::HumanInteractionSelection{"cache_warm_fixture", mode_ == AckCase::wrong_token ? "invalid" : "dismiss", {}, b::HumanInteractionKind::cache_notice}};
     if(!std::exchange(initial_, false)) return b::QueueRead::empty;
     return b::QueuedHumanInput{"actor", "human", 1, std::string("hello")};
   }
-  b::QueueRouteSnapshot route_snapshot(b::QueueRouteKey) noexcept { return {}; }
+  b::QueueRouteSnapshot route_snapshot(b::QueueRouteKey) noexcept { return {std::string("{}")}; }
   b::LocalDeliveryCode submit_task_notice(b::QueuedTaskNotice notice) noexcept {
     assert(notice.ticket == 1);
     return b::LocalDeliveryCode::ok;
   }
   b::LocalDeliveryCode submit(b::QueuedHumanPresentation p) noexcept {
     using Code = b::LocalDeliveryCode;
+    if(cache()) {
+      replies_.push_back({p.ticket, Code::ok, p.extent});
+      assert(::write(fd_[1], "x", 1) == 1);
+      return Code::ok;
+    }
     if(p.kind == b::LocalDeliveryKind::preview) {
       assert(p.ticket == 2);
       lease::access::make_rw(preview_).assign(b::QueuedHumanReceipt{p.ticket, Code::ok, p.extent});
@@ -656,6 +684,62 @@ void receipt_order(AckCase mode) {
   assert(!owner.close());
 }
 
+void cache_card_detach(AckCase mode) {
+  using Code = b::LocalDeliveryCode;
+  Root root;
+  Loop loop;
+  b::LocalHumanSocket owner(&loop.loop);
+  c::ConfiguredChannelPlan plan;
+  plan.sockets.push_back({root.path(), "recovery", root.socket()});
+  plan.external.push_back({"external", "fixture", "provider", "1"});
+  assert(!owner.start_provider_group(root.path(), transfer::move(plan),
+                                     {{{"fixture", "provider", "1"}}, n::port::make<b::ExternalChannelFactoryPort, AckFactory>(mode)}));
+  auto message = opening(&loop.loop, &owner);
+  auto original = owner.user_route(message.envelope.route, message.request_id, "session", true);
+  assert(original);
+  auto finish = [](auto* channel, uv_loop_t* current, b::LocalSocketMessage value) {
+    assert(channel->deliver(value.envelope.route, value.request_id, {c::MessageEnd{}}).accepted());
+    uv_run(current, UV_RUN_NOWAIT);
+    auto receipt = channel->take_delivery();
+    assert(receipt && receipt->code == Code::ok);
+  };
+  finish(&owner, &loop.loop, transfer::move(message));
+  fixture::LoopReceipt<Code> shown;
+  b::CacheNoticeCard card{"cache_warm_fixture", "compact", "dismiss", "disable", 4200, 60};
+  assert(owner.cache_notice(*original, card, shown.callback()) == Code::ok);
+  uv_run(&loop.loop, UV_RUN_NOWAIT);
+  assert(shown.ready() && shown.join(&loop.loop) == Code::ok);
+  auto detach = [](auto* channel, uv_loop_t* current) {
+    fixture::LoopReceipt<b::ToolPluginReceipt> done;
+    channel->change_endpoint("external", b::ToolPluginAction::detach, done.callback());
+    for(unsigned i = 0; i < 1000 && !channel->poll_provider_change(); ++i) uv_run(current, UV_RUN_NOWAIT);
+    assert(done.ready());
+    return done.join(current);
+  };
+  assert(!detach(&owner, &loop.loop).ok);
+  if(mode != AckCase::expired && mode != AckCase::refused) {
+    auto callback = opening(&loop.loop, &owner);
+    assert(callback.interaction && callback.request_id == "callback");
+    assert(!detach(&owner, &loop.loop).ok); // The business reply still has to be delivered.
+    finish(&owner, &loop.loop, transfer::move(callback));
+  }
+  fixture::LoopReceipt<Code> retired;
+  auto result = owner.cache_notice(*original, b::CacheNoticeWithdraw{card.identity}, retired.callback());
+  if(mode == AckCase::selection) assert(result == Code::channel_owned && !retired.ready());
+  else if(mode == AckCase::refused) assert(result == Code::busy && !retired.ready());
+  else {
+    assert(result == Code::ok && !detach(&owner, &loop.loop).ok);
+    uv_run(&loop.loop, UV_RUN_NOWAIT);
+    assert(retired.ready() && retired.join(&loop.loop) == Code::io);
+  }
+  auto fd = send_human(root.socket());
+  auto local = opening(&loop.loop, &owner);
+  assert(owner.endpoint(local.envelope.route) == "recovery");
+  auto changed = detach(&owner, &loop.loop);
+  assert(changed.ok && changed.changed && !changed.attached);
+  finish(&owner, &loop.loop, transfer::move(local));
+  assert(!::close(fd) && !owner.close());
+}
 void unresolved_delivery() {
   Root root;
   Loop loop;
@@ -704,7 +788,8 @@ void multiple_hubs() {
   auto second = root.path() + "/second.sock";
   {
     b::LocalHumanSocket owner(&loop.loop, lease::access::make_rw(directory));
-    assert(!owner.start_provider_group(root.path(), {{{root.path(), "first", root.socket()}, {root.path(), "second", second}}, {{"discard", "1.0.0"}}}));
+    assert(!owner.start_provider_group(
+        root.path(), {{{root.path(), "first", root.socket()}, {root.path(), "second", second}}, {{c::discard::device(), "discard", "1.0.0"}}}));
     auto published = owner.hub_view();
     assert(published.code == c::HubCode::ok && published.rows.size() == 3);
     auto sink = published.rows.begin();
@@ -768,6 +853,40 @@ void multiple_hubs() {
   auto observed = lease::access::make_ro(std::as_const(directory))->list(false);
   assert(observed.rows.empty());
 }
+void alternate_passive_device() {
+  Root root;
+  Loop loop;
+  c::HubDirectory directory;
+  b::LocalHumanSocket owner(&loop.loop, lease::access::make_rw(directory));
+  auto accept = [](std::string_view text) noexcept { return text == "record" ? c::MessageAdmission::accepted : c::MessageAdmission::unsupported; };
+  auto missing = owner.start_provider_group(root.path(), {{{root.path(), "first", root.socket()}}, {{{}, "archive"}}});
+  assert(missing && missing->stage == b::LocalHubStage::discover && !std::filesystem::exists(root.socket()));
+  c::PassiveDeclaration passive{{"journal", "local_log", "log", "record", R"({"target":"local"})", accept}, "archive", "1.0.0"};
+  assert(!owner.start_provider_group(root.path(), {{{root.path(), "first", root.socket()}}, {passive}}));
+  auto view = owner.channel_inventory("archive");
+  assert(view.code == c::HubCode::ok && view.rows.size() == 1);
+  auto const* row = &view.rows.front();
+  assert(row->provider == "journal" && row->kind == "local_log" && row->has_destination && row->details && row->details->passive);
+  assert(row->details->passive->binding == "log" && row->details->passive->delivery_mode == "record");
+  auto bound = owner.task_destinations(false);
+  assert(std::ranges::find(bound.routes, "archive", &c::UserRoute::endpoint) == bound.routes.end());
+  auto routes = owner.task_destinations(true);
+  auto at = std::ranges::find(routes.routes, "archive", &c::UserRoute::endpoint);
+  assert(at != routes.routes.end() && at->scope.empty() && at->channel == "local_log" && at->reply_target == R"({"target":"local"})");
+  assert(std::get<c::MessageAdmission>(owner.active_message({"t", "archive", "1", "record"}, {})) == c::MessageAdmission::accepted);
+  assert(std::get<c::MessageAdmission>(owner.active_message({"t", "archive", "2", "other"}, {})) == c::MessageAdmission::unsupported);
+  fixture::LoopReceipt<b::ToolPluginReceipt> done;
+  owner.change_provider("journal", b::ToolPluginAction::detach, done.callback());
+  auto stopped = done.join(&loop.loop);
+  assert(stopped.ok && !stopped.attached);
+  assert(std::get<c::MessageAdmission>(owner.active_message({"t", "archive", "3", "record"}, {})) != c::MessageAdmission::accepted);
+  auto closed = owner.begin_close();
+  for(unsigned trial = 0; trial < 1000 && !closed.ready; ++trial) {
+    uv_run(&loop.loop, UV_RUN_NOWAIT);
+    lease::access::make_rw(closed).assign(owner.poll_close());
+  }
+  assert(closed.ready && !closed.failure);
+}
 void partial_group_setup_unwinds() {
   Root root;
   Loop loop;
@@ -777,7 +896,8 @@ void partial_group_setup_unwinds() {
   assert(file && std::fputs("not a socket", file) >= 0 && !std::fclose(file));
   {
     b::LocalHumanSocket owner(&loop.loop, lease::access::make_rw(directory));
-    auto fault = owner.start_provider_group(root.path(), {{{root.path(), "first", root.socket()}, {root.path(), "second", second}}, {{"discard"}}});
+    auto fault = owner.start_provider_group(root.path(),
+                                            {{{root.path(), "first", root.socket()}, {root.path(), "second", second}}, {{c::discard::device(), "discard"}}});
     assert(fault && fault->stage == b::LocalHubStage::transport_setup);
     assert(std::get<b::LocalSocketError>(owner.take()) == b::LocalSocketError::listener_failed);
     auto closed = owner.begin_close();
@@ -799,7 +919,7 @@ void existing_hub_is_not_rebound() {
   assert(existing.created && existing.row);
   {
     b::LocalHumanSocket owner(&loop.loop, lease::access::make_rw(directory));
-    auto fault = owner.start_provider_group(root.path(), {{{root.path(), "first", root.socket()}}, {{"discard"}}});
+    auto fault = owner.start_provider_group(root.path(), {{{root.path(), "first", root.socket()}}, {{c::discard::device(), "discard"}}});
     assert(fault && fault->stage == b::LocalHubStage::discover && fault->hub == c::HubCode::busy);
     assert(!owner.close() && !std::filesystem::exists(root.socket()));
   }
@@ -820,8 +940,10 @@ int main() {
   refused_bind();
   stable_resident_directory();
   for(auto mode : {AckCase::reorder, AckCase::duplicate, AckCase::unknown, AckCase::extent, AckCase::held_duplicate}) receipt_order(mode);
+  for(auto mode : {AckCase::selection, AckCase::wrong_actor, AckCase::wrong_token, AckCase::expired, AckCase::refused}) cache_card_detach(mode);
   unresolved_delivery();
   multiple_hubs();
+  alternate_passive_device();
   partial_group_setup_unwinds();
   existing_hub_is_not_rebound();
 }

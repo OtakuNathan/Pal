@@ -84,9 +84,28 @@ class QueuedTransport final {
   bool hot_result_admitted_ = false;
   struct CacheRoute {
     channel::UserRoute route;
-    bool withdraw_pending = false;
+    // Consuming the choices transfers presentation cleanup to the channel.
+    std::optional<std::array<std::string, 3>> choices;
   };
   std::map<std::string, CacheRoute, std::less<>> cache_routes_;
+  bool cache_pending() const noexcept {
+    for(auto it = cache_routes_.cbegin(); it != cache_routes_.cend(); ++it)
+      if(it->second.choices) return true;
+    return false;
+  }
+  void admitted_selection(QueuedHumanInput const* message) noexcept {
+    if(!message->interaction || message->interaction->kind != HumanInteractionKind::cache_notice) return;
+    auto const* choice = &*message->interaction;
+    auto found = cache_routes_.find(choice->id);
+    if(found == cache_routes_.end()) return;
+    auto* card = &found->second;
+    if(!card->choices || card->route.scope != declaration_.endpoint + ":" + message->actor ||
+       std::ranges::find(*card->choices, choice->token) == card->choices->end())
+      return;
+    // Retain the original route only for the reminder owner's exact retirement.
+    // The ordinary reply route and the domain's one-shot permit are independent.
+    card->choices.reset();
+  }
   std::deque<LocalDeliveryReceipt> receipts_;
   uv_poll_t poll_{};
   uv_timer_t deadline_{};
@@ -227,6 +246,7 @@ class QueuedTransport final {
       }
       input_.push_back(transfer::move(message));
       if(!port_->accept_input(&input_.back())) return receipt_failure("ingress_ack");
+      if(supports(offered, ChannelCapabilities::selection_ack)) admitted_selection(&input_.back());
       notify();
     }
     if(failure_) return;
@@ -373,7 +393,7 @@ public:
   ChannelCapabilities capabilities() const noexcept { return opened_ && !closing_ ? port_->capabilities() : ChannelCapabilities::none; }
   bool ready() const noexcept { return opened_ && !closing_ && (failure_ ? !listener_error_reported_ : !input_.empty()); }
   std::string auth_fields() noexcept {
-    if(!opened_ || closing_ || failure_ || reserved() || !input_.empty() || output_pending() || !cache_routes_.empty()) return {};
+    if(!opened_ || closing_ || failure_ || reserved() || !input_.empty() || output_pending() || cache_pending()) return {};
     return port_->auth_fields();
   }
   IngressFence fence(bool pause) noexcept {
@@ -385,7 +405,7 @@ public:
       return IngressFence::ready;
     }
     if(!opened_ || closing_ || failure_) return IngressFence::failed;
-    if(pause && (reserved() || !input_.empty() || output_pending() || !cache_routes_.empty())) return IngressFence::busy;
+    if(pause && (reserved() || !input_.empty() || output_pending() || cache_pending())) return IngressFence::busy;
     return port_->fence(pause);
   }
   bool reserved() const noexcept { return !active_.empty(); }
@@ -548,8 +568,8 @@ public:
   LocalDeliveryCode cache_notice(channel::UserRoute route, CacheNoticeProjection value, CacheNoticeDone done) noexcept {
     if(!opened_ || closing_ || failure_ || !done || !supports(port_->capabilities(), ChannelCapabilities::cache_notice) || !route.correlation)
       return LocalDeliveryCode::wrong_route;
-    if(pending_.size() >= limit || !next_ticket_) return LocalDeliveryCode::busy;
     if(auto* result = std::get_if<CacheHotResult>(&value)) {
+      if(pending_.size() >= limit || !next_ticket_) return LocalDeliveryCode::busy;
       if(!supports(capabilities(), ChannelCapabilities::cache_hot_result) || !observed_ || *observed_ != route || hot_result_admitted_)
         return LocalDeliveryCode::wrong_route;
       if(!result->identity.starts_with("cache_warm_") || result->identity.size() > 256 || !field(result->identity) ||
@@ -572,19 +592,28 @@ public:
       notify();
       return code;
     }
-    const bool showing = std::holds_alternative<CacheNoticeCard>(value);
+    auto* card = std::get_if<CacheNoticeCard>(&value);
     auto identity = transfer::inspect(&value, [](auto const* item) { return item->identity; });
     if(!identity.starts_with("cache_warm_") || identity.size() > 256 || !field(identity)) return LocalDeliveryCode::invalid_frame;
     auto found = cache_routes_.find(identity);
-    if(showing) {
+    if(card) {
       if(!observed_ || *observed_ != route || found != cache_routes_.end()) return LocalDeliveryCode::wrong_route;
       if(cache_routes_.size() >= limit) return LocalDeliveryCode::busy;
-      auto* card = std::get_if<CacheNoticeCard>(&value);
       if(!field(card->compact) || !field(card->dismiss) || !field(card->disable) || card->compact.size() > 256 || card->dismiss.size() > 256 ||
          card->disable.size() > 256 || card->compact == card->dismiss || card->compact == card->disable || card->dismiss == card->disable ||
          !card->context_tokens || !card->remaining_seconds || cache_notice_reason(card->fallback).empty())
         return LocalDeliveryCode::invalid_frame;
-    } else if(found == cache_routes_.end() || found->second.route != route || found->second.withdraw_pending) return LocalDeliveryCode::wrong_route;
+    } else {
+      if(found == cache_routes_.end() || found->second.route != route) return LocalDeliveryCode::wrong_route;
+      // Exactly one retirement attempt. Once handed off, pending_ owns the
+      // physical receipt. No later consumer can retry a failed withdrawal.
+      bool owned = !found->second.choices;
+      cache_routes_.erase(found);
+      if(owned) return LocalDeliveryCode::channel_owned;
+    }
+    if(pending_.size() >= limit || !next_ticket_) return LocalDeliveryCode::busy;
+    std::optional<std::array<std::string, 3>> choices;
+    if(card) choices.emplace(std::array{card->compact, card->dismiss, card->disable});
     auto ticket = next_ticket_;
     auto code = port_->submit_cache_notice({ticket, *route.correlation, route.reply_target, transfer::move(value)});
     if(code != LocalDeliveryCode::ok) {
@@ -594,25 +623,10 @@ public:
         fault("cache_card_submit", false, static_cast<int>(code));
       return code;
     }
-    if(showing) cache_routes_.emplace(identity, CacheRoute{transfer::move(route)});
-    else found->second.withdraw_pending = true;
+    if(choices) cache_routes_.emplace(transfer::move(identity), CacheRoute{transfer::move(route), transfer::move(choices)});
     ++next_ticket_;
     uv_update_time(loop_);
-    pending_.push_back({ticket,
-                        {},
-                        1,
-                        LocalDeliveryKind::terminal,
-                        uv_now(loop_) + receipt_timeout_ms,
-                        [this, showing, identity = transfer::move(identity), done = transfer::move(done)](LocalDeliveryCode result) {
-                          if(!showing) {
-                            auto found = cache_routes_.find(identity);
-                            if(found != cache_routes_.end()) {
-                              if(result == LocalDeliveryCode::ok) cache_routes_.erase(found);
-                              else found->second.withdraw_pending = false;
-                            }
-                          }
-                          done(result);
-                        }});
+    pending_.push_back({ticket, {}, 1, LocalDeliveryKind::terminal, uv_now(loop_) + receipt_timeout_ms, transfer::move(done)});
     arm_deadline();
     notify();
     return code;
@@ -625,7 +639,7 @@ public:
   void begin_close() noexcept {
     if(closing_) return;
     closing_ = true;
-    clean_ = clean_ && (!failure_ || listener_error_reported_) && pending_.empty() && receipts_.empty() && cache_routes_.empty();
+    clean_ = clean_ && (!failure_ || listener_error_reported_) && pending_.empty() && receipts_.empty() && !cache_pending();
     fail_notices(LocalDeliveryCode::cleanup);
     observed_.reset();
     cache_routes_.clear();

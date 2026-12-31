@@ -19,6 +19,7 @@
 #include "dialogue_ingress.hpp"
 #include "../control/command_lexer.hpp"
 #include "../channel/hub_directory.hpp"
+#include "../channel/passive_endpoint.hpp"
 #include "../persistence/values.hpp"
 #include "pal_native/utf8_whitespace.hpp"
 #include "pal_native/utf8_validate.hpp"
@@ -1437,39 +1438,6 @@ class LocalHumanSocket::Impl {
       return hub.finish_close(directory, *joined && credits.empty(), !transport->output_pending() && credits.empty());
     }
   };
-  // A discard provider has no listener, input route, file or network
-  // handle. Its immediate physical receipts use the same mount contract.
-  struct NullSlot {
-    channel::PhysicalHubMount hub;
-    bool manageable = false, loaded = false, accepts = true, detached = false;
-    channel::MessageAdmission accept_text(Directory::ro_type directory,channel::ActiveMessage const* message) const noexcept {
-      using A=channel::MessageAdmission;
-      if(!hub.admitted(directory)) return A::unavailable;
-      if(!accepts) return A::disabled;
-      if(message->text.empty() || message->text.size()>max_wire || message->text.find('\0')!=message->text.npos || !utf8::valid_utf8(message->text)) return A::invalid;
-      return A::accepted;
-    }
-    [[nodiscard]] bool settled(Directory::ro_type directory) const noexcept {
-      if(hub.admitted(directory)) return true;
-      auto facts = hub.lifecycle(transfer::move(directory));
-      return manageable && facts.code == C::ok && !facts.ticket && facts.value.state == channel::HubState::Detached && !facts.value.published &&
-             !facts.value.transport;
-    }
-    [[nodiscard]] std::optional<LocalHubFailure> start(Directory* directory, channel::NullSinkDeclaration declaration) {
-      manageable = !declaration.installed_version.empty();
-      loaded = declaration.enabled;
-      accepts = declaration.accepts;
-      detached = declaration.detached;
-      if(auto fault = hub.begin(directory, {std::exchange(declaration.endpoint, {}), std::string(declaration.provider), "null", "/dev/null"}, true))
-        return fault;
-      if(!declaration.opens()) return hub.detach(directory, true);
-      return hub.publish(directory, true);
-    }
-    [[nodiscard]] LocalHubCloseReceipt close(Directory* directory) {
-      hub.begin_close(directory, true);
-      return hub.finish_close(directory, true, true);
-    }
-  };
   const ThreadAffinity owner_{};
   uv_loop_t* loop_;
   // One unique root-loan/HubDirectory writer. Slot operations use local
@@ -1480,7 +1448,12 @@ class LocalHumanSocket::Impl {
   std::optional<ExternalChannelFactory> external_factory_;
   std::optional<LocalHubCloseReceipt> factory_retired_;
   std::vector<std::unique_ptr<Slot>> slots_;
-  std::vector<std::unique_ptr<NullSlot>> sinks_;
+  std::vector<std::unique_ptr<channel::PassiveEndpoint>> sinks_;
+  channel::PassiveEndpoint* passive(std::string_view name) const noexcept {
+    for(auto sink = sinks_.cbegin(); sink != sinks_.cend(); ++sink)
+      if((*sink)->hub.endpoint() == name) return sink->get();
+    return nullptr;
+  }
   std::string provider_root_;
   std::uint64_t next_route_slot_ = 0;
   struct ProviderChange {
@@ -1697,11 +1670,12 @@ public:
       if(value->root != root || !channel::local_binding(root, value->binding) || value->endpoint.empty() || !identities.insert(value->endpoint).second ||
          !bindings.insert(value->binding).second)
         return LocalHubFailure{LocalHubStage::discover, C::invalid_snapshot};
-    for(auto sink = declarations.sinks.cbegin(); sink != declarations.sinks.cend(); ++sink)
-      if(sink->endpoint.empty() || !identities.insert(sink->endpoint).second) return LocalHubFailure{LocalHubStage::discover, C::invalid_snapshot};
     std::set<std::string> registered;
+    for(auto sink = declarations.sinks.cbegin(); sink != declarations.sinks.cend(); ++sink)
+      if(sink->endpoint.empty() || !identities.insert(sink->endpoint).second || !sink->device.valid() || !registered.insert(sink->device.kind).second)
+        return LocalHubFailure{LocalHubStage::discover, C::invalid_snapshot};
     for(auto kind = factory.kinds.cbegin(); kind != factory.kinds.cend(); ++kind)
-      if(kind->kind.empty() || kind->provider.empty() || kind->kind == "socket" || kind->kind == "null" || !registered.insert(kind->kind).second)
+      if(kind->kind.empty() || kind->provider.empty() || channel::reserved_channel_kind(kind->kind) || !registered.insert(kind->kind).second)
         return LocalHubFailure{LocalHubStage::discover, C::invalid_snapshot};
     for(auto item = declarations.external.cbegin(); item != declarations.external.cend(); ++item) {
       if(!factory.port || item->endpoint.empty() || !identities.insert(item->endpoint).second ||
@@ -1716,8 +1690,9 @@ public:
     auto external = std::exchange(declarations.external, {});
     sinks_.reserve(declarations.sinks.size());
     for(auto sink : transfer::Drain{transfer::move(declarations).sinks}) {
-      sinks_.push_back(std::make_unique<NullSlot>());
-      if(auto failure = sinks_.back()->start(&directory_, transfer::move(sink))) return failure;
+      auto endpoint = std::exchange(sink.endpoint, {});
+      sinks_.push_back(std::make_unique<channel::PassiveEndpoint>(transfer::move(sink)));
+      if(auto failure = sinks_.back()->start(&directory_, transfer::move(endpoint))) return failure;
     }
     provider_root_.assign(root);
     external_factory_.emplace(transfer::move(factory));
@@ -1962,7 +1937,7 @@ public:
   void change_provider(std::string id, ToolPluginAction action, PluginChangeDone done) {
     if(!done) return;
     if(!on_owner()) return done({false, false, false, false, 0, "Channel provider requires its owner loop"});
-    if(id == channel::NullSinkDeclaration::provider && !sinks_.empty() && sinks_.front()->manageable) {
+    if(!sinks_.empty() && sinks_.front()->manageable && sinks_.front()->device.provider == id) {
       auto* sink = &*sinks_.front();
       auto* hub = &sink->hub;
       auto* revision = &revisions_.try_emplace(id, 1).first->second;
@@ -2002,11 +1977,10 @@ public:
   void change_endpoint(std::string name, ToolPluginAction action, PluginChangeDone done) {
     using A = ToolPluginAction;
     if(!on_owner() || changing_ || !admitted()) return done({false, false, false, false, 0, "Channel endpoint unavailable"});
-    if(!sinks_.empty() && sinks_.front()->hub.endpoint() == name) {
-      auto* sink = &*sinks_.front();
+    if(auto* sink = passive(name)) {
       auto* hub = &sink->hub;
       const bool active = hub->admitted(directory_.borrow_ro());
-      if(!sink->loaded || cleanup_failed_.contains("null_channel") || (!active && action == A::reload))
+      if(!sink->loaded || cleanup_failed_.contains(sink->device.provider) || (!active && action == A::reload))
         return done({false, false, false, active, 0, "Passive endpoint unavailable"});
       bool changed = false;
       if(action == A::enable || action == A::disable) {
@@ -2022,12 +1996,12 @@ public:
       if(active) {
         hub->begin_close(&directory_, true);
         if(hub->detach(&directory_, true)) {
-          cleanup_failed_.insert("null_channel");
+          cleanup_failed_.insert(sink->device.provider);
           return done({false, true, true, false, 0, "Passive endpoint withdrawal failed"});
         }
       }
       if(attach && (hub->reconnect(&directory_) || hub->publish(&directory_, true))) {
-        cleanup_failed_.insert("null_channel");
+        cleanup_failed_.insert(sink->device.provider);
         return done({false, true, active, false, 0, "Passive endpoint publication failed"});
       }
       if(action == A::enable) sink->accepts = true;
@@ -2228,20 +2202,17 @@ channel::HubObservation LocalHumanSocket::channel_inventory(std::string detail) 
 
     auto slot =
         read_range::first(impl_->slots_.begin(), impl_->slots_.end(), [id](auto const* candidate) { return (*candidate)->hub.endpoint() == id->endpoint; });
-    if(id->kind == "socket") {
+    auto* sink = impl_->passive(id->endpoint);
+    if(sink) {
+      if(id->kind != sink->device.kind || id->provider != sink->device.provider) return {C::stale};
+      item.accepts = sink->accepts;
+      item.paired.emplace(attached);
+      item.has_destination = attached && item.accepts;
+    } else if(id->kind == "socket") {
       item.recovery = id->binding == impl_->provider_root_ + "/pal.sock";
-
       if(slot == impl_->slots_.end() || !(*slot)->declaration) return {C::stale};
       item.accepts = (*slot)->declaration->accepts;
-    }
-    if(id->kind == "socket" || id->kind == "null") {
       item.paired.emplace(attached);
-      if(id->kind == "null") {
-        auto sink=read_range::first(impl_->sinks_.begin(),impl_->sinks_.end(),[id](auto const* candidate){return (*candidate)->hub.endpoint()==id->endpoint;});
-        if(sink==impl_->sinks_.end())return {C::stale};
-        item.accepts=(*sink)->accepts;
-      }
-      item.has_destination = attached && item.accepts && id->kind == "null";
     } else if(attached) {
 
       if(slot == impl_->slots_.end() || !(*slot)->transport) return {C::stale};
@@ -2257,8 +2228,8 @@ channel::HubObservation LocalHumanSocket::channel_inventory(std::string detail) 
         info->isolated = recovery->second.life.state() != config::plugin_service::S::Ready;
         info->exhausted = recovery->second.life.state() == config::plugin_service::S::Failed;
       }
-      if(id->kind == "socket") {
-
+      if(sink) item.details->passive.emplace(channel::PassiveObservation{sink->device.binding, sink->device.delivery_mode});
+      else if(id->kind == "socket") {
         if(slot == impl_->slots_.end() || !(*slot)->socket_reader || !(*slot)->transport) return {C::stale};
         item.details->socket.emplace((*(*slot)->socket_reader)->observe());
       }
@@ -2373,34 +2344,28 @@ channel::TaskDestinations LocalHumanSocket::task_destinations(bool include_unbou
   // Passive destinations have no control scope or interactive authority.
   if(include_unbound) {
     for(auto sink = impl_->sinks_.cbegin(); sink != impl_->sinks_.cend(); ++sink) {
-      if(!(*sink)->accepts || !(*sink)->hub.admitted(impl_->directory_.borrow_ro())) continue;
-      if(auto endpoint = (*sink)->hub.endpoint()) result.routes.push_back({*transfer::move(endpoint), "null", R"({"sink":"null"})", {}, {}});
+      if(auto destination = (*sink)->destination(impl_->directory_.borrow_ro())) result.routes.push_back(*transfer::move(destination));
     }
   }
   return result;
 }
-LocalHumanSocket::ActiveAdmission LocalHumanSocket::active_message(channel::ActiveMessage msg,std::optional<HumanReplyRoute> origin) {
-    using A=channel::MessageAdmission;
-    auto view = channel_inventory(msg.endpoint);
-    if(view.code != channel::HubCode::ok) return A::unavailable;
-    if(view.rows.empty()) return A::missing;
-    if(view.rows.size() != 1 || !view.rows.front().attached) return A::unavailable;
-    if(!view.rows.front().accepts) return A::disabled;
-    if(origin && endpoint(*origin) == msg.endpoint && supports(capabilities(*origin),ChannelCapabilities::current_turn_final_only))
-      return A::peer_reply;
-    auto destinations = task_destinations(true);
-    for(auto route = destinations.routes.begin(); route != destinations.routes.end(); ++route) {
-      if(route->endpoint != msg.endpoint || route->channel != view.rows.front().kind) continue;
-      if(route->channel == "null") {
-        for(auto sink=impl_->sinks_.cbegin();sink!=impl_->sinks_.cend();++sink)
-          if((*sink)->hub.endpoint()==msg.endpoint) return (*sink)->accept_text(impl_->directory_.borrow_ro(),&msg);
-        return A::unavailable;
-      }
-      if(route->scope.empty()) return A::unsupported;
-      auto id = std::exchange(msg.id, {});
-      return task_notice(std::exchange(*route, {}), transfer::move(id), TaskContent{transfer::move(msg).text});
-    }
-    return A::unavailable;
+LocalHumanSocket::ActiveAdmission LocalHumanSocket::active_message(channel::ActiveMessage msg, std::optional<HumanReplyRoute> origin) {
+  using A = channel::MessageAdmission;
+  auto view = channel_inventory(msg.endpoint);
+  if(view.code != channel::HubCode::ok) return A::unavailable;
+  if(view.rows.empty()) return A::missing;
+  if(view.rows.size() != 1 || !view.rows.front().attached) return A::unavailable;
+  if(!view.rows.front().accepts) return A::disabled;
+  if(origin && endpoint(*origin) == msg.endpoint && supports(capabilities(*origin), ChannelCapabilities::current_turn_final_only)) return A::peer_reply;
+  if(auto* sink = impl_->passive(msg.endpoint)) return sink->accept_text(impl_->directory_.borrow_ro(), msg.text);
+  auto destinations = task_destinations(true);
+  for(auto route = destinations.routes.begin(); route != destinations.routes.end(); ++route) {
+    if(route->endpoint != msg.endpoint || route->channel != view.rows.front().kind) continue;
+    if(route->scope.empty()) return A::unsupported;
+    auto id = std::exchange(msg.id, {});
+    return task_notice(std::exchange(*route, {}), transfer::move(id), TaskContent{transfer::move(msg).text});
+  }
+  return A::unavailable;
 }
 LocalDeliveryAdmission LocalHumanSocket::task_notice(channel::UserRoute route, std::string id, TaskContent content) noexcept {
   if(!impl_->on_owner() || impl_->factory_retired_ || impl_->transport_fault_) return {LocalDeliveryCode::wrong_route, {}};

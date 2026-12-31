@@ -52,12 +52,11 @@ struct Rotation {
     std::ranges::sort(keys);
     Json patch = {{"auth_keys", keys}};
     wire_json::replace(&acknowledgement, {{"accepted_keys", keys}, {"provider_id", row->provider}});
-    if(row->kind == "socket" || row->kind == "null") {
+    if(row->details && (row->details->socket || row->details->passive)) {
       wire_json::put(&patch, "paired", row->paired.value_or(false));
       wire_json::put(&acknowledgement, "authorized", true);
-      if(row->kind == "null") wire_json::put(&acknowledgement, "requires_auth", false);
+      if(row->details->passive) wire_json::put(&acknowledgement, "requires_auth", false);
       else {
-        if(!row->details || !row->details->socket) return op.reject("unknown_target");
         wire_json::put(&acknowledgement, "paired", true);
         wire_json::put(&acknowledgement, "socket_path", row->details->socket->path);
       }

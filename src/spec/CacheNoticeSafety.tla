@@ -67,7 +67,7 @@ Withdraw ==
   /\ UNCHANGED <<noticeTimer,expiryTimer,delivery,retired,claims,joined,unconfirmed>>
 
 WithdrawalReceipt ==
-  /\ withdrawal /\ Next /\ event' \in {"Withdrawn","WithdrawalUnconfirmed"}
+  /\ withdrawal /\ Next /\ event' \in {"Withdrawn","ChannelOwned","WithdrawalUnconfirmed"}
   /\ withdrawal' = FALSE
   /\ unconfirmed' = (event' = "WithdrawalUnconfirmed")
   /\ UNCHANGED <<noticeTimer,expiryTimer,delivery,retired,claims,joined>>

@@ -7,18 +7,19 @@
 #endif
 namespace p = pal::native_v1;
 namespace b = p::bootstrap;
+namespace transfer = p::transfer;
 namespace c = b::cache_notice;
 namespace m = p::model;
 #define REQUIRE(expr)                                                                                                                                          \
   do {                                                                                                                                                         \
     if(!(expr)) {                                                                                                                                              \
-      std::fprintf(stderr, "failed: %s\n", #expr);                                                                                                             \
+      std::fputs("failed: " #expr "\n", stderr);                                                                                                               \
       std::abort();                                                                                                                                            \
     }                                                                                                                                                          \
   } while(false)
 
 static p::channel::UserRoute route() { return {"endpoint", "fixture", "{}", "actor", "request"}; }
-static c::Owner::Observation observation(m::cache_configuration::Mode mode = m::cache_configuration::Mode::reminder) {
+static c::Owner::Observation observation(m::cache_configuration::Mode mode) {
   const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
   c::Owner::Observation value;
   value.configuration.current.emplace();
@@ -28,7 +29,9 @@ static c::Owner::Observation observation(m::cache_configuration::Mode mode = m::
   value.deadline.emplace(m::reminder::DeadlinePlan{{1, "resident", "binding", "epoch", "model"}, now, now + 10., 50000, mode});
   return value;
 }
+static c::Owner::Observation observation() { return observation(m::cache_configuration::Mode::reminder); }
 struct Harness {
+  std::optional<b::CacheNoticeCard> shown;
   std::map<std::uint64_t, p::ReceiptSink<p::TimerReceipt>> timers;
   std::vector<std::string> diagnostics;
   std::function<void(std::optional<c::Owner::Observation>)> probe;
@@ -49,7 +52,7 @@ struct Harness {
             [this](std::uint64_t, p::ReceiptSink<p::TimerReceipt> done) {
               if(next == refuse_at) return p::CacheTimerAdmission{p::Enqueue::full};
               auto id = next++;
-              timers.emplace(id, std::move(done));
+              timers.emplace(id, transfer::move(done));
               return p::CacheTimerAdmission{p::Enqueue::queued, id};
             },
             [this](std::uint64_t id) {
@@ -63,25 +66,26 @@ struct Harness {
                 return p::Enqueue::full;
               }
               REQUIRE(!probe);
-              probe = std::move(done);
+              lease::access::make_rw(probe).assign(transfer::move(done));
               return p::Enqueue::queued;
             },
             [this](p::channel::UserRoute, b::CacheNoticeProjection value, std::function<void(bool)> done) {
               ++shows;
               if(auto* card = std::get_if<b::CacheNoticeCard>(&value)) {
-                shown_reason = card->fallback;
-                shown_remaining = card->remaining_seconds;
+                shown.emplace(*card);
+                shown_reason.emplace(card->fallback);
+                shown_remaining.emplace(card->remaining_seconds);
               }
               auto result = std::holds_alternative<b::CacheNoticeCard>(value) ? show_result : withdrawal_result;
               if(result) return *result;
               done(true);
               return b::CacheNoticeSubmission::accepted;
             },
-            [this](std::string diagnostic) { diagnostics.push_back(std::move(diagnostic)); },
+            [this](std::string diagnostic) { diagnostics.push_back(transfer::move(diagnostic)); },
             [this](m::PaidHeartbeat input, b::cache_paid::Owner::Done done) {
               REQUIRE(input.key.turn == "turn" && input.key.account == 2 && !paid_done);
               ++paid_runs;
-              paid_done = std::move(done);
+              lease::access::make_rw(paid_done).assign(transfer::move(done));
               return p::Enqueue::queued;
             },
             [](m::PaidHeartbeatCancel, b::cache_paid::Owner::CancelDone done) {
@@ -90,7 +94,7 @@ struct Harness {
             },
             [this](m::budget::PaidHotCompact input, b::cache_paid::Owner::HotDone done) {
               REQUIRE(input.key.turn == "turn" && input.key.account == 2 && !hot_done);
-              hot_done = std::move(done);
+              lease::access::make_rw(hot_done).assign(transfer::move(done));
               return p::Enqueue::queued;
             },
             [this](m::budget::PaidHotCompact input) {
@@ -100,21 +104,19 @@ struct Harness {
             },
             [this](p::channel::UserRoute saved, b::CacheHotResult result, std::optional<b::CompactProposalDraft> proposal, std::function<void(bool)> done) {
               REQUIRE(saved == route() && !hot_published && !hot_result && !proposal);
-              hot_result = std::move(result);
-              hot_published = std::move(done);
+              hot_result.emplace(transfer::move(result));
+              lease::access::make_rw(hot_published).assign(transfer::move(done));
               return b::CacheNoticeSubmission::accepted;
             }) {}
   void complete(std::uint64_t id, p::TimerDisposition disposition) {
-    auto found = timers.find(id);
-    REQUIRE(found != timers.end());
-    auto done = std::move(found->second);
-    timers.erase(found);
-    REQUIRE(done({id, disposition}) == p::ReceiptDelivery::delivered);
+    auto timer = timers.extract(id);
+    REQUIRE(!timer.empty());
+    REQUIRE(timer.mapped()({id, disposition}) == p::ReceiptDelivery::delivered);
   }
   void observed(c::Owner::Observation value) {
     REQUIRE(bool(probe));
     auto done = std::exchange(probe, {});
-    done(std::move(value));
+    done(transfer::move(value));
   }
   void start() {
     owner.settled(route(), "turn", true);
@@ -130,14 +132,15 @@ struct Harness {
 };
 static c::Owner::Observation paid_observation() {
   auto value = observation(m::cache_configuration::Mode::keep_alive);
-  auto& estimate = std::get<m::reminder::DeadlinePlan>(*value.deadline);
-  value.paid_deadline = m::keepalive::DeadlinePlan{
-      {estimate.key, 2, 3, "turn"}, m::keepalive::Decision::heartbeat, estimate.notice_at - 0.1, estimate.notice_at + 4., 50000, 0, 0};
+  auto const* estimate = std::get_if<m::reminder::DeadlinePlan>(&*value.deadline);
+  REQUIRE(estimate);
+  value.paid_deadline.emplace(m::keepalive::DeadlinePlan{
+      {estimate->key, 2, 3, "turn"}, m::keepalive::Decision::heartbeat, estimate->notice_at - 0.1, estimate->notice_at + 4., 50000, 0, 0});
   return value;
 }
 static c::Owner::Observation stopped_observation() {
   auto value = observation(m::cache_configuration::Mode::keep_alive);
-  value.paid_deadline = m::keepalive::DeadlineRefusal::absent;
+  value.paid_deadline.emplace(m::keepalive::DeadlineRefusal::absent);
   return value;
 }
 static m::PaidHeartbeatReceipt stopped(std::string reason) {
@@ -147,12 +150,30 @@ static m::PaidHeartbeatReceipt stopped(std::string reason) {
   value.account.id = 2;
   value.account.attempts = 1;
   value.account.release_carrier = true;
-  value.account.stopped = std::move(reason);
+  value.account.stopped.assign(transfer::move(reason));
   value.accounted = true;
   value.accounting = m::usage::Code::ok;
   return value;
 }
 int main() {
+  {
+    Harness h;
+    h.withdrawal_result.emplace(b::CacheNoticeSubmission::channel_owned);
+    h.start();
+    h.observed(observation());
+    h.owner.pump(true);
+    h.complete(2, p::TimerDisposition::due);
+    h.owner.pump(true);
+    h.observed(observation());
+    h.owner.pump(true);
+    h.owner.pump(true);
+    REQUIRE(h.shown);
+    REQUIRE(h.owner.claim(route(), h.shown->identity, h.shown->dismiss) == c::Action::dismiss);
+    REQUIRE(!h.owner.claim(route(), h.shown->identity, h.shown->compact));
+    h.owner.pump(false);
+    h.stop();
+    REQUIRE(h.diagnostics.empty());
+  }
   for(auto reason : {b::CacheNoticeFallback::renewal_not_confirmed, b::CacheNoticeFallback::reasoning_removed}) {
     Harness h;
     h.start();
@@ -185,8 +206,8 @@ int main() {
     std::exchange(h.paid_done, {})(stopped("renewal_not_confirmed"));
     h.owner.pump(true);
     auto next = changed_epoch ? stopped_observation() : paid_observation();
-    if(changed_epoch) std::get<m::reminder::DeadlinePlan>(*next.deadline).key.epoch = "other";
-    h.observed(std::move(next));
+    if(changed_epoch) std::get<m::reminder::DeadlinePlan>(*next.deadline).key.epoch.assign("other");
+    h.observed(transfer::move(next));
     h.owner.pump(true);
     REQUIRE(h.timers.empty() && !h.shows && h.paid_runs == 1);
     h.stop();
@@ -251,7 +272,7 @@ int main() {
     Harness h;
     auto fallback = [] {
       auto value = observation(m::cache_configuration::Mode::keep_alive);
-      value.paid_deadline = m::keepalive::DeadlineRefusal::absent;
+      value.paid_deadline.emplace(m::keepalive::DeadlineRefusal::absent);
       return value;
     };
     h.start();
@@ -269,14 +290,14 @@ int main() {
     Harness h;
     h.start();
     auto value = observation(m::cache_configuration::Mode::keep_alive);
-    value.paid_deadline = m::keepalive::DeadlineRefusal::absent;
-    h.observed(std::move(value));
+    value.paid_deadline.emplace(m::keepalive::DeadlineRefusal::absent);
+    h.observed(transfer::move(value));
     h.owner.pump(true);
     h.complete(2, p::TimerDisposition::due);
     h.owner.pump(true);
     auto pending = observation(m::cache_configuration::Mode::keep_alive);
-    pending.paid_deadline = m::keepalive::DeadlineRefusal::no_action;
-    h.observed(std::move(pending));
+    pending.paid_deadline.emplace(m::keepalive::DeadlineRefusal::no_action);
+    h.observed(transfer::move(pending));
     h.owner.pump(true);
     h.owner.pump(true);
     REQUIRE(h.timers.empty() && !h.shows);
@@ -286,16 +307,16 @@ int main() {
     Harness h;
     h.start();
     auto value = observation(m::cache_configuration::Mode::keep_alive);
-    value.paid_deadline = m::keepalive::DeadlineRefusal::unavailable;
-    h.observed(std::move(value));
+    value.paid_deadline.emplace(m::keepalive::DeadlineRefusal::unavailable);
+    h.observed(transfer::move(value));
     h.owner.pump(true);
     REQUIRE(h.timers.empty() && !h.shows);
     h.stop();
   }
   {
     Harness h;
-    h.show_result = b::CacheNoticeSubmission::unconfirmed;
-    h.withdrawal_result = b::CacheNoticeSubmission::absent;
+    h.show_result.emplace(b::CacheNoticeSubmission::unconfirmed);
+    h.withdrawal_result.emplace(b::CacheNoticeSubmission::absent);
     h.start();
     h.observed(observation());
     h.owner.pump(true);
@@ -316,7 +337,7 @@ int main() {
     h.owner.pump(true);
     REQUIRE(h.timers.size() == 2);
     m::cache_configuration::View previous, threshold;
-    threshold.min_prefix_tokens = "40000";
+    threshold.min_prefix_tokens.assign("40000");
     h.owner.changed(previous, threshold);
     h.owner.pump(true);
     REQUIRE(h.timers.size() == 2 && !h.owner.observing() && h.next == 3);
@@ -349,7 +370,7 @@ int main() {
     h.start();
     auto value = paid_observation();
     std::get<m::keepalive::DeadlinePlan>(*value.paid_deadline).action = m::keepalive::Decision::compact;
-    h.observed(std::move(value));
+    h.observed(transfer::move(value));
     h.owner.pump(true);
     h.complete(1, p::TimerDisposition::due);
     h.owner.pump(true);
@@ -373,7 +394,7 @@ int main() {
     h.start();
     auto value = paid_observation();
     std::get<m::keepalive::DeadlinePlan>(*value.paid_deadline).action = m::keepalive::Decision::compact;
-    h.observed(std::move(value));
+    h.observed(transfer::move(value));
     h.owner.pump(true);
     h.complete(1, p::TimerDisposition::due);
     h.owner.pump(true);
@@ -391,7 +412,7 @@ int main() {
     h.owner.pump(true);
     auto value = paid_observation();
     std::get<m::keepalive::DeadlinePlan>(*value.paid_deadline).action = m::keepalive::Decision::compact;
-    h.observed(std::move(value));
+    h.observed(transfer::move(value));
     h.owner.pump(true);
     REQUIRE(h.timers.empty() && !h.hot_done && !h.hot_result && h.diagnostics.size() == 1);
     h.stop();

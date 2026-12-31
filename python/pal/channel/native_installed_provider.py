@@ -137,7 +137,7 @@ def release_channel_generation(generation: str) -> int:
 def open_channel_generation(
     root: str, endpoint: str, kind: str, provider: str, version: str, ticket: str,
     command_menu: CommandMenu, generation: str, *, package_root: Path | None = None, endpoint_record: Row | None = None, peer_call: PeerCall | None = None,
-    bindings: tuple[tuple[str, str], ...] = (),
+    bindings: tuple[tuple[str, str], ...] = (), selection_ack: bool = False,
 ) -> QueueOpening:
     global _last_ticket
     try:
@@ -165,7 +165,8 @@ def open_channel_generation(
         # Keep even a failed attempted mount until its exact physical
         # cleanup receipt. The physical registry owns all actual instances.
         _attempts[ticket] = package
-        return package.registry.open_queue(str(base), endpoint, kind, provider, version, ticket, command_menu, endpoint_record=endpoint_record, peer_call=peer_call, bindings=bindings)
+        return package.registry.open_queue(str(base), endpoint, kind, provider, version, ticket, command_menu, endpoint_record=endpoint_record,
+                                           peer_call=peer_call, bindings=bindings, selection_ack=selection_ack)
     except Exception as error:
         logging.getLogger(__name__).error("Installed physical provider refused: %s", type(error).__name__)
         return -1
@@ -201,6 +202,14 @@ def channel_auth_fields(ticket: str) -> str:
     except Exception as error:
         logging.getLogger(__name__).error("Channel auth fields failed (%s)", type(error).__name__)
         return ""
+
+
+def accepts_selection_ack(ticket: str) -> bool:
+    return _attempts[ticket].registry.accepts_selection_ack(ticket)
+
+
+def accept_selection(ticket: str, request: str, token: int) -> bool:
+    return _attempts[ticket].registry.accept_selection(ticket, request, token)
 
 
 def pull_event(ticket: str) -> dict[str, NativeReceipt | NativeInput | str | None] | None:

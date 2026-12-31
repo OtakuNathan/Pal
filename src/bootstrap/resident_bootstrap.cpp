@@ -2011,7 +2011,7 @@ public:
         for(auto sink = declarations.sinks.cbegin(); sink != declarations.sinks.cend(); ++sink)
           if(!sink->installed_version.empty())
             tool_options.channel_plugins.providers.try_emplace(
-                std::string(sink->provider), ChannelProvider{sink->installed_version, sink->enabled, ChannelOrigin::builtin, sink->default_enabled});
+                sink->device.provider, ChannelProvider{sink->installed_version, sink->enabled, ChannelOrigin::builtin, sink->default_enabled});
         for(auto binding = declarations.external.cbegin(); binding != declarations.external.cend(); ++binding) {
           auto* ids = &tool_options.channel_plugins.providers;
           if(read_range::any(external_factory_.kinds.begin(), external_factory_.kinds.end(),

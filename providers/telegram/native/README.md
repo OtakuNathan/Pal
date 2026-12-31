@@ -70,6 +70,13 @@ Never run two pollers with the same credential.
   ID and route token. The provider waits for that receipt before reacting with
   👀, advancing the poll offset or committing relay acceptance. With no receipt
   for five minutes the provider exits. Legacy peers only confirm a socket write.
+* With `selection_ack`, a matching admission receipt consumes only the
+  selected card revision. Telegram answers the callback and retires the
+  controls locally. Where navigation reuses the message, the next panel
+  replaces its keyboard. An edit failure is diagnostic only. The resident
+  reports the eventual command outcome on the independent reply route.
+  A delayed ACK cannot retire a newer revision. Approval decisions use
+  their own protocol.
 * The resident keeps the last admitted polling cursor in memory per endpoint.
   A new poller skips only an exact replay for the same verified bot. Queued
   inputs resume with their original targets after binding checks. Resident

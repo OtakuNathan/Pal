@@ -56,7 +56,7 @@ ObservationPayload endpoint(channel::HubObservation view, std::string name, std:
       else if(std::get<cfg::Endpoint>(it->second).kind != row->kind) failed({SQLITE_MISMATCH});
     }
   }
-  if(detail->socket || row->kind == "null") {
+  if(detail->socket || detail->passive) {
     // Local delivery uses direct physical outboxes. No separate hub retention queue.
     hub.update(Json{{"buffer_overflowed", false},
                     {"buffered_delivery_count", 0},
@@ -83,9 +83,9 @@ ObservationPayload endpoint(channel::HubObservation view, std::string name, std:
       wire_json::put(&backlog, "inbox_size", socket->inbox);
       wire_json::put(&backlog, "outbox_size", socket->outbox);
     } else {
-      wire_json::put(&value, "binding_key", "/dev/null");
+      wire_json::put(&value, "binding_key", detail->passive->binding);
       wire_json::put(&auth, "requires_auth", false);
-      wire_json::put(&health, "delivery_mode", "discard");
+      wire_json::put(&health, "delivery_mode", detail->passive->delivery_mode);
       wire_json::put(&health, "healthy", row->attached);
       wire_json::put(&health, "accepts_ingress", false);
       wire_json::put(&backlog, "inbox_size", 0);

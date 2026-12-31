@@ -278,6 +278,51 @@ struct Mount {
   }
   // One update is in flight. A drained socket alone is not admission.
   bool ingress_ack{};
+  bool selection_ack{};
+  struct Selection {
+    std::string chat, scope, identity, callback, handle;
+    uint64_t message;
+  };
+  std::optional<Selection> pending_selection;
+  void consume_selection() {
+    if(!pending_selection) return;
+    auto selected = std::move(*pending_selection);
+    pending_selection.reset();
+    if(!selected.callback.empty() &&
+       !auxiliary("answerCallbackQuery", {{"callback_query_id", selected.callback}, {"text", "Selection received."}}))
+      std::fprintf(stderr, "telegram selection answer queue full\n");
+    // Expiry, a new revision or task resolution can precede the ACK.
+    auto card = std::find_if(cards.begin(), cards.end(), [&](const auto& candidate) {
+      return candidate.scope == selected.scope && candidate.identity == selected.identity && candidate.message == selected.message &&
+             (selected.callback.empty() ? candidate.input == selected.handle : candidate.choices.contains(selected.handle));
+    });
+    if(card == cards.end()) return;
+    if(card->tag == "cache_notice" && !selection_ack) {
+      // Older hosts still send an explicit withdrawal. Keep only its address.
+      card->choices.clear();
+      return;
+    }
+    remember_task(*card);
+    discard_prompt(selected.chat, card->prompt);
+    bool reuse = card->tag == "control_panel" || card->tag == "model_menu" || card->memory;
+    cards.erase(card);
+    if(!reuse && !auxiliary("editMessageReplyMarkup", {{"chat_id", selected.chat}, {"message_id", selected.message},
+                                                      {"reply_markup", {{"inline_keyboard", Json::array()}}}}))
+      std::fprintf(stderr, "telegram selection cleanup queue full\n");
+  }
+  bool offer_selection(const Card& card, Route route, std::string key, std::string callback, std::string handle, Json selection) {
+    if(pending_input || pending_selection) return false;
+    Selection pending{text(route.address, "chat_id"), card.scope, card.identity, std::move(callback), std::move(handle), card.message};
+    auto [it, inserted] = routes.emplace(key, std::move(route));
+    if(!inserted) return false;
+    if(!emit({{"input", Json::array({card.scope, key, it->second.token, std::move(selection)})}, {"target", it->second.snapshot}})) {
+      routes.erase(it);
+      return false;
+    }
+    pending_selection.emplace(std::move(pending));
+    if(!ingress_ack) consume_selection();
+    return true;
+  }
   Clock::time_point admission_until{};
   std::string admitted_cursor, cursor;
   uint64_t bot_id{};
@@ -349,16 +394,9 @@ struct Mount {
         if(body.size() > 65536) return true;
         auto selection = Json::array({"interaction", found->identity, found->input, body});
         auto anchor = found->memory ? found->message : 0;
-        auto original = found->message;
-        remember_task(*found);
-        discard_prompt(chat, found->prompt);
         auto batch = found->memory ? found->identity : std::string{};
-        cards.erase(found);
-        if(!anchor &&
-           !auxiliary("editMessageReplyMarkup", {{"chat_id", chat}, {"message_id", original}, {"reply_markup", {{"inline_keyboard", Json::array()}}}}))
-          return false;
-        routes.emplace(key, Route{++token, std::move(address), actor, {}, target.dump(), false, true, anchor, std::move(batch)});
-        return emit({{"input", Json::array({actor, key, token, std::move(selection)})}, {"target", target.dump()}});
+        return offer_selection(*found, Route{++token, std::move(address), actor, {}, target.dump(), false, true, anchor, std::move(batch)},
+                               key, {}, found->input, std::move(selection));
       }
       if(text(reply, "text").starts_with(prompt_marker) || text(reply, "text").starts_with("Edit field · ") ||
          std::ranges::any_of(cards, [&](const Card& card) {
@@ -386,18 +424,12 @@ struct Mount {
         if(sends.size() > 62) return false;
         return auxiliary("answerCallbackQuery", {{"callback_query_id", correlation}}) && ask(*card, chat, thread, edit->second);
       }
-      remember_task(*card);
-      discard_prompt(chat, card->prompt);
       auto selection = Json::array({card->tag, card->identity, card->choices.at(data), nullptr});
       auto reuse = card->tag == "control_panel" || card->tag == "model_menu" || card->memory;
       auto anchor = reuse ? id : 0;
       auto batch = card->memory ? card->identity : std::string{};
-      cards.erase(card);
-      if(!auxiliary("answerCallbackQuery", {{"callback_query_id", correlation}, {"text", "Selection received."}})) return false;
-      if(!reuse && !auxiliary("editMessageReplyMarkup", {{"chat_id", chat}, {"message_id", id}, {"reply_markup", {{"inline_keyboard", Json::array()}}}}))
-        return false;
-      routes.emplace(key, Route{++token, std::move(address), actor, {}, target.dump(), false, true, anchor, std::move(batch)});
-      return emit({{"input", Json::array({actor, key, token, std::move(selection)})}, {"target", target.dump()}});
+      return offer_selection(*card, Route{++token, std::move(address), actor, {}, target.dump(), false, true, anchor, std::move(batch)},
+                             key, correlation, data, std::move(selection));
     }
     routes.emplace(key, Route{++token, std::move(address), actor, {}, target.dump(), true, body.starts_with("/")});
     Json envelope = {{"input", Json::array({chat + ":" + scope + ":" + u, key, token, body})}, {"target", target.dump()}};
@@ -555,6 +587,7 @@ struct Mount {
     if(op=="ingress_ack") {
       if(!pending_input || data.size()!=2 || data[0]!=pending_input->first || number(data[1])!=pending_input->second) return false;
       pending_input.reset();
+      consume_selection();
       return true;
     }
     if(op == "remember" && data.size() == 3 && data[0].is_string()) {

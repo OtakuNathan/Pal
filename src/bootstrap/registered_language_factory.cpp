@@ -1,6 +1,7 @@
 #include "../include/pal_native/storage/owner.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "physical_language_image.hpp"
+#include "../channel/local_endpoint.hpp"
 #include "../history/l3_provider_id.hpp"
 #include "../detail/serial_number.hpp"
 #include <map>
@@ -98,7 +99,7 @@ LanguageFactory make_registered_language_factory(std::vector<PythonProviderRegis
     if(!field(entry->provider) || !field(entry->version) || !field(entry->module) || entry->kinds.empty()) return LanguageRegistryCode::invalid;
     if(!providers.insert(entry->provider).second) return LanguageRegistryCode::conflicting;
     for(auto item = entry->kinds.cbegin(); item != entry->kinds.cend(); ++item) {
-      if(!field(*item) || *item == "socket" || *item == "null") return LanguageRegistryCode::invalid;
+      if(!field(*item) || channel::reserved_channel_kind(*item)) return LanguageRegistryCode::invalid;
       if(!kinds.insert(*item).second) return LanguageRegistryCode::conflicting;
       declarations.push_back({*item, entry->provider, entry->version, entry->module});
     }

@@ -270,6 +270,88 @@ def test_interaction_selection_requires_explicit_capability_and_human_event():
         assert queue.close()
 
 
+def test_selection_ack_is_scoped_one_way_and_preserves_reply():
+    from dataclasses import replace
+
+    async def scenario():
+        queue = NativePhysicalQueue("endpoint", lambda: None, interactive=True, selection_ack=True)
+        original = _envelope("endpoint", "click")
+        selected = replace(original, event=replace(original.event, event_kind=EventKind.INTERACTION_RESULT))
+        calls = []
+
+        async def render(handle, frames, kind):
+            calls.append((handle.reply_target, frames, kind))
+            if kind == "selection_ack":
+                raise OSError("unavailable display")
+
+        assert queue.offer(selected, "actor", ("interaction", "card-id", "private-choice", None))
+        _, request, token, _ = queue.take_input()
+        assert not queue.accept_selection("wrong", token)
+        assert not queue.accept_selection(request, token + 1)
+        assert queue.accept_selection(request, token)
+        assert not queue.accept_selection(request, token)
+        assert await queue.render_one(render)
+        assert calls == [({"request": "click"}, (("selection_ack", "card-id"),), "selection_ack")]
+        assert queue.take_receipt() is None and queue.fence(True) == 1
+        assert queue.submit((12, request, token, (("text", "failed"),), 6, "terminal")) == 0
+        assert await queue.render_one(render)
+        assert queue.take_receipt() == (12, 0, 6)
+        assert queue.fence(True) == 0 and queue.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("host,provider", [(True, True), (False, True), (True, False)])
+def test_physical_selection_ack_requires_both_peers_and_preserves_reply(tmp_path, host, provider):
+    from dataclasses import replace
+
+    received = []
+    ticket = "physical-1"
+
+    class Provider:
+        def __init__(self, binding, offer):
+            self.binding = binding
+            self.offer = offer
+
+        async def start(self):
+            assert self.binding.selection_ack is (host and provider)
+            envelope = _envelope("endpoint", "click")
+            selected = replace(envelope, event=replace(envelope.event, event_kind=EventKind.INTERACTION_RESULT))
+            assert self.offer(selected, "actor", ("interaction", "card-7", "choice", None))
+
+        async def render(self, handle, frames, kind):
+            received.append((handle.reply_target["request"], kind, frames))
+
+        async def quiesce(self):
+            pass
+
+        async def stop(self):
+            pass
+
+    registration = PhysicalRegistration("fixture", "1", ("fixture",), Provider, interactive=True, selection_ack=provider)
+    registry = PhysicalProviderRegistry((registration,))
+    fd, interactive = registry.open_queue(str(tmp_path), "endpoint", "fixture", "fixture", "1", ticket, selection_ack=host)
+    try:
+        assert interactive and fd >= 0
+        assert registry.accepts_selection_ack(ticket) is (host and provider)
+        assert os.read(fd, 1) == b"\x01"
+        _, request, token, _ = registry.take_input(ticket)
+        assert not received
+        assert registry.accept_selection(ticket, request, token) is (host and provider)
+        assert registry.fence(ticket, True) == 1
+        assert registry.submit(ticket, (42, request, token, (("text", "refused"),), 7, "terminal")) == 0
+        assert select.select([fd], [], [], 2)[0] == [fd]
+        assert registry.take_receipt(ticket) == (42, 0, 7)
+        expected = [("click", "terminal", (("text", "refused"),))]
+        if host and provider:
+            expected.insert(0, ("click", "selection_ack", (("selection_ack", "card-7"),)))
+        assert received == expected
+        assert registry.take_receipt(ticket) is None
+        assert registry.fence(ticket, True) == 0
+    finally:
+        assert registry.close_queue(ticket) == 0
+
+
 def test_model_confirmation_selection_requires_its_own_capability():
     from dataclasses import replace
 
@@ -526,6 +608,41 @@ def test_fixed_sleep_notice_physical_receipt_and_mount_retirement(tmp_path):
 def test_physical_registration_rejects_invalid_lifecycle_interval(timeout):
     with pytest.raises(ValueError, match="conflicting physical provider registration"):
         PhysicalProviderRegistry((PhysicalRegistration("fixture", "1", ("fixture",), lambda *_: None, lifecycle_seconds=timeout),))
+
+
+def test_ack_consumes_only_the_selected_cache_route():
+    from dataclasses import replace
+
+    async def scenario():
+        queue = NativePhysicalQueue("endpoint", lambda: None, interactive=True, cache_notice=True, selection_ack=True)
+        shown = ("show", "cache_warm_one", "compact", "dismiss", "disable", 50000, 60, "none")
+        rendered = []
+
+        async def render(handle, frames, kind):
+            rendered.append(kind)
+
+        assert queue.offer(_envelope("endpoint", "original"), "actor", "hello")
+        _, request, token, _ = queue.take_input()
+        target = queue.route_snapshot(request, token, True)
+        assert queue.submit((1, request, token, (("text", "hello"),), 5, "terminal")) == 0
+        assert await queue.render_one(render) and queue.take_receipt() == (1, 0, 5)
+        assert queue.submit_cache_notice(2, request, target, shown) == 0
+        assert await queue.render_one(render) and queue.take_receipt() == (2, 0, 1)
+        for ticket, actor, choice in ((3, "other", "dismiss"), (4, "actor", "invalid"), (5, "actor", "dismiss")):
+            click = _envelope("endpoint", f"click-{ticket}")
+            event = replace(click.event, event_kind=EventKind.INTERACTION_RESULT)
+            assert queue.offer(replace(click, event=event), actor, ("cache_notice", shown[1], choice, None))
+            _, key, route, _ = queue.take_input()
+            assert queue.accept_selection(key, route) is (ticket == 5)
+            if ticket == 5:
+                assert await queue.render_one(render) and queue.take_receipt() is None
+            assert queue.submit((ticket, key, route, (("text", "result"),), 6, "terminal")) == 0
+            assert await queue.render_one(render) and queue.take_receipt() == (ticket, 0, 6)
+            assert queue.fence(True) == (0 if ticket == 5 else 1)
+        assert rendered.count("selection_ack") == 1
+        assert queue.close()
+
+    asyncio.run(scenario())
 
 
 def test_fixed_cache_notice_retains_original_route_and_exact_withdrawal():
