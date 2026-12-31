@@ -108,9 +108,9 @@ libuv-only `uv_spawn` of the same nonexistent file reproduced all nine.
 These diagnostics are limited to the tested processes. They give no
 leak measurements for separate interpreters after a successful exec.
 
-## SoftUSB and the Plugin Hub
+## Dock and the Plugin Hub
 
-[SoftUSB](../src/include/softusb/protocol.hpp) describes software devices with
+[Dock](../src/include/dock/protocol.hpp) describes software devices with
 Portal typed RPC. The management interface covers handshake, description,
 idle probe, drain and shutdown. A device may implement several
 [Pal interfaces](../src/include/pal_native/interfaces/) over the same stream.
@@ -119,33 +119,30 @@ manifest, identity, live description and grants before publishing routes.
 
 Keep device-specific state, execution deadlines, presentation and business
 effects with the provider. The Hub owns process handles, attachment IDs,
-transfer credits, retry timers and cleanup. Execution sees a published route
+transfer credits, lifecycle deadlines and cleanup. Execution sees a published route
 and a receipt. A receipt only confirms its own operation. A user can request
 reload in one call even though replacement involves multiple lifecycle steps.
-A voluntary change can report busy. A broken connection retires its device
-and the existing Jacquard lifecycle governs bounded recovery. Closing the Hub
-during a replacement handshake cancels that unpublished child.
+A voluntary change can report busy. The host keeps an inventory entry for a
+failed device, withdraws its routes and reaps its process. Inspect the cause
+and explicitly attach or reload the repaired plugin. Closing the Hub cancels
+unpublished children and drains its outstanding tickets.
 
-A channel may reject one endpoint after opening another. Keep a Portal
-refusal distinct from a lost connection across the owner-loop handoff.
-On refusal, close the attempted ticket and unwind the other mounts normally
-before restoring the previous generation. Forced isolation is for an
-unavailable or broken transport.
+Cold start publishes the recovery socket independently of optional devices.
+Identity handshake, contract validation, service start and registration
+have separate failure points. Registration follows successful startup.
+A refused channel open retires only its own ticket. A working sibling keeps
+the shared process. A lost connection isolates that generation. Endpoint
+reload advances via owner-loop receipts, so local control stays available.
+An invalid optional declaration remains visible for repair. Loss of the
+required recovery socket still fails startup.
 
-At cold start a managed provider may also refuse an open. If its ticket
-joins cleanly and the local recovery socket is already accepting input, the
-Hub retains the detached identity and schedules the same bounded recovery.
-A sibling endpoint still using that generation keeps its physical owner.
-Invalid declarations, unconfirmed cleanup and loss of the sole human entry
-remain startup errors.
-
-Pal builds from the pinned [distribution](../src/include/softusb/source.json).
+Pal builds from the pinned [distribution](../src/include/dock/source.json).
 A separate checkout is only needed to update the pin. After committing a
-change in SoftUSB, run the following from the Pal root and review the diff.
+change in Dock, run the following from the Pal root and review the diff.
 
 ```sh
-python scripts/native/sync_softusb.py --from-repo ../softusb
-python scripts/native/sync_softusb.py --check
+python scripts/native/sync_dock.py --from-repo ../dock
+python scripts/native/sync_dock.py --check
 ```
 
 The Jacquard emitter and the C++ host consume the same pinned relation.
@@ -209,7 +206,8 @@ sender without consuming the next device's credit.
 | Declaration | Destination and receipt |
 | --- | --- |
 | `post_events: origin.v1` | A tool sends results against an opaque call origin. The resident admits a foreground insertion or a background turn. Each batch member retains its own output budget, snapshot and settlement. |
-| `post_events: notice.v1` | A trusted device addresses a user notification. The channel owns presentation. Physical delivery settles independently of admission. |
+| `post_events: notice.v1` | A trusted device addresses a user notification. This version has no memory proposal payload. The channel owns presentation. Physical delivery settles independently of admission. |
+| `post_events: notice.v2` | The granted workflow service sends ordinary notices and tagged memory proposals. Both sides must declare this version. Legacy three-field proposals are rejected. |
 | `observations: true` | A subscriber consumes best-effort public runtime snapshots and events. This stream carries no private delivery authority. |
 
 An offer accepted by the Hub still needs an explicit disposition. Only the
@@ -227,6 +225,21 @@ the next ordinary turn reads the inbox. A notification alone never starts a
 model turn. The checkpoint ledger controls consumption. Replaying a known key
 cannot replace its content or acknowledge another route.
 
+A malformed row stays pending. Valid rows remain eligible for the next
+checkpoint. If the auxiliary inbox cannot be read, the user turn continues
+without its contents. The log reports storage errors and counts of malformed
+rows without exposing payloads. A failed opening checkpoint never consumes
+the corresponding results. The workflow adapter projects older Python
+records using the stored JSON bytes and the current delivery status.
+
+The workflow service posts a memory proposal as
+`["memory_proposal", batch_id, candidates_json, source_json]` in the content
+field of a notice. Deploy the workflow producer with the matching host.
+The Hub verifies the producer grant, then Memory Review verifies the source
+and batch. Only a confirmed task-card delivery publishes a selection binding.
+A selection must match the physical origin, batch, token and input shape.
+The review coordinator retains authority over the durable revision and commit.
+
 A channel may also publish indirect tools when its host grant in
 `config/native_tool_providers.json` includes `"channels":{"example":{"tools":true}}`.
 Use the same provider identity, one `sidecar.json` and one entrypoint. The
@@ -242,7 +255,21 @@ Upgrade old `tasks`, `tool_observations` and `execution_surface` descriptors
 before attachment. The Hub reserves a retired replacement's direct aliases
 and leaves dependent services suspended. Use the
 [group replacement procedure](native_plugin_switch.md) to switch back.
-The `workflows.background.v1` and `memory.maintenance.v1` device interfaces
+Community device packages can declare `[device]` with
+`interfaces = ["observer.v1"]` or `interfaces = ["execution.v1"]` in
+`plugin.toml`. The host checks the declared ports independent of order,
+the dependency roster and the separate installation grant. Existing packages
+without a device section retain the previous port-based discovery path.
+
+The native host and Python observer adapters consume the same
+[observer contract](../python/pal/plugins/observer_v1.json). Ordinary
+observers declare no required ports. An emotion renderer declares
+`requires_ports = ["emotion:emotion"]` and lists `"emotion"` exactly once
+in `requires_plugins`. The observer interface provides no Channel port.
+Rebuild the host and package the matching SDK when changing this file.
+
+An unknown interface or a conflicting port declaration cannot claim an
+unrelated service. The `workflows.background.v1` and `memory.maintenance.v1` device interfaces
 require matching first-party roster entries and explicit host grants. An
 ordinary event declaration cannot grant access to a model or memory store.
 
@@ -298,7 +325,30 @@ and native codecs on the import path. Use `scripts/render_sidecar_declarations.p
 for the host-owned `native_core.json`. Run both with `--check` for drift. Live Describe
 must agree with the cold contract before dispatch. A dynamic projection may
 add indirect aliases only. Projection revision handles are independent of
-attachment IDs. A declined replacement leaves the previous revision in use.
+attachment IDs. A declined refresh leaves the previous revision in use.
+Even an on-demand process must supply a projection at attach and reproduce
+the published revisions when waking from idle. Keep projection building free
+of notifications. The Hub refuses events from a candidate until its membership
+is committed. A negative admission receipt leaves the event with its producer.
+
+At startup, a missing, unreadable or invalid `sidecar.json` on an ordinary
+community plugin leaves it detached. The Hub logs the plugin ID and reason,
+retains the management entry and suspends required dependents. It starts no
+process for the rejected declaration. Optional peer links stay unavailable
+until both peers are mounted. Repair the file and use
+`manage_plugin(name=..., operation="attach")` to recheck the declaration and
+peer grants without restarting Pal. This does not relax host configuration,
+roster, built-in or Execution replacement checks.
+
+A well-formed declaration can still conflict with a reserved tool name, a
+canonical route, a slash command or alias, an interaction key, or an action.
+The Hub checks these together before retiring a working plugin for reload.
+A static refusal preserves its routes and generation. Inspect `load_error` for
+the rejected owner and `blocked_by` for dependents. If two optional peers
+claim the same route at boot, fix the collision on disk before reattaching
+either device. A live attach cannot take an existing route. An unsuccessful
+reload can leave the old instance detached, so check the reported effect and
+membership before retrying. See [catalogue admission](../src/bootstrap/README.md#current-installed-composition).
 
 The host file `config/native_tool_providers.json` has this form for a small
 isolated installation with an optional peer service.
@@ -350,6 +400,12 @@ quarantine, immutable direct descriptions and post-reload attachment reads.
 The installed LSP tests check that clangd and the plugin-owned manager exit.
 
 ### Bunshin Manager reads
+
+Each role binds its private runtime root's `pal.sock` as the Manager's
+channel. Rebuilding a role root checks the old `role.sock` binding too.
+The Manager refuses reuse while either socket is serving and removes a stale
+socket only on connection refusal. These sockets are separate from the
+Manager's shared role IPC endpoint under `data/bunshin-role/`.
 
 The Bunshin attachment gives its Manager a single private Unix stream at
 startup. The Manager awaits Skill content, the optional Skill catalogue and

@@ -634,6 +634,7 @@ Run the workflow.
         self.assertIn("ChannelExtension", skill.manual_text)
         self.assertIn("PluginHost", skill.manual_text)
         self.assertIn("do not restart the Pal service", skill.manual_text)
+        self.assertIn("@channel/providers/<id>", skill.manual_text)
         self.assertIn("rescan_plugins", skill.capability_refs)
 
         search = SkillSearchTool(service=self.service).invoke({"query": "add channel provider provider.toml slash command", "top_k": 3})

@@ -1,9 +1,11 @@
+#include <pal_native/bind_once.hpp>
 #include "../include/pal_native/stdio_line.hpp"
 #include "../include/pal_native/drain.hpp"
 #include "pal_native/read_range.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "sidecar_channel.hpp"
+#include "pal_native/interop/uv/handle.hpp"
 #include "sidecar_catalogue.hpp"
 #include "../channel/endpoint_data.hpp"
 #include <charconv>
@@ -118,6 +120,47 @@ std::optional<QueuedHumanInput> ingress(Json row) {
   }
   return item;
 }
+// The loop owns the completion until uv_close. Only the one-shot writer
+// crosses the lane boundary. No channel object ever enters the Hub thread.
+class LoopReply final {
+  uv_async_t wake_{};
+  DeviceDone finish_;
+  struct Mailbox {
+    uv_async_t* wake;
+    Reply value{};
+  } box_{&wake_};
+  struct Sender {
+    std::optional<lease::access::exclusive_access<Mailbox, lease::access::shared>> writer;
+    void operator()(Reply result) noexcept {
+      auto* wake = (*writer)->wake;
+
+      lease::access::make_rw((*writer)->value).assign(transfer::move(result));
+      writer.reset();
+      uv_async_send(wake);
+    }
+  };
+
+public:
+  explicit LoopReply(DeviceDone finish) : finish_(transfer::move(finish)) {}
+  template <class F> static bool send(uv_loop_t* loop, DevicePost const* post, DeviceCall call, F finish) noexcept {
+    auto receipt = std::make_unique<LoopReply>(DeviceDone{transfer::move(finish)});
+    if(uv_async_init(loop, &receipt->wake_, [](uv_async_t* notice) {
+         auto* self = static_cast<LoopReply*>(notice->data);
+         auto done = self->finish_.take();
+         auto reply = std::exchange(self->box_.value, {});
+         uv_close(interop::uv_handle(notice), [](uv_handle_t* h) { std::unique_ptr<LoopReply> joined(static_cast<LoopReply*>(h->data)); });
+         done(transfer::move(reply));
+       })) {
+      receipt->finish_({});
+      return true;
+    }
+    auto* ticket = receipt.release();
+    uv_handle_set_data(interop::uv_handle(&ticket->wake_), ticket);
+
+    if(!(*post)(transfer::move(call), DeviceDone{Sender{lease::access::make_rw<lease::access::shared>(ticket->box_)}})) uv_async_send(&ticket->wake_);
+    return true;
+  }
+};
 class Queue final {
   ChannelRecovery* recovery_;
   std::string endpoint_;
@@ -235,7 +278,9 @@ public:
   ~Queue() {
     if(attempted_ && !close()) std::fputs("physical queue release failed\n", stderr);
   }
-  bool open(std::string root, channel::ExternalChannelDeclaration endpoint) noexcept {
+  bool prepared_{};
+  bool open(std::string, channel::ExternalChannelDeclaration) noexcept { return std::exchange(prepared_, false); }
+  bool prepare_open(uv_loop_t* loop, std::string root, channel::ExternalChannelDeclaration endpoint, OpeningDone done) noexcept {
     if(attempted_ || !ticket_.starts_with("physical-")) return false;
     auto end = ticket_.data() + ticket_.size();
     auto rc = std::from_chars(ticket_.data() + 9, end, link_);
@@ -277,8 +322,24 @@ public:
       wire_json::put(&request, "resume_inputs", transfer::move(routes));
     }
     attempted_ = true;
-    auto result = lifecycle_exchange(&post_, {name_, sidecar::Configure::id, request.dump(), std::get<Declaration>(transfer::move(launch)),
-                                              incoming.child.take(), signals.child.take(), link_});
+    stream_.reset(incoming.host.take());
+    echo_.reset(signals.host.take());
+    return LoopReply::send(
+        loop, &post_,
+        {name_, sidecar::Configure::id, request.dump(), std::get<Declaration>(transfer::move(launch)), incoming.child.take(), signals.child.take(), link_},
+        ff_static::bind_once(
+            [loop, pause = !endpoint.accepts](auto access, auto finish, Reply result) {
+              auto ok = access->opened(transfer::move(result));
+              if(ok && pause)
+                return access->request_fence(
+                    loop, true,
+                    FenceDone{ff_static::bind_once([](auto finish, IngressFence receipt) { finish(receipt == IngressFence::ready); }, transfer::move(finish))});
+              finish(ok);
+            },
+            lease::access::make_rw(*this), transfer::move(done)));
+  }
+  bool opened(Reply result) noexcept {
+    auto prior = recovery_->inbox.find(endpoint_);
     // A rejected open still owns an attempted ticket. Close it normally and
     // allow earlier mounts in this generation to drain before rollback.
     if(std::holds_alternative<Declined>(result)) return false;
@@ -287,8 +348,6 @@ public:
       isolate(nullptr);
       return false;
     }
-    stream_.reset(incoming.host.take());
-    echo_.reset(signals.host.take());
     if(!configure(std::exchange(*body, {}))) return false;
     if(prior != recovery_->inbox.end()) {
       if(!ack_) return false;
@@ -300,6 +359,7 @@ public:
       targets_.merge(prior->second.targets);
       recovery_->inbox.erase(prior);
     }
+    prepared_ = true;
     return true;
   }
   bool accept_input(QueuedHumanInput const* input) noexcept {
@@ -355,6 +415,29 @@ public:
   int echo_fd() const noexcept { return echo_ ? *echo_ : -1; }
   int wake_fd() noexcept { return stream_ ? *stream_ : -1; }
   std::optional<HumanRouteFacts> task_default() const noexcept { return opened_.task_default; }
+  void request_fence(uv_loop_t* loop, bool pause, FenceDone done) noexcept {
+    if(!stream_) return done(IngressFence::failed);
+    if(pause && (!targets_.empty() || !arrivals_.empty() || !receipts_.empty() || used_ || !fragments_.empty())) return done(IngressFence::busy);
+    LoopReply::send(loop, &post_, {name_, sidecar::Configure::id, Json{{"op", "fence"}, {"ticket", ticket_}, {"pause", pause}}.dump()},
+                    ff_static::bind_once(
+                        [](auto finish, Reply receipt) {
+                          auto* body = std::get_if<std::string>(&receipt);
+                          finish(!body ? IngressFence::failed : *body == "0" ? IngressFence::ready : *body == "1" ? IngressFence::busy : IngressFence::failed);
+                        },
+                        transfer::move(done)));
+  }
+  void request_close(uv_loop_t* loop, OpeningDone done) noexcept {
+    if(!std::exchange(attempted_, false) || recovery_->isolated.contains(generation_)) return done(true);
+    LoopReply::send(loop, &post_, {name_, sidecar::Configure::id, Json{{"op", "close"}, {"ticket", ticket_}}.dump()},
+                    ff_static::bind_once(
+                        [this](auto finish, Reply receipt) {
+                          stream_.reset();
+                          echo_.reset();
+                          auto* body = std::get_if<std::string>(&receipt);
+                          finish(body && *body == "0");
+                        },
+                        transfer::move(done)));
+  }
   IngressFence fence(bool pause) noexcept {
     if(!stream_) return IngressFence::failed;
     if(pause && (!targets_.empty() || !arrivals_.empty() || !receipts_.empty() || used_ || !fragments_.empty())) return IngressFence::busy;
@@ -410,9 +493,38 @@ port::Owner<HumanQueuePort> channel_port(DevicePost post, LanguageRuntimeOptions
                                              transfer::move(generation), recovery);
 }
 bool channel_menu(DevicePost post, ChannelGeneration generation, channel::CommandMenu menu) noexcept {
-  auto receipt = lifecycle_request(
-      &post, {key(&generation.first_ticket), sidecar::Menu::id, Json{{"generation", generation.first_ticket}, {"menu", entries(&menu)}}.dump()});
-  return receipt && *receipt == "0";
+  return post({key(&generation.first_ticket), sidecar::Menu::id, Json{{"generation", generation.first_ticket}, {"menu", entries(&menu)}}.dump()},
+              DeviceDone{[](Reply receipt) {
+                auto* body = std::get_if<std::string>(&receipt);
+                if(!body || *body != "0") std::fputs("channel menu refresh unconfirmed\n", stderr);
+              }});
+}
+void request_release(uv_loop_t* loop, DevicePost post, ChannelGeneration generation, ChannelRecovery* recovery, Released done) noexcept {
+  auto name = key(&generation.first_ticket);
+  if(recovery->isolated.contains(generation.first_ticket)) {
+    LoopReply::send(loop, &post, {name, 0, "fault_join"},
+                    ff_static::bind_once(
+                        [recovery, token = generation.first_ticket](auto finish, Reply result) {
+                          if(!std::holds_alternative<std::string>(result)) return finish(ChannelRelease::failed);
+                          recovery->isolated.erase(token);
+                          finish(ChannelRelease::released);
+                        },
+                        transfer::move(done)));
+    return;
+  }
+  LoopReply::send(loop, &post, {name, sidecar::Configure::id, Json{{"op", "release"}, {"generation", generation.first_ticket}}.dump()},
+                  ff_static::bind_once(
+                      [loop, post, name](auto finish, Reply ack) {
+                        auto* body = std::get_if<std::string>(&ack);
+                        if(body && *body == "1") return finish(ChannelRelease::busy);
+                        LoopReply::send(loop, &post, {name, 0},
+                                        ff_static::bind_once(
+                                            [ok = body && *body == "0"](auto finish, Reply joined) {
+                                              finish(ok && std::holds_alternative<std::string>(joined) ? ChannelRelease::released : ChannelRelease::failed);
+                                            },
+                                            transfer::move(finish)));
+                      },
+                      transfer::move(done)));
 }
 ChannelRelease channel_release(DevicePost post, ChannelGeneration generation) noexcept {
   auto name = key(&generation.first_ticket);

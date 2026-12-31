@@ -179,7 +179,10 @@ def test_workspace_file_and_background_session(tmp_path):
 
     server, url = _start_model_server(model)
     try:
+        gate = tmp_path / "hold-request"
+        gate.touch()
         with installed_services(tmp_path, url, shell_execution=True, channel_fixture=_workspace_provider):
+            gate.unlink()
             deadline = time.monotonic() + 6
             while not (tmp_path / "order").exists() and time.monotonic() < deadline:
                 time.sleep(.01)

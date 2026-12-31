@@ -70,6 +70,9 @@ class Provider(NativeEndpointAdapter):
         if self.mode == "cache-notice-native":
             bodies = ("first cache question", "second cache question")
         if self.mode == "interjection":
+            # This scenario asks a specific, independently mounted tool for its inventory.
+            while not (self.binding.runtime_root / "proactive-ready").exists():
+                await asyncio.sleep(.01)
             bodies = ("first actor question", "same actor addition one", "same actor addition two", "other actor question", "/quit")
         for i, body in enumerate(bodies):
             payload = {"body": body, "opaque_provider_metadata": "private-fixture-peer"}

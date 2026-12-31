@@ -11,6 +11,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -136,6 +137,39 @@ def _read_ready_event(proc: subprocess.Popen[str], *, timeout: float = 20.0) -> 
             if proc.stderr is not None and select.select([proc.stderr], [], [], 0.15)[0]:
                 error = proc.stderr.readline().strip()
             raise AssertionError(f"pal-native startup error: {event} {error}")
+
+
+def wait_for_initial_devices(proc, log, timeout):
+    """Wait for independent initial receipts in tests that need installed tools.
+
+    Resident readiness only guarantees the recovery socket and base tools.
+    Read diagnostics without moving the shared file offset.
+    """
+    until = time.monotonic() + timeout
+    pending = set()
+    offset = 0
+    fragment = b""
+    while True:
+        data = os.pread(log.fileno(), 65536, offset)
+        offset += len(data)
+        *lines, fragment = (fragment + data).split(b"\n")
+        for line in lines:
+            if line.startswith(b"plugin ") and b" initial " in line:
+                peer, result = line.split(b" initial ", 1)
+            elif line.startswith(b"channel endpoint=") and b" " in line[8:]:
+                peer, result = line[8:].split(b" ", 1)
+            else:
+                continue
+            if result == b"pending":
+                pending.add(peer)
+            elif result.startswith((b"registered", b"fault:", b"startup refused", b"suspended", b"skipped")):
+                pending.discard(peer)
+        if len(data) == 65536:
+            continue
+        if not pending:
+            return
+        assert proc.poll() is None and time.monotonic() < until, (pending, os.pread(log.fileno(), 4000, 0))
+        time.sleep(.01)
 
 
 def test_pal_native_has_zero_libpython_linkage():
@@ -618,16 +652,18 @@ def test_pal_native_runs_real_builtin_skill_tools(tmp_path):
         declare(root, "skill")
 
         cmd = _installed_language_args(_build(), root) + ["--enable-tools"]
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=_edge_environment())
-        try:
-            _read_ready_event(proc)
-            frames = _send_socket_turn(root / "pal.sock", "look up the deploy checks skill and use it")
-            joined_text = "".join(f.get("text", "") for f in frames if isinstance(f.get("text"), str))
-            assert "Skill tools succeeded." in joined_text, frames
-        finally:
-            proc.send_signal(signal.SIGINT)
-            stdout_rest, stderr_text = proc.communicate(timeout=20)
-        assert proc.returncode == 0, (stdout_rest, stderr_text)
+        with tempfile.TemporaryFile() as log:
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log, text=True, env=_edge_environment())
+            try:
+                _read_ready_event(proc)
+                wait_for_initial_devices(proc, log, 20)
+                frames = _send_socket_turn(root / "pal.sock", "look up the deploy checks skill and use it")
+                joined_text = "".join(f.get("text", "") for f in frames if isinstance(f.get("text"), str))
+                assert "Skill tools succeeded." in joined_text, frames
+            finally:
+                proc.send_signal(signal.SIGINT)
+                stdout_rest, _ = proc.communicate(timeout=20)
+            assert proc.returncode == 0, (stdout_rest, os.pread(log.fileno(), 4096, 0))
         assert state == {"round": 5, "search": True, "read": True, "state": True, "man": True}, state
     finally:
         server.shutdown()
@@ -685,16 +721,18 @@ def test_pal_native_inject_skill_delivers_its_manual_as_context(tmp_path, manual
         declare(root, "skill")
 
         cmd = _installed_language_args(_build(), root) + ["--enable-tools"]
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=_edge_environment())
-        try:
-            _read_ready_event(proc)
-            frames = _send_socket_turn(root / "pal.sock", "load the deploy checks skill before you start")
-            joined_text = "".join(f.get("text", "") for f in frames if isinstance(f.get("text"), str))
-            assert "Inspected the receipt." in joined_text, frames
-        finally:
-            proc.send_signal(signal.SIGINT)
-            stdout_rest, stderr_text = proc.communicate(timeout=20)
-        assert proc.returncode == 0, (stdout_rest, stderr_text)
+        with tempfile.TemporaryFile() as log:
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log, text=True, env=_edge_environment())
+            try:
+                _read_ready_event(proc)
+                wait_for_initial_devices(proc, log, 20)
+                frames = _send_socket_turn(root / "pal.sock", "load the deploy checks skill before you start")
+                joined_text = "".join(f.get("text", "") for f in frames if isinstance(f.get("text"), str))
+                assert "Inspected the receipt." in joined_text, frames
+            finally:
+                proc.send_signal(signal.SIGINT)
+                stdout_rest, _ = proc.communicate(timeout=20)
+            assert proc.returncode == 0, (stdout_rest, os.pread(log.fileno(), 4096, 0))
         assert state["round"] == 2
 
         # The model's second request: the tool's own answer, and after it the manual on the user's side.
@@ -919,6 +957,7 @@ def test_public_run_refuses_unreadable_tool_declaration_before_ready(tmp_path, i
 
 
 _VALID_TOOL_ROW = {
+    "is_parallel_safe": False, "lifecycle_access": "shared",
     "requires_approval": False, "consent": "none",
     "alias": "sample", "canonical": "op_sample", "mode": "direct", "description": "Sample",
     "domain": "sample", "summary": "Sample", "tags": [], "input_schema": {"type": "object"},
@@ -976,18 +1015,22 @@ requires_ports = []
 [native_tools]
 registration = "service.v1"
 ''')
-    doc = {"protocol": "pal.sidecar.v1", "provider": name, "tools": [_VALID_TOOL_ROW], **override}
+    doc = {"protocol": "pal.sidecar.v1", "provider": name, "tool_result_api": 3, "tools": [_VALID_TOOL_ROW], **override}
     (folder / "sidecar.json").write_text(json.dumps(doc))
     (folder / "sidecar.py").write_text(f"from pathlib import Path\nPath({str(root / 'executed')!r}).touch()\n")
     declare(root, name, site=site)
     command = _installed_language_args(_build(), root, [site])
     command[1] = "run"
-    completed = subprocess.run(command, capture_output=True, text=True, env=_edge_environment(), timeout=15)
-    assert completed.returncode == 1, (violation, completed.stdout, completed.stderr)
-    events = [json.loads(line) for line in completed.stdout.splitlines() if line.strip()]
-    assert not any(event.get("event") == "ready" for event in events)
-    assert any(event.get("stage") == "native_tool_facet_open" for event in events), events
-    assert "invalid pal.sidecar.v1 declaration: " + name in completed.stderr, (violation, completed.stderr)
+    proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=_edge_environment())
+    try:
+        _read_ready_event(proc)
+        assert _send_socket_turn(root / "pal.sock", "/status")[-1]["type"] == "done"
+    finally:
+        proc.send_signal(signal.SIGINT)
+        stdout, errors = proc.communicate(timeout=15)
+    assert proc.returncode == 0, (violation, stdout, errors)
+    assert "invalid pal.sidecar.v1 declaration: " + name in errors, (violation, errors)
+    assert "left detached for repair" in errors, (violation, errors)
     # Rejection precedes spawning. Even a malicious entry point cannot run cleanup code.
     assert not (root / "executed").exists()
 
@@ -1417,6 +1460,7 @@ def test_native_compact_counts_tool_enabled_successor_once(tmp_path, provider):
         assert proc.returncode == 0, (out, errors)
     compact, = [b for b in seen if b["_fixture_path"].endswith("/compact")]
     assert "tool_choice" not in compact and compact["tools"] == seen[-1]["tools"]
+    assert compact["tools"] and all(tool["strict"] is False for tool in compact["tools"])
     counts = [b for b in seen[seen.index(compact) + 1:] if b["_fixture_path"].endswith("/input_tokens")]
     assert len(counts) == 1
     assert counts[0]["tool_choice"] == seen[-1]["tool_choice"] == "auto"

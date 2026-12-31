@@ -855,7 +855,9 @@ def test_invalid_tool_rolls_back_its_attachment_while_manager_survives(interrupt
             assert (root / "sidecars/bunshin/data/bunshin/manager.sock").is_socket()
             assert _send_socket_turn(root / "pal.sock", "/status", "recovery-control")
         diagnostic, = diagnostics
-        assert "plugin notice startup handshake failed" in diagnostic and "left detached for repair" in diagnostic, diagnostic
+        assert "plugin notice initial fault:" in diagnostic and "plugin notice fault phase=" in diagnostic, diagnostic
+        assert "plugin notice initial registered" not in diagnostic
+        assert "plugin bunshin initial registered" in diagnostic
         if interrupt is None:
             assert "tool has no search rank record: read_notice" in diagnostic
         assert (root / "sidecars/bunshin/data/bunshin/bunshin.sqlite3").exists()

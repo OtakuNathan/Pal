@@ -92,8 +92,8 @@ struct Catalogue {
   }
   void commit(p::Roster roster) {
     published.emplace(transfer::move(roster));
-    status.assign("ok");
-    errors.clear();
+    status.assign(published->issues.empty() ? "ok" : "partial");
+    wire_json::replace(&errors, p::issue_list(&published->issues));
   }
 };
 struct Attempt {
@@ -188,6 +188,7 @@ inline std::optional<batch::Step> publish(lease::access::exclusive_access<Catalo
   }
   if(!candidates.empty() && (!discover || !discover(transfer::move(candidates))))
     return reject(transfer::move(catalogue), transfer::move(tx), {{"code", "plugin_registration_unavailable"}});
+  if(!roster.issues.empty()) tx->reject(p::issue_list(&roster.issues));
   catalogue->commit(transfer::move(roster));
   if(!tx->request.attach) return batch::Step{};
   return tx->order.begin(transfer::move(plan));

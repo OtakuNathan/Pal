@@ -121,7 +121,7 @@ m::MountInput mount(std::string image, std::string url) {
 }
 const std::string digest(64, 'a');
 std::uint64_t configure(m::ModelHostPort& host) {
-  m::HostEndpointFacts endpoint{"endpoint", digest, "fixture-origin"};
+  m::HostEndpointFacts endpoint{"endpoint", digest, "fixture-origin", false, false, false, {}, {}};
   endpoint.replay_policy = m::replay::Policy{{"openai_completion", "endpoint", "offline"},
                                              endpoint.replay_origin,
                                              {},
@@ -495,7 +495,7 @@ void switch_continuity_only(bool borrowed = false) {
 // Exact ordinary semantic data projection only. No provider/model host,
 // callback or tool invocation is involved.
 void ordinary_continuity_only() {
-  for(int shape = 0; shape < 4; ++shape) {
+  for(std::size_t shape = 0; shape < 4; ++shape) {
     h::TurnTable table;
     h::CutAuthority cut(h::OwnerStamp{"ordinary-private", "ordinary-cut", 1, 0, 0, 0});
     auto text = [](std::string id, ir::Role role, std::string body, std::string kind = {}) {

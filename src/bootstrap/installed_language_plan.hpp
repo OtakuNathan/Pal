@@ -39,10 +39,11 @@ inline InstalledLanguagePlan installed_language_plan(std::string root, lease::ac
   const bool require_passive = checklist::requested(desired.preferences);
   const bool explicitly_enabled_cache = read_range::any(desired.preferences.cbegin(), desired.preferences.cend(),
                                                         [](auto const* entry) { return entry->id == "cache_reminder" && entry->enabled == true; });
-  auto plugins = p::observe_roster(root, transfer::move(desired));
+  auto plugins = p::inventory(root, transfer::move(desired));
   if(auto* fault = std::get_if<p::RosterFault>(&plugins))
     return InstalledLanguageFailure{InstalledLanguageStage::plugin_roster, static_cast<int>(fault->stage), fault->system};
-  auto channels = p::observe_channel_provider_roster(root);
+  auto roster = std::get<p::Roster>(transfer::move(plugins));
+  auto channels = p::observe_channel_provider_roster(root, &roster.issues);
   if(auto* fault = std::get_if<p::RosterFault>(&channels))
     return InstalledLanguageFailure{InstalledLanguageStage::channel_roster, static_cast<int>(fault->stage), fault->system};
   std::vector<PythonProviderRegistration> channel_ports;
@@ -50,21 +51,33 @@ inline InstalledLanguagePlan installed_language_plan(std::string root, lease::ac
     if(declaration.enabled && !declaration.channel_types.empty())
       channel_ports.push_back({std::exchange(declaration.id, {}), std::exchange(declaration.version, {}), std::exchange(declaration.native_module, {}),
                                transfer::move(declaration).channel_types});
-  auto roster = std::get<p::Roster>(transfer::move(plugins));
   auto passive = checklist::installed(roster.rows, require_passive);
-  if(!passive) return InstalledLanguageFailure{InstalledLanguageStage::passive_declaration};
+  auto report = [out = &roster.issues](std::string id) {
+    auto path = "plugins/_builtin/" + id;
+    if(std::ranges::find(*out, path, &p::Issue::location) == out->end())
+      out->push_back({transfer::move(path), {p::RosterStage::declaration, p::Source::first_party, transfer::move(id)}});
+  };
+  if(!passive) report("checklist");
+  bool invalid_cache = false;
   auto cache = CacheControlMount::absent;
   constexpr std::array<std::string_view, 3> required_ports{"core:control", "llm:llm", "llm:settings"};
   for(auto row = roster.rows.cbegin(); row != roster.rows.cend(); ++row) {
     auto const* declaration = &row->manifest;
-    if(!row->enabled || row->removal_pending || (declaration->id != "cache_reminder" && declaration->module != "cache_reminder")) continue;
-    if(declaration->source != p::Source::first_party || declaration->id != "cache_reminder" || declaration->module != "cache_reminder" ||
-       declaration->version != "1.0.0" || !declaration->requires_plugins.empty() || !std::ranges::is_permutation(declaration->requires_ports, required_ports) ||
-       !declaration->channel_types.empty() || declaration->native_memory || cache != CacheControlMount::absent)
-      return InstalledLanguageFailure{InstalledLanguageStage::cache_declaration};
+    if(declaration->source != p::Source::first_party || !row->enabled || row->removal_pending ||
+       (declaration->id != "cache_reminder" && declaration->module != "cache_reminder"))
+      continue;
+    if(declaration->id != "cache_reminder" || declaration->module != "cache_reminder" || declaration->version != "1.0.0" ||
+       !declaration->requires_plugins.empty() || !std::ranges::is_permutation(declaration->requires_ports, required_ports) ||
+       !declaration->channel_types.empty() || declaration->native_memory || cache != CacheControlMount::absent) {
+      invalid_cache = true;
+      break;
+    }
     cache = CacheControlMount::configured;
   }
-  if(explicitly_enabled_cache && cache == CacheControlMount::absent) return InstalledLanguageFailure{InstalledLanguageStage::cache_declaration};
+  if(invalid_cache || (explicitly_enabled_cache && cache == CacheControlMount::absent)) {
+    report("cache_reminder");
+    cache = CacheControlMount::absent;
+  }
   auto memory_declarations = review_declarations(&roster);
   if(auto* failure = std::get_if<InstalledLanguageFailure>(&memory_declarations)) return *failure;
   auto memory_ports = std::get<std::vector<ReviewProviderRegistration>>(transfer::move(memory_declarations));
@@ -95,6 +108,7 @@ inline InstalledLanguagePlan installed_language_plan(std::string root, lease::ac
     auto* fault = std::get_if<memory::l3_inventory::Fault>(&committed);
     return InstalledLanguageFailure{InstalledLanguageStage::memory_binding, fault ? static_cast<int>(fault->stage) : -1, fault ? fault->system : 0};
   }
-  return InstalledLanguageReady{transfer::move(result), {{declared_passive_roster(*passive)}, cache, transfer::move(roster)}, transfer::move(tool_ports)};
+  return InstalledLanguageReady{
+      transfer::move(result), {{declared_passive_roster(passive.value_or(false))}, cache, transfer::move(roster)}, transfer::move(tool_ports)};
 }
 }

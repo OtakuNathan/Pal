@@ -194,6 +194,15 @@ Check actual worker overlap separately before claiming a speedup.
    Attach an eligible enabled provider explicitly. Late tools must be
    indirect. A community package, a new resident role or a changed direct
    schema cannot use this path to acquire registration privileges.
+   For a partial scan, inspect scan_errors and list_plugins. Unknown Plugin
+   identifies a damaged package by location. Use the exact listed name
+   with inspect_plugin. Repair the original files before requesting reload
+   of a previously granted community observer or a configured Channel whose
+   provider.toml was unreadable at startup. For that Channel use
+   manage_plugin(name="@channel/providers/<id>", operation="reload") with
+   the exact listed location. A location grants no access. Once registered,
+   inspect the provider by ID and verify each endpoint and any granted tools.
+   Check disk_error separately from the active generation and available.
 4. Wait for the lifecycle receipt. If busy, defer. Check withdrawal,
    dependent suspension, cleanup and replacement separately. Old receipts
    can delay release. Failed import can leave the plugin detached. Fix
@@ -472,6 +481,13 @@ unloaded; some of its data has explicit refresh paths. Optional modules such as
 skill, checklist, proactive, artifact, Bunshin, MCP, LSP, sqlite_vec_l3,
 and web integrations belong to plugins. Check actual availability before use.
 
+Resident readiness guarantees the local recovery socket. Optional plugins
+can still be starting. Check the live attachment and endpoint status before
+using them. Inspect load errors and blocked dependencies, fix the affected
+package, then attach or reload it explicitly. A faulted device stays isolated
+until repaired. Verify the fresh generation and its capabilities. An enhanced
+Shell fault keeps its tool group reserved until explicit detachment.
+
 | Surface | Change and activation | Verification / limits |
 | --- | --- | --- |
 | Resident Python implementation, shared contracts, core system prompt | Update the actual installed source/package, test, and hand off a full host restart. | Hot-loading a plugin does not reload its resident dependencies. Reconnect and verify after the external restart. |
@@ -481,7 +497,7 @@ and web integrations belong to plugins. Check actual availability before use.
 | Existing plugin source | `manage_plugin operation=reload` replaces an enabled plugin's generation in one call; inspect declared reload_modules and ownership. `manage_plugin operation=attach` preserves an already loaded instance. | Check load errors, attached state and the affected capabilities; dependencies may be suspended/reloaded. Do not promise zero interruption. |
 | New plugin / manifest changes | `rescan_plugins` discovers metadata; use `manage_plugin operation=attach` for a new enabled plugin, or `manage_plugin operation=reload` to replace an existing loaded plugin. `manage_plugin operation=enable` enables and attaches a disabled plugin. | Rescan alone does not reload existing code. Attach preserves an already loaded instance. Verify discovery, lifecycle result, and a representative operation. |
 | Online package installation | Prefer `install_package`; it briefly waits, then reports completion-notice availability. Use `inspect_package_status` only when no notice is available or diagnostics are needed; `prepare_package` repairs dependencies. The installer coordinates the relevant lifecycle owner. | Inspect both preparation and activation results. Preserve intentionally inactive state and avoid another attach/reload if installation already performed it. |
-| New/removed channel provider plugin | `rescan_plugins` discovers packages; `manage_plugin operation=attach` activates an enabled package. Use `manage_plugin operation=enable`/`manage_plugin operation=disable` for plugin settings. | Inspect scan/load errors, provider mapping, endpoint health/auth/backlog. A provider without configured usable endpoint rows is not a working channel. |
+| Channel provider package | Check registration with `list_plugins`. Attach an enabled registered provider with `manage_plugin operation=attach`. For a damaged startup declaration follow the location-based repair procedure above. | Inspect scan/load errors, provider mapping, endpoint health/auth/backlog. A provider without configured usable endpoint rows is not a working channel. |
 | Existing channel provider code/manifest/resources | `manage_plugin operation=reload` explicitly stops transports, unloads code, loads and reattaches that provider. | Failure leaves code unloaded and capabilities withdrawn while hubs retain queued delivery; fix and retry. Do not promise automatic rollback to the old generation. |
 | One channel connection or authorization | `manage_channel_endpoint(operation=restart)` rebuilds the connection without code reload. Use manage_channel_endpoint for enable/disable/attach/detach and the endpoint auth tool for credentials. | Inspect endpoint state, authorization, health and backlog. The recovery socket has a resident boundary. |
 | MCP server configuration | Edit TOML/JSON under `plugins/mcp/`, then `rescan_mcp_servers`; use manage_mcp_server(operation=attach|detach) for configured server connections. | Rescan reconnects changed enabled server configurations and updates tool discovery. Use inspect_mcp_state for manager health, list_mcp_servers for discovery, and read_mcp_server(name=...) for one server's state. Editing manager implementation requires plugin reload. |
@@ -694,15 +710,20 @@ It receives a private root. Subscribe in start(scope) with
 scope.subscribe_core_events and defer cleanup through scope.defer.
 subscribed_events documents the topics. Test initial runtime.snapshot,
 turn.start, turn.end, resync and detach. Hardware and network work runs
-on the plugin's own loop. Grant emotion.renderers.v1 separately when
-publishing a renderer. Keep _pal_native_resident out of the process.
+on the plugin's own loop. An observer normally needs no ports. To publish
+an emotion renderer, declare requires_ports = ["emotion:emotion"], list
+"emotion" once in requires_plugins and grant emotion.renderers.v1 separately.
+The observer interface has no Channel port. Keep _pal_native_resident out
+of the process.
 
 ## Native tool provider
 
 A device with post_events=origin.v1 sends asynchronous tool receipts on its
 own Portal connection. Bind the opaque invocation origin. Keep the claim
 until settlement and preserve each item's budget and acknowledgement.
-Trusted notices use notice.v1. Supply a public summary for a card and keep
+Trusted notices use notice.v1. Workflow services require notice.v2 for
+tagged memory proposals. Update both the descriptor and the process when
+changing this interface. Supply a public summary for a card and keep
 private tokens out of it. A confirmed delivery can enter the matching
 conversation without waking the model. Public observations are a separate,
 loss-tolerant subscription. See docs/native_sidecar_migration.md.
@@ -1833,7 +1854,7 @@ Before calling a channel provider done:
 3. Compile provider source with `python -m py_compile`.
 4. Test provider loading in isolation or with a temporary runtime root first.
 5. Add or preview the `channel_endpoints` row for the provider's endpoint type.
-6. For a new provider use `rescan_plugins` then `manage_plugin operation=attach`; for in-place code changes use `manage_plugin operation=reload`. Skip a duplicate load if package installation already performed it. Check load errors and the operation result; do not restart the Pal service.
+6. Check the package activation receipt and `list_plugins`. Use `manage_plugin operation=attach` for an enabled registered provider and `operation=reload` for in-place changes. After fixing a damaged startup manifest, reload the exact listed `@channel/providers/<id>` location once, then use the provider ID. A scan alone cannot create an endpoint or grant tools. Skip a duplicate load if installation already activated the package. During an active turn, do not restart the Pal service. Leave host upgrades to the external operator.
 7. Verify `list_channel_endpoints` shows `provider_id`.
 8. Use `inspect_channel_endpoint` for the selected endpoint's lifecycle, authentication, connection health and backlog in one response; inspect partial/unavailable diagnostics rather than treating missing fields as healthy.
 9. Dogfood through the real channel if safe; for socket, send `/control` before sending LLM-consuming messages.

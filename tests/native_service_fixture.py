@@ -14,7 +14,7 @@ import time
 import pytest
 
 from pal.foundation.sidecar import pack_sidecar_message, read_sidecar_message_sync
-from tests.isolated_demo.developer.test_native_active_tools import _read_ready_event
+from tests.isolated_demo.developer.test_native_active_tools import _read_ready_event, wait_for_initial_devices
 from tests.isolated_demo.developer.test_native_bundle_deployment import _seed
 
 
@@ -111,7 +111,7 @@ class ServiceDiagnostics:
 def installed_services(root, url, *plugins, restart=False, management=False, execution=False, shell_execution=False,
                        memory=False, public_cli=False, package_fixture=None, channel_fixture=None, endpoint_fixture=None,
                        passive_plugins=(), observation_plugins=None, role_models=False, host_plan=None, state_fixture=None, ready_event=None, closed_event=None, memcheck_dir=None, diagnostics=None,
-                       expected_unresolved_effects=None, live_diagnostics=None):
+                       expected_unresolved_effects=None, live_diagnostics=None, wait_devices=True):
     location = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
     if not location:
         pytest.skip("requires an isolated installation")
@@ -262,6 +262,8 @@ def installed_services(root, url, *plugins, restart=False, management=False, exe
                 ready_event.update(event)
             if live_diagnostics is not None:
                 live_diagnostics.bind(proc, log)
+            if wait_devices:
+                wait_for_initial_devices(proc, log, 90 if memcheck_dir else 20)
             yield proc
             if memcheck_dir is not None:
                 images = mapped_images(proc.pid)

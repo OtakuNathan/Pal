@@ -1,6 +1,6 @@
 #pragma once
 #include "local_resident_text.hpp"
-#include "review_provider.hpp"
+#include "workflow_review.hpp"
 #include "loop_work.hpp"
 
 namespace pal::native_v1::bootstrap {
@@ -23,9 +23,9 @@ using Port = loop_work::Port<OpenResult>;
 }
 using CommitDone = std::function<void(CommitReply)>;
 Enqueue run_authorized_commit(loop_work::QueuePort, review_work::Port, std::string root, std::string batch, port::Owner<ReviewProviderOperation>,
-                              port::Owner<ReviewSourceOperation>, CommitDone) noexcept;
+                              WorkflowReview, CommitDone) noexcept;
 // The explicit human control sends one owning route and exact batch
 // selection to the Memory Review owner. No model/tool caller has this port.
 Enqueue run_memory_review(loop_work::QueuePort, review_work::Port, std::string root, ReviewRequest, channel::UserRoute, port::Owner<ReviewProviderOperation>,
-                          port::Owner<ReviewSourceOperation>, LocalReviewDone) noexcept;
+                          WorkflowReview, LocalReviewDone) noexcept;
 }

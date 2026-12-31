@@ -63,6 +63,13 @@ int main() {
   assert(wide_batch.code == Code::ok && wide_batch.requests.find("123456789012345678901234567890") != std::string::npos);
   assert(wide_batch.requires_source_validation && wide_batch.source_refs == std::vector<std::string>({"fact:a", "fact:b"}));
   assert(request_batch(accepted.state, "other").code == Code::malformed);
+  for(auto source : {R"({"source_kind":"bunshin"})", R"({"source_kind":"alternate","workflow_id":"w","source_dependencies":{}})"}) {
+    auto unbound = create("batch", "provider", source, R"({"endpoint_id":"local","reply_target":{}})",
+                          R"([{"kind":"fact","task_id":"candidate","title":"one","summary":"body","source_excerpt":"source"}])", false);
+    assert(unbound.code == Code::ok);
+    auto chosen = apply(unbound.state, {"1", "accept", "c1", ""});
+    assert(chosen.code == Code::ok && request_batch(chosen.state, "").code == Code::refused);
+  }
   auto wide_authorized = submit(accepted.state, {"2", "submit", "", ""}, 1, wide_batch.digest);
   auto wide_finished = finish(wide_authorized.state, R"(["ref"])", R"({"metadata":{"n":123456789012345678901234567890}})");
   assert(wide_finished.code == Code::ok);
@@ -124,8 +131,8 @@ int main() {
   auto resumed = decode(resume(completed.state, R"({"endpoint_id":"local","reply_target":{"session_id":"new"}})").state);
   assert(resumed && resumed->phase == S::Completed && resumed->revision == 9);
 
-  auto skipped = apply(initial.state, {"1", "skip", "c1", ""});
-  skipped = apply(skipped.state, {"2", "skip", "c2", ""});
+  auto first_skip = apply(initial.state, {"1", "skip", "c1", ""});
+  auto skipped = apply(first_skip.state, {"2", "skip", "c2", ""});
   auto empty = decode(submit(skipped.state, {"3", "submit", "", ""}, 0, "").state);
   assert(empty && empty->phase == S::Completed && empty->revision == 5);
   assert(empty->value.at("result").at("skipped") == 2);

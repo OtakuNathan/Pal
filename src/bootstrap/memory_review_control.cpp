@@ -27,7 +27,7 @@ struct OpenJob {
   ReviewRequest request;
   channel::UserRoute route;
   port::Owner<ReviewProviderOperation> provider;
-  port::Owner<ReviewSourceOperation> source;
+  WorkflowReview source;
   bool commit_only = false;
 };
 OpenResult absent(std::string batch) { return {OpenCode::ok, batch.empty() ? "No pending memory proposals." : "Memory review batch not found."}; }
@@ -126,12 +126,10 @@ OpenResult open_review(OpenJob job) {
       return c::FacetReply{c::FacetCode::unavailable, {}, {}, {}, {}, "Memory review provider receipt unavailable."};
     }
     if(request.kind == c::FacetKind::validate_source) {
-      // A stored source cannot select an arbitrary producer/module. Only
-      // the cold-admitted Bunshin verifier may observe this exact kind.
       auto source = s::source_record(request.source);
-      if(!job->source || !source || source->policy.value("source_kind", Json()) != "bunshin")
+      if(!job->source.proof || !source || !job->source.owns(&source->policy))
         return c::FacetReply{c::FacetCode::refused, {}, {}, {}, {}, "Memory proposal source verification unavailable."};
-      auto result = job->source->invoke(std::exchange(request.source, {}));
+      auto result = job->source.proof->invoke(std::exchange(request.source, {}));
       return c::FacetReply{result.code, {}, {}, {}, {}, transfer::move(result).diagnostic};
     }
     const bool commit = request.kind == c::FacetKind::commit;
@@ -181,9 +179,7 @@ OpenResult open_review(OpenJob job) {
   if(job.request.stage && std::holds_alternative<TaskProposal>(*job.request.stage)) {
     auto proposal = std::get<TaskProposal>(std::exchange(*job.request.stage, {}));
     auto source = s::parsed(proposal.source);
-    if(proposal.batch != command.batch || stage_provider.empty() || !source || !source->is_object() || source->value("source_kind", Json{}) != "bunshin" ||
-       !s::field(&*source, "source_dependencies", Json::value_t::object) || !s::field(&*source, "task_id", Json::value_t::string) ||
-       !s::field(&*source, "workflow_id", Json::value_t::string) || source->at("task_id") == "" || source->at("workflow_id") == "")
+    if(proposal.batch != command.batch || stage_provider.empty() || !source || !job.source.admits(proposal.batch, &*source))
       return {OpenCode::malformed, "Task memory proposal source unavailable."};
     command.provider.assign(transfer::move(stage_provider));
     command.candidates.assign(std::exchange(proposal.candidates, {}));
@@ -368,7 +364,7 @@ Enqueue enqueue(loop_work::QueuePort queue, review_work::Port port, OpenJob job,
 }
 }
 Enqueue run_authorized_commit(loop_work::QueuePort queue, review_work::Port port, std::string root, std::string batch,
-                              port::Owner<ReviewProviderOperation> provider, port::Owner<ReviewSourceOperation> source, CommitDone done) noexcept {
+                              port::Owner<ReviewProviderOperation> provider, WorkflowReview source, CommitDone done) noexcept {
   auto now = dialogue_timestamp();
   if(!now || !done || root.empty() || batch.empty() || batch.size() > 256 || batch.find('\0') != batch.npos) return Enqueue::invalid;
   return enqueue(transfer::move(queue), transfer::move(port),
@@ -385,7 +381,7 @@ Enqueue run_authorized_commit(loop_work::QueuePort queue, review_work::Port port
                  });
 }
 Enqueue run_memory_review(loop_work::QueuePort queue, review_work::Port port, std::string root, ReviewRequest request, channel::UserRoute route,
-                          port::Owner<ReviewProviderOperation> provider, port::Owner<ReviewSourceOperation> source, LocalReviewDone done) noexcept {
+                          port::Owner<ReviewProviderOperation> provider, WorkflowReview source, LocalReviewDone done) noexcept {
   auto now = dialogue_timestamp();
   if(!now || !done || root.empty() || request.batch.size() > 256 || request.batch.find('\0') != request.batch.npos ||
      (request.action && request.batch.empty()) || (request.stage && (request.action || request.batch.empty())))

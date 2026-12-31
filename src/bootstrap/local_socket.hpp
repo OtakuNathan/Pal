@@ -2,6 +2,7 @@
 #include "human_interjection.hpp"
 #include "../include/pal_native/port.hpp"
 #include "plugin_change.hpp"
+#include "sidecar_once.hpp"
 #include "dialogue_host.hpp"
 #include "task_event.hpp"
 #include "../persistence/background_inbox.hpp"
@@ -84,18 +85,23 @@ struct InterjectionBatch {
   std::vector<std::function<void(InterjectionBatch*)>> commits{};
   std::vector<LocalDeliveryAdmission> receipts{};
   bool accepts(InterjectionKey const* key, std::size_t bytes) const noexcept {
-    if (keys.size()>=64 || bytes>room) return false;
-    return allowed.empty() || (keys.size()<allowed.size() && allowed[keys.size()]==*key);
+    if(keys.size() >= 64 || bytes > room) return false;
+    return allowed.empty() || (keys.size() < allowed.size() && allowed[keys.size()] == *key);
   }
-  void append(InterjectionKey key,std::string text) {
-    room-=text.size();
+  void append(InterjectionKey key, std::string text) {
+    room -= text.size();
     keys.emplace_back(transfer::move(key));
     texts.emplace_back(transfer::move(text));
   }
 };
+using OpeningDone = sidecar_host::Once<bool>;
+using FenceDone = sidecar_host::Once<IngressFence>;
 class HumanPhysicalTransport {
   using Self = HumanPhysicalTransport;
   struct Operations {
+    void (*cancel_open)(Self*) noexcept;
+    void (*request_fence)(Self*, bool, FenceDone) noexcept;
+    bool (*prepare)(Self*, std::string, OpeningDone) noexcept;
     bool (*start)(Self*, std::string, std::optional<std::string>) noexcept;
     ChannelCapabilities (*capabilities)(Self const*) noexcept;
     bool (*ready)(Self const*) noexcept;
@@ -104,7 +110,7 @@ class HumanPhysicalTransport {
     IngressFence (*fence)(Self*, bool) noexcept;
     bool (*reserved)(Self const*) noexcept;
     std::size_t (*buffered_messages)(Self const*) noexcept;
-    void (*interject)(Self*,InterjectionBatch*,std::size_t) noexcept;
+    void (*interject)(Self*, InterjectionBatch*, std::size_t) noexcept;
     LocalSocketInput (*take)(Self*) noexcept;
     std::optional<LocalImmediateRequest> (*take_immediate)(Self*, bool, bool, HumanImmediateResolver) noexcept;
     LocalDeliveryAdmission (*deliver)(Self*, HumanReplyRoute, std::string, channel::HumanFrames) noexcept;
@@ -136,7 +142,21 @@ class HumanPhysicalTransport {
   ~HumanPhysicalTransport() = default;
   template <class Box> static consteval Operations bind() {
     using Impl = typename Box::Target;
-    return {.start = Box::template method<&Impl::start>(),
+    return {.cancel_open =
+                [](Self* self) noexcept {
+                  if constexpr(requires { &Impl::cancel_open; }) Box::get(self)->cancel_open();
+                },
+            .request_fence =
+                [](Self* self, bool pause, FenceDone done) noexcept {
+                  if constexpr(requires { &Impl::request_fence; }) Box::get(self)->request_fence(pause, transfer::move(done));
+                  else done(Box::get(self)->fence(pause));
+                },
+            .prepare =
+                [](Self* self, std::string root, OpeningDone done) noexcept {
+                  if constexpr(requires { &Impl::prepare_open; }) return Box::get(self)->prepare_open(transfer::move(root), transfer::move(done));
+                  else return false;
+                },
+            .start = Box::template method<&Impl::start>(),
             .capabilities = Box::template method<&Impl::capabilities>(),
             .ready = Box::template method<&Impl::ready>(),
             .failed = Box::template method<&Impl::failed>(),
@@ -172,17 +192,18 @@ class HumanPhysicalTransport {
 public:
   HumanPhysicalTransport(HumanPhysicalTransport const&) = delete;
   HumanPhysicalTransport& operator=(HumanPhysicalTransport const&) = delete;
+  void cancel_open() noexcept { ops_->cancel_open(this); }
+  void request_fence(bool pause, FenceDone done) noexcept { ops_->request_fence(this, pause, transfer::move(done)); }
+  bool prepare(std::string root, OpeningDone done) noexcept { return ops_->prepare(this, transfer::move(root), transfer::move(done)); }
   bool start(std::string root, std::optional<std::string> binding) noexcept { return ops_->start(this, transfer::move(root), transfer::move(binding)); }
   ChannelCapabilities capabilities() const noexcept { return ops_->capabilities(this); }
   bool ready() const noexcept { return ops_->ready(this); }
-  bool failed() const noexcept {return ops_->failed(this);}
+  bool failed() const noexcept { return ops_->failed(this); }
   std::string auth_fields() noexcept { return ops_->auth_fields(this); }
   IngressFence fence(bool pause) noexcept { return ops_->fence(this, transfer::move(pause)); }
   bool reserved() const noexcept { return ops_->reserved(this); }
   std::size_t buffered_messages() const noexcept { return ops_->buffered_messages(this); }
-  void interject(InterjectionBatch* batch, std::size_t credits) noexcept {
-    ops_->interject(this,batch,credits);
-  }
+  void interject(InterjectionBatch* batch, std::size_t credits) noexcept { ops_->interject(this, batch, credits); }
   LocalSocketInput take() noexcept { return ops_->take(this); }
   std::optional<LocalImmediateRequest> take_immediate(bool interrupt, bool side, HumanImmediateResolver resolver) noexcept {
     return ops_->take_immediate(this, transfer::move(interrupt), transfer::move(side), transfer::move(resolver));
@@ -233,12 +254,15 @@ struct ChannelGeneration {
   bool operator==(ChannelGeneration other) const noexcept { return matches(other.first_ticket); }
 };
 enum class ChannelRelease { released, busy, stale, unsupported, failed };
+using Released = sidecar_host::Once<ChannelRelease>;
 class ExternalChannelFactoryPort {
   using Self = ExternalChannelFactoryPort;
   struct Operations {
     port::Owner<HumanPhysicalTransport> (*create)(Self*, uv_loop_s*, channel::ExternalChannelDeclaration, std::uint64_t) noexcept;
     std::optional<ChannelGeneration> (*generation)(Self const*, std::string) noexcept;
+    bool (*admit)(Self*, std::vector<channel::ExternalChannelKind>) noexcept;
     bool (*refresh_menu)(Self*, channel::CommandMenu) noexcept;
+    void (*release_async)(Self*, uv_loop_t*, std::string, ChannelGeneration, Released) noexcept;
     ChannelRelease (*release)(Self*, std::string, ChannelGeneration) noexcept;
     bool (*retire)(Self*, bool) noexcept;
     void (*destroy)(Self*) noexcept;
@@ -252,7 +276,18 @@ class ExternalChannelFactoryPort {
     using Impl = typename Box::Target;
     return {.create = Box::template method<&Impl::create>(),
             .generation = Box::template method<&Impl::generation>(),
+            .admit =
+                [](Self* self, std::vector<channel::ExternalChannelKind> kinds) noexcept {
+                  if constexpr(requires { &Impl::admit; }) return Box::get(self)->admit(transfer::move(kinds));
+                  else return false;
+                },
             .refresh_menu = Box::template method<&Impl::refresh_menu>(),
+            .release_async =
+                [](Self* self, uv_loop_t* loop, std::string id, ChannelGeneration expected, Released done) noexcept {
+                  if constexpr(requires { &Impl::release_async; })
+                    Box::get(self)->release_async(loop, transfer::move(id), transfer::move(expected), transfer::move(done));
+                  else done(Box::get(self)->release(transfer::move(id), transfer::move(expected)));
+                },
             .release = Box::template method<&Impl::release>(),
             .retire = Box::template method<&Impl::retire>(),
             .destroy = Box::destroy};
@@ -265,17 +300,24 @@ public:
     return ops_->create(this, transfer::move(loop), transfer::move(declaration), transfer::move(scope_prefix));
   }
   std::optional<ChannelGeneration> generation(std::string provider) const noexcept { return ops_->generation(this, transfer::move(provider)); }
+  bool admit(std::vector<channel::ExternalChannelKind> kinds) noexcept { return ops_->admit(this, transfer::move(kinds)); }
   bool refresh_menu(channel::CommandMenu menu) noexcept { return ops_->refresh_menu(this, transfer::move(menu)); }
+  void release_async(uv_loop_t* loop, std::string id, ChannelGeneration generation, Released done) noexcept {
+    ops_->release_async(this, loop, transfer::move(id), transfer::move(generation), transfer::move(done));
+  }
   ChannelRelease release(std::string provider, ChannelGeneration generation) noexcept {
     return ops_->release(this, transfer::move(provider), transfer::move(generation));
   }
   // Finalize on the owner loop only after the physical joins.
   bool retire(bool all_joined) noexcept { return ops_->retire(this, transfer::move(all_joined)); }
 };
+using ChannelValidation = std::function<std::optional<std::string>(channel::ExternalChannelKind)>;
 struct ExternalChannelFactory {
   std::vector<channel::ExternalChannelKind> kinds;
   port::Owner<ExternalChannelFactoryPort> port;
   channel::ExternalProviderSource source = channel::ExternalProviderSource::declared_manifest;
+  ChannelValidation validate{};
+  std::map<std::string, std::string> refused{};
 };
 class LocalFramedSocket;
 class LocalHumanSocket final {
@@ -304,10 +346,11 @@ public:
   }
 
   [[nodiscard]] bool refresh_menu(channel::CommandMenu) noexcept;
+  [[nodiscard]] std::optional<std::string> admit_provider(ChannelAdmission);
   void change_provider(std::string, ToolPluginAction, PluginChangeDone);
   [[nodiscard]] std::string auth_fields(std::string) const;
   void change_endpoint(std::string, ToolPluginAction, PluginChangeDone);
-  [[nodiscard]] bool poll_provider_change();
+  void poll_provider_change();
   [[nodiscard]] channel::HubReceipt lifecycle() const noexcept;
   [[nodiscard]] channel::HubDirectoryView hub_view() const;
   [[nodiscard]] LocalSocketInput take();
@@ -335,6 +378,7 @@ public:
   [[nodiscard]] std::optional<LocalDeliveryReceipt> take_delivery();
   using ActiveAdmission = std::variant<channel::MessageAdmission, LocalDeliveryAdmission>;
   [[nodiscard]] ActiveAdmission active_message(channel::ActiveMessage message, std::optional<HumanReplyRoute> origin);
+  [[nodiscard]] std::optional<ToolPluginReceipt> initial_provider(std::string id) const;
   [[nodiscard]] channel::HubObservation channel_inventory(std::string detail) const;
   [[nodiscard]] channel::TaskDestinations task_destinations(bool include_unbound) const noexcept;
   [[nodiscard]] LocalDeliveryAdmission task_notice(channel::UserRoute, std::string delivery_id, TaskContent content) noexcept;

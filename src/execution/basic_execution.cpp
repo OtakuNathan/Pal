@@ -1,3 +1,4 @@
+#include "pal_native/utf8_validate.hpp"
 #include "pal_native/loop_commands.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include <utility>
@@ -16,6 +17,7 @@ namespace logical = execution::logical;
 namespace read = execution::file_read;
 namespace mutate = execution::file_mutation;
 namespace rw = execution::read_window;
+inline constexpr std::size_t read_width = 4;
 namespace plan = execution::file_text;
 namespace cancel = execution::file_cancellation;
 using execution::file_buffer::view;
@@ -305,7 +307,7 @@ class Basic final {
     }
     if(input.source_hints.empty() || input.source_hints == "[]") return consume_read(id, transfer::move(first).request, {});
     auto hints = Json::parse(input.source_hints, nullptr, false);
-    if(!hints.is_array() || hints.size() > 3) return consume_read(id, transfer::move(first).request, {});
+    if(!hints.is_array() || hints.size() >= read_width) return consume_read(id, transfer::move(first).request, {});
     std::vector<Lookahead::Slot> slots;
     slots.push_back(transfer::move(first));
     for(auto hint = hints.begin(); hint != hints.end(); ++hint) {
@@ -492,6 +494,36 @@ public:
 }
 }
 namespace pal::native_v1::bootstrap {
+static ir::Json file_activity(execution::ActivityResult result) {
+  auto facts = ir::Json::object();
+  if(auto p = result->structured->find("patch"); p != result->structured->end() && p->is_string()) {
+    std::string_view patch = p->get_ref<std::string const&>();
+    auto end = utf8::prefix_end(patch, 16384);
+    wire_json::put(&facts, "patch", patch.substr(0, end));
+    wire_json::put(&facts, "patch_truncated", end < patch.size());
+  }
+  return facts;
+}
+static ir::Json shell_activity(execution::ActivityResult result) {
+  auto facts = ir::Json::object();
+  auto status = result->structured->find("status"), session = result->structured->find("session_id");
+  if(status != result->structured->end() && (*status == "running" || *status == "terminating") && session != result->structured->end() &&
+     session->is_number_integer()) {
+    wire_json::put(&facts, "background", true);
+    wire_json::put(&facts, "session_id", *session);
+  }
+  return facts;
+}
+FacetPolicies execution_policies(ExecutionSurface surface) {
+  using enum execution::Mode;
+  FacetPolicies rules;
+  rules.emplace("run_shell", FacetPolicy{"op_exec_shell", direct, 1, "max_output_chars", execution::shell_inline_chars, false, shell_activity});
+  rules.emplace("edit_file", FacetPolicy{.canonical = "op_file_edit", .mode = direct, .activity = file_activity});
+  rules.emplace("write_file", FacetPolicy{.canonical = "op_file_write", .mode = direct, .activity = file_activity});
+  if(surface != ExecutionSurface::basic) rules.emplace("read_shell_session", FacetPolicy{"op_exec_session_read", indirect, 1, {}, 0, true});
+  else rules.emplace("read_file", FacetPolicy{"op_file_read", direct, basic_tools::read_width});
+  return rules;
+}
 std::set<std::string> execution_delegates() { return {"read_file", "edit_file", "write_file"}; }
 port::Owner<BuiltinService> make_execution_service(sidecar_host::Loop loop, std::string root) noexcept {
   return port::make<BuiltinService, basic_tools::Basic>(transfer::move(loop), transfer::move(root));

@@ -51,7 +51,7 @@ struct NativeToolExecutionHost::Management {
     // Registry revisions can change while the plugin remains attached.
     std::uint64_t mount_generation{};
     std::optional<DiscoveredService> discovered{};
-    std::string community_version{};
+    std::string community_version{}, load_error{}, repaired_version{};
   };
   struct Transaction {
     Transaction() : batch{}, management{}, retirement{}, attachment{} {}
@@ -66,7 +66,8 @@ struct NativeToolExecutionHost::Management {
     std::vector<Frame> path{};
     std::uint64_t correlation{};
     bool changed = false, unloaded = false, enabling = false;
-    bool write_unknown = false, reconciliation_only = false, refresh = false;
+    std::string verified_version{};
+    bool write_unknown = false, reconciliation_only = false, refresh = false, replacing = false;
     std::string error{};
     pm::Owner management;
     pr::Owner retirement;
@@ -75,6 +76,7 @@ struct NativeToolExecutionHost::Management {
     std::optional<pr::Step> retiring{};
 
     std::optional<ToolFacetManifest> staged{};
+    bool first_publication{};
     std::uint64_t candidate{};
     std::optional<std::uint64_t> switch_ticket{};
     bool idle_confirmed = false;
@@ -130,6 +132,10 @@ struct NativeToolExecutionHost::Management {
     std::map<std::string, Registration> entries;
     std::uint64_t issued;
     std::optional<Transaction> current;
+    std::set<std::string> pending, preparing, prepared, cancelling, opening;
+    std::map<std::string, std::function<bool()>> faults;
+    std::set<std::string> reported;
+
     std::string replacement_job{}, replacement_id{};
     std::string database{};
     std::map<std::string, Transaction> unconfirmed{};
@@ -180,7 +186,7 @@ struct NativeToolExecutionHost::Management {
     auto* tx = &*state->current;
     auto generation = state->host->generation();
     auto* entry = &state->entries.find(tx->target)->second;
-    auto prefix = entry->community_version.empty() ? "pal.plugins_builtin." : "pal.community.";
+    auto prefix = entry->source == pm::Source::third_party ? "pal.community." : "pal.plugins_builtin.";
     auto result =
         state->host->submit_binding(ToolBindingProbe{generation, prefix + tx->target + ".native_tools"},
                                     [port = continuation, generation](ToolBindingOutcome result) { port->idle_proof(generation, transfer::move(result)); });
@@ -208,7 +214,7 @@ struct NativeToolExecutionHost::Management {
     if(!timer || uv_timer_init(loop, timer.get())) return false;
     std::unique_ptr<Clock, Clock::Close> pending(timer.release());
     uv_unref(interop::uv_handle(static_cast<uv_timer_t*>(pending.get())));
-    if(uv_timer_start(pending.get(), Clock::fire, 250, 250)) return false;
+    if(uv_timer_start(pending.get(), Clock::fire, 0, 250)) return false;
     lease::access::make_rw(state->clock).assign(transfer::move(pending));
     return true;
   }
@@ -236,35 +242,112 @@ struct NativeToolExecutionHost::Management {
   PluginMemberships snapshot() const;
   std::vector<std::string> detached() const;
   void release_continuation() const { state->host->release_continuation(); }
-  void recovered(std::string id, ToolPluginReceipt receipt) const {
-    namespace service = config::plugin_service;
+  void startup_done(std::string id, ToolBindingOutcome result) const {
+    if(!state->preparing.erase(id) || state->cancelling.contains(id)) return;
+    auto* entry = &state->entries.at(id);
+    if(auto* error = std::get_if<std::string>(&result)) {
+      entry->load_error.assign(*error);
+      stdio::line(stderr, {"plugin ", id.c_str(), " initial fault: ", error->c_str()});
+    } else state->prepared.insert(id);
+    progress();
+  }
+  void published_initial(std::string id, ToolPluginReceipt result) const {
+    if(!result.ok) state->entries.at(id).load_error.assign(result.diagnostic);
+    stdio::line(stderr, {"plugin ", id.c_str(), result.ok ? " initial registered" : " initial fault: ", result.diagnostic.c_str()});
+    progress();
+  }
+  void withdrawn_fault(std::string id, ToolPluginReceipt result) const {
+    if(state->groups.contains(id)) state->failed_withdrawals.insert(id);
+    if(result.ok) stdio::line(stderr, {"plugin ", id.c_str(), " routes withdrawn; explicit attach required"});
+    else stdio::line(stderr, {"plugin ", id.c_str(), " route withdrawal failed: ", result.diagnostic.c_str()});
+    state->entries.at(id).load_error.assign(result.ok ? "Plugin disconnected. Inspect and attach or reload." : result.diagnostic);
+  }
+  void cancelled_start(std::string id, Finish finish, ToolBindingOutcome result) const {
+    state->cancelling.erase(id);
+    state->preparing.erase(id);
+    state->prepared.erase(id);
+    auto* idle = std::get_if<ToolBindingIdle>(&result);
+    auto ok = idle && idle->idle;
+    auto* entry = &state->entries.at(id);
+    if(ok) {
+      state->failed_withdrawals.erase(id);
+      entry->load_error.clear();
+    } else entry->load_error.assign("Plugin startup cancellation unconfirmed");
+    finish({ok, ok, ok, false, state->host->generation(), entry->load_error, entry->enabled});
+  }
+  void stop_preparations() const {
+    state->pending.clear();
+    state->opening.clear();
+    // Preparation holds an Execution pin. Cancel it before closing the
+    // binding lane, otherwise quiesce can wait for a dead peer's deadline.
+    for(auto it = state->preparing.cbegin(); it != state->preparing.cend(); ++it) {
+      if(!state->cancelling.insert(*it).second) continue;
+      auto sent =
+          state->host->submit_binding(ToolBindingProbe{state->host->generation(), *it, BindingProbe::cancel_prepare}, [id = *it](ToolBindingOutcome result) {
+            if(auto* error = std::get_if<std::string>(&result)) stdio::line(stderr, {"plugin ", id.c_str(), " cancel failed: ", error->c_str()});
+          });
+      if(sent != Enqueue::queued) stdio::line(stderr, {"plugin ", it->c_str(), " shutdown cancellation unavailable"});
+    }
+  }
+  void progress() const {
     if(!state->clock) return;
-    auto tracked = state->watches.find(id);
-    if(tracked == state->watches.end()) {
-      std::fputs("lost Manager watch ticket\n", stderr);
-      return;
-    }
-    auto* watch = &tracked->second;
-    auto* life = &watch->lifetime;
-    auto now = uv_now(state->clock->loop);
-
-    auto found = state->managers.find(id);
-    if(receipt.ok && receipt.attached && found != state->managers.end()) {
-      watch->pid = found->second;
-      if(life->authenticated(life->generation(), now).action != service::Action::available)
-        stdio::line(stderr, {"plugin ", id.c_str(), " recovery confirmation refused"});
-      else {
-        watch->blocked.clear();
-        stdio::line(stderr, {"plugin ", id.c_str(), " Manager attachment restored"});
+    for(auto it = state->pending.begin(); it != state->pending.end();) {
+      auto id = *it++;
+      auto* entry = &state->entries.at(id);
+      if(!entry->enabled || entry->attached) {
+        stdio::line(stderr, {"plugin ", id.c_str(), " initial skipped"});
+        state->pending.erase(id);
+        continue;
       }
-      return;
+      if(!entry->suspended_by.empty()) {
+        if(read_range::any(entry->suspended_by.cbegin(), entry->suspended_by.cend(), [this](auto const* dep) {
+             auto it = state->entries.find(*dep);
+             return it == state->entries.end() || !it->second.enabled || !it->second.load_error.empty() ||
+                    (!state->pending.contains(*dep) && !state->opening.contains(*dep) && !state->preparing.contains(*dep) && !state->prepared.contains(*dep) &&
+                     (!state->current || state->current->id != *dep) && !it->second.attached);
+           })) {
+          stdio::line(stderr, {"plugin ", id.c_str(), " initial suspended"});
+          state->pending.erase(id);
+          continue;
+        }
+        continue;
+      }
+      state->pending.erase(id);
+      state->preparing.insert(id);
+      auto rc = state->host->submit_binding(ToolBindingProbe{state->host->generation(), id, BindingProbe::prepare},
+                                            [port = continuation, id](ToolBindingOutcome value) { port->startup_done(id, transfer::move(value)); });
+      if(rc != Enqueue::queued) {
+        state->preparing.erase(id);
+        entry->load_error.assign("Plugin preparation unavailable");
+        stdio::line(stderr, {"plugin ", id.c_str(), " initial fault: preparation unavailable"});
+      }
     }
-    auto next = life->exited(life->generation(), now);
-    stdio::line(stderr, {"plugin ", id.c_str(), " Manager recovery failed, retry delay ", std::to_string(next.delay_ms), " ms"});
+    if(state->current || state->control_done || state->review_pending || !state->replacement_job.empty()) return;
+    for(auto it = state->opening.begin(); it != state->opening.end();) {
+      auto id = *it++;
+      auto receipt = state->ports.channels.initial(id);
+      if(!receipt) continue;
+      state->opening.erase(id);
+      if(!receipt->ok) {
+        published_initial(id, transfer::move(receipt).value());
+        return;
+      }
+      state->prepared.insert(id);
+    }
+    if(state->prepared.empty()) return;
+    auto next = state->prepared.begin();
+    if(state->host->invocations_pending())
+      while(next != state->prepared.end() && state->groups.contains(*next)) ++next;
+    if(next == state->prepared.end()) return;
+    auto id = state->prepared.extract(next).value();
+    auto rc = begin(
+        id, ToolPluginAction::attach, [port = continuation, id](ToolPluginReceipt result) { port->published_initial(id, transfer::move(result)); }, {}, true);
+    if(rc != Enqueue::queued) state->prepared.insert(id);
   }
   void observe_children() const {
     namespace service = config::plugin_service;
-    if(state->current || state->review_pending || state->control_done || !state->replacement_job.empty()) return;
+    progress();
+    if(!state->clock || state->current || state->review_pending || state->control_done || !state->replacement_job.empty()) return;
 
     auto now = uv_now(state->clock->loop);
     for(auto item = state->managers.begin(); item != state->managers.end(); ++item) {
@@ -294,22 +377,23 @@ struct NativeToolExecutionHost::Management {
         }
         if(rc == 0) continue;
         if(auto routes = manager_routes(item->first)) lease::access::make_rw(watch->blocked).assign(transfer::move(routes).value());
-        auto next = life->exited(life->generation(), now);
-        stdio::line(stderr, {"plugin ", item->first.c_str(), " Manager exited, retry delay ", std::to_string(next.delay_ms), " ms"});
+        (void)life->exited(life->generation(), now);
+        entry->load_error.assign("Manager exited. Inspect and reload the plugin.");
+        stdio::line(stderr, {"plugin ", item->first.c_str(), " Manager exited; explicit reload required"});
       }
-      if(life->state() != service::S::Waiting) continue;
-      auto step = life->retry(life->generation(), now);
-      if(step.code == service::Code::early) continue;
-      if(step.action != service::Action::spawn || !state->host->reserve_continuation()) {
-        stdio::line(stderr, {"plugin ", item->first.c_str(), " Manager recovery admission refused"});
-        return;
+    }
+    for(auto item = state->faults.cbegin(); item != state->faults.cend(); ++item) {
+      auto found = state->entries.find(item->first);
+      if(found == state->entries.end() || !found->second.attached || !item->second() || state->reported.contains(item->first)) continue;
+      auto id = item->first;
+      if(state->groups.contains(id)) {
+        state->failed_withdrawals.insert(id);
+        if(state->host->invocations_pending()) continue;
       }
-      auto done = [port = continuation, id = item->first](ToolPluginReceipt receipt) {
-        port->recovered(id, transfer::move(receipt));
-        port->release_continuation();
-      };
-      if(begin(item->first, entry->attached ? ToolPluginAction::reload : ToolPluginAction::attach, done, {}, true) != Enqueue::queued)
-        done({false, false, false, false, 0, "manager recovery not submitted"});
+      state->reported.insert(id);
+      auto rc = begin(
+          id, ToolPluginAction::detach, [port = continuation, id](ToolPluginReceipt result) { port->withdrawn_fault(id, transfer::move(result)); }, {}, true);
+      if(rc != Enqueue::queued) state->reported.erase(id);
       return;
     }
   }
@@ -669,16 +753,17 @@ struct NativeToolExecutionHost::Management {
   }
   bool configure_dependencies() const {
     auto order = graph::plan({nodes(), graph::Topological{}});
-    if(order.code != graph::Code::ok || !order.missing.empty()) return false;
+    if(order.code != graph::Code::ok) return false;
     lease::access::make_rw(state->order).assign(transfer::move(order).values);
     for(auto id : state->order) {
       auto* entry = &state->entries.find(id)->second;
       if(!entry->enabled) continue;
       for(auto dependency : entry->dependencies)
-        if(!state->entries.find(dependency)->second.attached) entry->suspended_by.insert(dependency);
+        if(!state->entries.contains(dependency) || !state->entries.find(dependency)->second.attached) entry->suspended_by.insert(dependency);
       entry->attached = entry->attached && entry->suspended_by.empty();
       if(entry->attached) entry->mount_generation = state->host->generation();
     }
+    for(auto it = state->pending.cbegin(); it != state->pending.cend(); ++it) { stdio::line(stderr, {"plugin ", it->c_str(), " initial pending"}); }
     return true;
   }
   bool available(std::string id) const {
@@ -846,7 +931,10 @@ struct NativeToolExecutionHost::Management {
       case pa::Action::list_restore: {
         pa::Names names;
         for(auto id : state->order)
-          if(state->entries.find(id)->second.suspended_by.contains(frame->id)) names.values.push_back(id);
+          if(state->entries.find(id)->second.suspended_by.contains(frame->id)) {
+            if(state->pending.contains(id)) state->entries.at(id).suspended_by.erase(frame->id);
+            else if(state->entries.at(id).load_error.empty()) names.values.push_back(id);
+          }
         next.emplace(mount_receipt(transfer::move(names)));
         break;
       }
@@ -906,6 +994,8 @@ struct NativeToolExecutionHost::Management {
     auto* entry = &state->entries.find(tx->id)->second;
     if(receipt.generation) {
       entry->attached = receipt.attached;
+      if(receipt.ok && receipt.attached) entry->load_error.clear();
+      else if(!receipt.ok && !receipt.attached) entry->load_error.assign(receipt.diagnostic);
       entry->channel_revision = receipt.generation;
     }
     tx->changed |= receipt.changed;
@@ -929,6 +1019,11 @@ struct NativeToolExecutionHost::Management {
     if(code != Enqueue::queued) channel_table(base, false, std::string("channel tool catalogue not submitted"));
   }
   void channel_action(ToolPluginAction action) const {
+    if(state->current->first_publication) {
+      auto receipt = state->ports.channels.initial(state->current->id);
+      if(!receipt) return failure("Channel registration no longer available");
+      return channel_changed(transfer::move(receipt).value());
+    }
     state->ports.channels.change(state->current->id, action,
                                  [owner = continuation](ToolPluginReceipt receipt) { owner->channel_changed(transfer::move(receipt)); });
   }
@@ -1000,7 +1095,7 @@ struct NativeToolExecutionHost::Management {
   }
   void staged(bool attach, Status status) const {
     auto* tx = &*state->current;
-    if(tx->refresh) return finish(status == Status::ok);
+    if(tx->refresh || tx->replacing) return finish(status == Status::ok);
     pa::CallbackReceipt receipt{status, tx->error};
     if(!attach) return retired(transfer::move(receipt));
     mount(mount_receipt(transfer::move(receipt)));
@@ -1014,10 +1109,10 @@ struct NativeToolExecutionHost::Management {
       return staged(attach, Status::error);
     }
     tx->candidate = ++state->issued;
-    auto prefix = state->entries.find(tx->target)->second.community_version.empty() ? "pal.plugins_builtin." : "pal.community.";
+    auto prefix = state->entries.find(tx->target)->second.source == pm::Source::third_party ? "pal.community." : "pal.plugins_builtin.";
     auto code = state->host->submit_binding(
         ToolBindingChange{base, tx->candidate, prefix + tx->target + ".native_tools", attach, attach && tx->enabling && tx->id == tx->target, tx->refresh,
-                          state->entries.find(tx->target)->second.discovered},
+                          state->entries.find(tx->target)->second.discovered, tx->replacing},
         [port = continuation, attach, base](ToolBindingOutcome result) { port->on_stage(attach, base, transfer::move(result)); });
     if(code != Enqueue::queued)
       on_stage(attach, base,
@@ -1053,6 +1148,7 @@ struct NativeToolExecutionHost::Management {
       tx->error.assign("Unrelated execution provider change");
       return release(tx->candidate, attach, true);
     }
+    tx->verified_version.assign(std::exchange(candidate->repaired_version, {}));
     tx->staged.emplace(std::get<ToolFacetManifest>(transfer::move(result)));
     if(attach) return publish(true);
     staged(false, Status::ok);
@@ -1105,6 +1201,13 @@ struct NativeToolExecutionHost::Management {
     auto* entry = &state->entries.find(tx->target)->second;
     entry->attached = true;
     entry->mount_generation = tx->candidate;
+    if(tx->replacing) tx->unloaded = true;
+    state->reported.erase(tx->target);
+    entry->load_error.clear();
+    if(entry->source == pm::Source::third_party && entry->community_version.empty() && !tx->verified_version.empty()) {
+      entry->community_version.assign(tx->verified_version);
+      entry->repaired_version.assign(tx->verified_version);
+    }
     entry->suspended_by.clear();
     release(old, true, false);
   }
@@ -1146,6 +1249,54 @@ struct NativeToolExecutionHost::Management {
     lease::access::make_rw(tx->finish).assign(transfer::move(done));
     stage(true);
   }
+  void reload_checked(std::uint64_t generation, ToolBindingOutcome result) const {
+    if(auto* reason = std::get_if<std::string>(&result)) return failure(std::exchange(*reason, {}));
+    auto* proof = std::get_if<ToolBindingIdle>(&result);
+    if(!proof || proof->generation != generation || generation != state->host->generation()) return failure("Stale reload validation");
+    auto* tx = &*state->current;
+    auto* entry = &state->entries.at(tx->id);
+    if(proof->stage_replacement) {
+      tx->replacing = true;
+      tx->target.assign(tx->id);
+      return stage(true);
+    }
+    manage(tx->management.begin(
+        {1,
+         pm::Mode::reload,
+         tx->id,
+         {entry->source, false, entry->enabled, entry->attached, entry->attached, false, !entry->enabled, entry->source == pm::Source::third_party}}));
+  }
+  bool repair_slot(std::string id) const {
+    auto it = state->entries.find(id);
+    return it != state->entries.end() && it->second.source == pm::Source::third_party && it->second.channel_version.empty() &&
+           it->second.community_version.empty() && !it->second.attached;
+  }
+  bool channel_repair_slot(std::string id) const {
+    auto const* channels = &state->ports.channels;
+    return channels->admit && channels->change && channels->unavailable.contains(id) && !state->entries.contains(id);
+  }
+  void checked_channel(std::uint64_t generation, ToolBindingOutcome outcome) const {
+    auto* tx = &*state->current;
+    auto reject = [this](std::string reason) {
+      auto done = std::exchange(state->current, std::nullopt).value();
+      done.finish({false, false, false, false, 0, transfer::move(reason)});
+    };
+    auto* candidate = std::get_if<ChannelAdmission>(&outcome);
+    if(auto* reason = std::get_if<std::string>(&outcome)) return reject(std::exchange(*reason, {}));
+    if(!candidate || generation != state->host->generation() || !channel_repair_slot(tx->id) || candidate->kinds.empty() ||
+       candidate->kinds.front().provider != tx->id)
+      return reject("Channel admission changed. Inspect the installed provider.");
+    auto version = candidate->kinds.front().version;
+    bool composite = candidate->composite;
+    if(auto failure = state->ports.channels.admit(std::get<ChannelAdmission>(transfer::move(outcome)))) return reject(*transfer::move(failure));
+    auto* entry = &state->entries.try_emplace(tx->id).first->second;
+    entry->attached = false;
+    entry->source = pm::Source::third_party;
+    entry->channel_version.assign(transfer::move(version));
+    state->ports.channels.unavailable.erase(tx->id);
+    if(composite) state->composites.insert(tx->id);
+    channel_action(ToolPluginAction::reload);
+  }
   bool manages(std::string id) const { return state->entries.contains(id); }
   void settle_channel(Finish done, ToolPluginReceipt receipt) const { state->host->settle_channel_change(transfer::move(done), transfer::move(receipt)); }
   Enqueue begin(std::string id, ToolPluginAction action, Finish done, std::string job, bool recovering) const {
@@ -1153,15 +1304,41 @@ struct NativeToolExecutionHost::Management {
     auto found = state->entries.find(id);
     if(!done || static_cast<unsigned>(action) > 4) return Enqueue::invalid;
     if(state->current || state->review_pending || state->control_done) return Enqueue::full;
-    if(found == state->entries.end()) return Enqueue::invalid;
+    bool repair = found == state->entries.end() && action == ToolPluginAction::reload && job.empty() && !recovering && channel_repair_slot(id);
+    if(found == state->entries.end() && !repair) return Enqueue::invalid;
+    if(repair_slot(id) && action != ToolPluginAction::reload && !(action == ToolPluginAction::detach && state->groups.contains(id))) {
+      ToolPluginReceipt refused{};
+      refused.diagnostic.assign("Invalid plugin manifest. Repair the original installation and reload.");
+      done(transfer::move(refused));
+      return Enqueue::queued;
+    }
+    if(state->cancelling.contains(id)) return Enqueue::full;
+    if(!recovering && (state->opening.contains(id) || (state->composites.contains(id) && state->prepared.contains(id)))) {
+      done({false, false, false, false, 0, "Channel startup pending. Inspect the endpoint before retrying."});
+      return Enqueue::queued;
+    }
+    if(!recovering && action == ToolPluginAction::detach && (state->preparing.contains(id) || state->prepared.contains(id))) {
+      state->cancelling.insert(id);
+      auto rc = state->host->submit_binding(
+          ToolBindingProbe{state->host->generation(), id, BindingProbe::cancel_prepare},
+          [port = continuation, id, finish = transfer::move(done)](ToolBindingOutcome result) { port->cancelled_start(id, finish, transfer::move(result)); });
+      if(rc != Enqueue::queued) state->cancelling.erase(id);
+      else state->prepared.erase(id);
+      return rc;
+    }
+    if(!recovering && (state->preparing.contains(id) || state->prepared.contains(id))) {
+      done({false, false, false, false, state->host->generation(), "Plugin startup pending. Inspect the attachment before retrying."});
+      return Enqueue::queued;
+    }
+    if(!recovering) state->pending.erase(id);
     if(!recovering && action != ToolPluginAction::attach) state->watches.erase(id);
-    bool channel = !found->second.channel_version.empty();
+    bool channel = repair || !found->second.channel_version.empty();
     if(channel && !state->host->reserve_continuation()) return Enqueue::closed;
-    auto* entry = &found->second;
     auto prior = state->unconfirmed.extract(id);
     if(prior) state->current.emplace(std::exchange(prior.mapped(), Transaction{}));
     else state->current.emplace();
     auto* tx = &*state->current;
+    tx->first_publication = recovering && action == ToolPluginAction::attach;
     if(channel)
       lease::access::make_rw(tx->finish)
           .assign(Finish{ff_static::bind_once(
@@ -1176,18 +1353,34 @@ struct NativeToolExecutionHost::Management {
       return Enqueue::queued;
     }
     tx->id.assign(transfer::move(id));
+    if(repair) {
+      auto generation = state->host->generation();
+      auto rc = state->host->submit_binding(
+          ToolBindingProbe{generation, tx->id, BindingProbe::repair_channel},
+          [owner = continuation, generation](ToolBindingOutcome outcome) { owner->checked_channel(generation, transfer::move(outcome)); });
+      if(rc != Enqueue::queued) checked_channel(generation, std::string("Channel inspection unavailable. Check the installed provider."));
+      return Enqueue::queued;
+    }
+    auto* entry = &found->second;
     if(!entry->cleanup_error.empty()) failure(entry->cleanup_error);
     else if(channel && entry->enabled && action == ToolPluginAction::reload) channel_action(action);
-    else if(action == ToolPluginAction::detach) withdraw();
+    else if(!channel && entry->enabled && entry->attached && action == ToolPluginAction::reload && !recovering) {
+      auto generation = state->host->generation();
+      auto prefix = entry->source == pm::Source::third_party ? "pal.community." : "pal.plugins_builtin.";
+      auto code = state->host->submit_binding(
+          ToolBindingProbe{generation, prefix + tx->id + ".native_tools", BindingProbe::validate_reload},
+          [port = continuation, generation](ToolBindingOutcome outcome) { port->reload_checked(generation, transfer::move(outcome)); });
+      if(code != Enqueue::queued) failure("Reload validation unavailable; existing generation retained");
+    } else if(action == ToolPluginAction::detach) withdraw();
     else
-      manage(tx->management.begin(
-          {1,
-           action == ToolPluginAction::attach    ? pm::Mode::attach
-           : action == ToolPluginAction::enable  ? pm::Mode::enable
-           : action == ToolPluginAction::disable ? pm::Mode::disable
-                                                 : pm::Mode::reload,
-           tx->id,
-           {entry->source, false, entry->enabled, entry->attached, entry->attached, false, !entry->enabled, channel || !entry->community_version.empty()}}));
+      manage(tx->management.begin({1,
+                                   action == ToolPluginAction::attach    ? pm::Mode::attach
+                                   : action == ToolPluginAction::enable  ? pm::Mode::enable
+                                   : action == ToolPluginAction::disable ? pm::Mode::disable
+                                                                         : pm::Mode::reload,
+                                   tx->id,
+                                   {entry->source, false, entry->enabled, entry->attached, entry->attached, false, !entry->enabled,
+                                    channel || entry->source == pm::Source::third_party}}));
     return Enqueue::queued;
   }
   Enqueue begin(std::string id, ToolPluginAction action, Finish done) const {

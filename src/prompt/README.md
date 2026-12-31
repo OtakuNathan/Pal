@@ -286,10 +286,11 @@ summary identity is revalidated before a cached adjustment is reused.
 Active-only publication keeps the borrowed series intact. Neither
 scope persists an anchor or alters the main conversation.
 
-The side question lists its permitted tools in the private user input.
-It shares the main catalogue and preamble. Discovery can return aliases
-that require the main conversation, including read-only indirect tools.
-Execution enforces admission independently of the prompt.
+The private user input asks the model to inspect information only and to
+defer changes to the main conversation. Side questions share the ordinary
+catalogue, preamble, direct and indirect routes, and execution permissions.
+The instruction itself provides no enforcement. Reads in the private scope
+cannot grant overwrite authority to the main turn.
 
 ### Ordinary standalone continuity placement
 

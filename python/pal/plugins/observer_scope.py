@@ -9,6 +9,7 @@ from pathlib import Path
 import tomllib
 from typing import Any
 
+from pal.plugins.observer_contract import observer_ports
 from pal.core.core_events import CoreEventBus, RUNTIME_SNAPSHOT
 from pal.core.module_registry import ModuleHandle
 from pal.plugins.contracts import PluginBuildContext
@@ -79,16 +80,15 @@ class ObserverScope(EventSubscriptions):
             raise ValueError("invalid observer directory")
         with manifest.open("rb") as stream:
             record = tomllib.load(stream)
-        ports = record.get("requires_ports", [])
+        ports = observer_ports(record)
         if (record.get("plugin_id") != self.plugin_id or record.get("module_id") != self.plugin_id
                 or record.get("entrypoint") != self.entrypoint or record.get("version") != self.version
                 or record.get("lifecycle_protocol") != "raii.v1"
                 or record.get("requires_plugins", []) != list(self.dependencies)
-                or ports not in ([], ["emotion:emotion"]) or (ports and "emotion" not in self.dependencies)
                 or bool(ports) != self.emotion_port):
             raise ValueError("observer declaration mismatch")
         if ports:
-            self.port_registry["emotion:emotion"] = self
+            self.port_registry[ports[0]] = self
         with observer_imports(directory, self.entrypoint) as module:
             self._instance = module.build_plugin(context=PluginBuildContext(self.runtime_root, plugin_dir=directory))
             if self._instance.plugin_id != self.plugin_id or self._instance.version != self.version:

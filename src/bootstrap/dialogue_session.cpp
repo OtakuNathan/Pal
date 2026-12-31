@@ -396,7 +396,7 @@ static_assert([] {
   return true;
 }());
 
-bool selected_command(Command command, HumanSessionOptions options) noexcept {
+bool selected_command(Command command, CommandProfile options) noexcept {
   return (command != Command::memory_review || options.review) && (command != Command::cache_policy || options.cache_control == CacheControlMount::configured);
 }
 
@@ -551,36 +551,55 @@ HumanReply human_text_result(std::optional<DialogueStep> step) {
   if(std::holds_alternative<DialogueTurn>(*step)) return std::get<DialogueTurn>(transfer::move(step).value());
   return HumanFailed{HumanError::turn};
 }
-class HumanDialogueSession::Impl final {
-  struct Phase final : jacquard::HumanSessionPhase::Machine<Phase> {
-
-    using Hooks = jacquard::overload<jacquard::no_hook, jacquard::allow_all>;
-  };
-  static_assert(Phase::validate_rulebook());
-  using S = Phase::State;
-  using E = Phase::Event;
-  struct ResidentPhase final : jacquard::HumanResidentControlPhase::Machine<ResidentPhase> {
-
-    using Hooks = jacquard::overload<jacquard::no_hook, jacquard::allow_all>;
-  };
-  static_assert(ResidentPhase::validate_rulebook());
-  using RS = ResidentPhase::State;
-  using RE = ResidentPhase::Event;
-  ResidentPhase resident_phase_;
-
-  const ThreadAffinity owner_{};
-  Phase phase_;
-  HumanSessionOptions options_;
-  std::unique_ptr<IdentitySource> identity_;
-  port::Owner<HumanModelRefreshSource> refresh_source_;
+namespace {
+// A private check and a live commit use the same registry, names, aliases,
+// interaction parsers, actions, and menu capacity. Only live callers supply
+// a publication barrier. No capability or handler crosses into the check.
+struct CommandTable {
   control::RouteRegistry routes_;
   std::map<std::uint64_t, PluginCommands> plugin_commands_;
 
-public:
-  PluginCommandReceipt publish_plugin_commands(PluginCommands update, PluginPublishBarrier barrier) {
+  std::array<std::uint64_t, command_domains.size()> command_mounts_{};
+
+  bool install(CommandProfile profile) {
+    using K = control::RouteKind;
+    std::array<control::Contribution, command_domains.size()> by_domain{};
+    for(std::size_t i = 0; i < by_domain.size(); ++i) by_domain[i].owner.assign(command_domains[i]);
+    for(auto declaration : human_commands) {
+      if(!selected_command(declaration.command, profile)) continue;
+      auto slot = static_cast<std::uint64_t>(declaration.command);
+      const auto domain = domain_index(declaration.domain);
+      by_domain[domain].routes.push_back({K::command, std::string(declaration.name), slot});
+      for(auto alias : declaration.aliases)
+        if(!alias.empty()) by_domain[domain].routes.push_back({K::command, std::string(alias), slot});
+    }
+    // Built-in panel handling uses typed choices. Preserve the independent
+    // legacy interaction namespace when adding replaceable plugin parsers.
+    static constexpr std::pair<Command, std::string_view> builtins[] = {
+        {Command::control, "control.panel.show"},  {Command::control, "control.panel.back"},  {Command::log, "control.log.open"},
+        {Command::log, "control.log.start"},       {Command::log, "control.log.end"},         {Command::interrupt, "control.interrupt.run"},
+        {Command::compact, "control.compact.run"}, {Command::reset, "control.reset.open"},    {Command::reset, "control.reset.confirm"},
+        {Command::reset, "control.reset.cancel"},  {Command::think, "control.think.open"},    {Command::think, "control.think.set"},
+        {Command::model, "control.model.open"},    {Command::model, "control.model.confirm"}, {Command::model, "control.model.think"},
+        {Command::model, "control.model.cancel"},  {Command::model, "control.model.set"}};
+    for(auto entry : builtins) {
+      auto slot = static_cast<std::size_t>(entry.first);
+      by_domain[domain_index(command_slots[slot]->domain)].routes.push_back({K::interaction, std::string(entry.second), slot});
+    }
+    std::vector<control::Contribution> contributions;
+    std::vector<std::size_t> domains;
+    for(std::size_t i = 0; i < by_domain.size(); ++i)
+      if(!by_domain[i].routes.empty()) {
+        domains.push_back(i);
+        contributions.push_back(std::exchange(by_domain[i], {}));
+      }
+    auto mounted = routes_.install_batch(transfer::move(contributions));
+    if(mounted.code != execution::GateCode::ok || mounted.mounts.size() != domains.size()) return false;
+    for(std::size_t i = 0; i < domains.size(); ++i) command_mounts_[domains[i]] = mounted.mounts[i].value;
+    return true;
+  }
+  PluginCommandReceipt publish(CommandProfile profile, PluginCommands update, PluginPublishBarrier barrier) {
     using Code = execution::GateCode;
-    if(!on_owner()) return {Code::wrong_worker};
-    if(!controls_mounted() || phase_.state() != S::Ready) return {Code::wrong_phase};
     if(update.owner.empty() || !valid_human_text(update.owner)) return {Code::invalid};
     auto old = plugin_commands_.find(update.previous_mount);
     if(update.previous_mount) {
@@ -605,7 +624,7 @@ public:
     // its own rows in the candidate, without modifying the live catalogue.
     std::size_t visible = 0;
     for(auto declaration : human_commands)
-      if(declaration.public_menu && selected_command(declaration.command, options_) && channel::menu_description_present(declaration.description)) ++visible;
+      if(declaration.public_menu && selected_command(declaration.command, profile) && channel::menu_description_present(declaration.description)) ++visible;
     for(auto group = plugin_commands_.begin(); group != plugin_commands_.end(); ++group)
       if(group->first != update.previous_mount)
         for(auto row = group->second.declarations.cbegin(); row != group->second.declarations.cend(); ++row)
@@ -673,6 +692,52 @@ public:
     plugin_commands_.merge(pending);
     return {Code::ok, mount};
   }
+};
+}
+std::optional<std::string> check_command_catalogue(CommandProfile profile, std::vector<PluginCommands> groups) {
+  if(groups.empty()) return {};
+  CommandTable table;
+  if(!table.install(profile)) return "host command catalogue unavailable";
+  for(auto group : transfer::Drain{transfer::move(groups)}) {
+    auto receipt = table.publish(profile, transfer::move(group), {});
+    using Code = execution::GateCode;
+    if(receipt.code == Code::conflict) return "plugin command, interaction or action conflicts with an existing route";
+    if(receipt.code == Code::full) return "plugin command menu capacity exceeded";
+    if(receipt.code != Code::ok) return "invalid plugin command, interaction or action declaration";
+  }
+  return {};
+}
+class HumanDialogueSession::Impl final {
+  struct Phase final : jacquard::HumanSessionPhase::Machine<Phase> {
+
+    using Hooks = jacquard::overload<jacquard::no_hook, jacquard::allow_all>;
+  };
+  static_assert(Phase::validate_rulebook());
+  using S = Phase::State;
+  using E = Phase::Event;
+  struct ResidentPhase final : jacquard::HumanResidentControlPhase::Machine<ResidentPhase> {
+
+    using Hooks = jacquard::overload<jacquard::no_hook, jacquard::allow_all>;
+  };
+  static_assert(ResidentPhase::validate_rulebook());
+  using RS = ResidentPhase::State;
+  using RE = ResidentPhase::Event;
+  ResidentPhase resident_phase_;
+
+  const ThreadAffinity owner_{};
+  Phase phase_;
+  HumanSessionOptions options_;
+  std::unique_ptr<IdentitySource> identity_;
+  port::Owner<HumanModelRefreshSource> refresh_source_;
+  CommandTable commands_;
+
+public:
+  PluginCommandReceipt publish_plugin_commands(PluginCommands update, PluginPublishBarrier barrier) {
+    using Code = execution::GateCode;
+    if(!on_owner()) return {Code::wrong_worker};
+    if(!controls_mounted() || phase_.state() != S::Ready) return {Code::wrong_phase};
+    return commands_.publish({options_.review, options_.cache_control}, transfer::move(update), transfer::move(barrier));
+  }
   PluginActionResolution resolve_plugin_action(PluginActionQuery query) const {
     using Code = execution::GateCode;
     if(!on_owner()) return Code::wrong_worker;
@@ -681,10 +746,10 @@ public:
     auto mount = query.source.mount;
     auto command_slot = query.source.slot;
     if(!admits_plugin_command(std::exchange(query.source, {}))) return Code::withdrawn;
-    auto pin = routes_.resolve({control::RouteKind::action, transfer::move(query).kind});
+    auto pin = commands_.routes_.resolve({control::RouteKind::action, transfer::move(query).kind});
     if(pin.code != Code::ok) return pin.code;
     if(pin.mount != mount) return Code::wrong_mount;
-    auto const* group = &plugin_commands_.find(mount)->second;
+    auto const* group = &commands_.plugin_commands_.find(mount)->second;
     auto command = std::ranges::find(group->declarations, command_slot, &PluginCommandDeclaration::slot);
     if(command == group->declarations.end()) return Code::invalid;
     auto const* actions = &group->actions;
@@ -696,9 +761,9 @@ public:
   }
   bool admits_plugin_command(PluginCommandCall call) const {
     if(!on_owner() || phase_.state() != S::Ready) return false;
-    auto it = plugin_commands_.find(call.mount);
-    if(it == plugin_commands_.end() || it->second.owner != call.owner || it->second.binding_generation != call.binding_generation ||
-       !routes_.matches({{control::RouteKind::command, std::exchange(call.name, {})}, call.mount, call.slot}))
+    auto it = commands_.plugin_commands_.find(call.mount);
+    if(it == commands_.plugin_commands_.end() || it->second.owner != call.owner || it->second.binding_generation != call.binding_generation ||
+       !commands_.routes_.matches({{control::RouteKind::command, std::exchange(call.name, {})}, call.mount, call.slot}))
       return false;
     if(!call.from_panel) return call.interaction_key.empty() && !call.interaction_slot && call.interaction_id.empty();
     auto const* rows = &it->second.declarations;
@@ -706,22 +771,21 @@ public:
     if(row == rows->end() || row->panel_label.empty() || row->interaction_key != call.interaction_key) return false;
     if(call.interaction_key.empty()) return !call.interaction_slot;
     return !call.interaction_id.empty() &&
-           routes_.matches({{control::RouteKind::interaction, std::exchange(call.interaction_key, {})}, call.mount, call.interaction_slot});
+           commands_.routes_.matches({{control::RouteKind::interaction, std::exchange(call.interaction_key, {})}, call.mount, call.interaction_slot});
   }
 
 private:
-  std::array<std::uint64_t, command_domains.size()> command_mounts_{};
   std::uint64_t generation_ = 0, scope_ = 0;
   std::string permit_actor_;
-  bool same_source(std::uint64_t scope,std::string actor) const {
-    HumanOrigin candidate{scope,transfer::move(actor)};
-    return HumanOrigin{scope_,permit_actor_}.matches(&candidate);
+  bool same_source(std::uint64_t scope, std::string actor) const {
+    HumanOrigin candidate{scope, transfer::move(actor)};
+    return HumanOrigin{scope_, permit_actor_}.matches(&candidate);
   }
-  [[nodiscard]] bool controls_mounted() const noexcept { return command_mounts_[domain_index(CommandDomain::resident)] != 0; }
+  [[nodiscard]] bool controls_mounted() const noexcept { return commands_.command_mounts_[domain_index(CommandDomain::resident)] != 0; }
   [[nodiscard]] std::optional<Command> bound_command(control::RoutePin pin) const noexcept {
     if(pin.code != execution::GateCode::ok || !pin.mount || !pin.slot || pin.slot >= command_slots.size()) return {};
     auto declaration = command_slots[pin.slot];
-    if(!declaration || pin.mount != command_mounts_[domain_index(declaration->domain)]) return {};
+    if(!declaration || pin.mount != commands_.command_mounts_[domain_index(declaration->domain)]) return {};
     return declaration->command;
   }
   // Registry owns confirmation admission; the detached payload only binds
@@ -883,16 +947,16 @@ private:
     for(auto row = catalogue->commands.cbegin(); row != catalogue->commands.cend(); ++row) {
       auto kind = declared_command(row->name);
       if(!kind) {
-        auto pin = routes_.resolve({control::RouteKind::command, row->name});
-        auto it = plugin_commands_.find(pin.mount);
-        if(pin.code != execution::GateCode::ok || it == plugin_commands_.end()) return HumanFailed{HumanError::catalogue_view};
+        auto pin = commands_.routes_.resolve({control::RouteKind::command, row->name});
+        auto it = commands_.plugin_commands_.find(pin.mount);
+        if(pin.code != execution::GateCode::ok || it == commands_.plugin_commands_.end()) return HumanFailed{HumanError::catalogue_view};
         auto const* group = &it->second;
         auto item = std::ranges::find(group->declarations, pin.slot, &PluginCommandDeclaration::slot);
         if(item == group->declarations.end() || item->info.name != row->name) return HumanFailed{HumanError::catalogue_view};
         if(!item->panel_label.empty()) {
           PluginCommandCall call{group->owner, row->name, pin.mount, group->binding_generation, pin.slot, {}, true, item->interaction_key};
           if(!call.interaction_key.empty()) {
-            auto parser = routes_.resolve({control::RouteKind::interaction, call.interaction_key});
+            auto parser = commands_.routes_.resolve({control::RouteKind::interaction, call.interaction_key});
             if(parser.code != execution::GateCode::ok || parser.mount != pin.mount) return HumanFailed{HumanError::catalogue_view};
             call.interaction_slot = parser.slot;
           }
@@ -1283,40 +1347,7 @@ public:
   bool activate(std::uint64_t generation) {
     if(!on_owner() || phase_.state() != S::Initialized || !generation || !options_.request_ms || !options_.compact_ms || !options_.fallback_output)
       return false;
-    using K = control::RouteKind;
-    std::array<control::Contribution, command_domains.size()> by_domain{};
-    for(std::size_t i = 0; i < by_domain.size(); ++i) by_domain[i].owner.assign(command_domains[i]);
-    for(auto declaration : human_commands) {
-      if(!selected_command(declaration.command, options_)) continue;
-      auto slot = static_cast<std::uint64_t>(declaration.command);
-      const auto domain = domain_index(declaration.domain);
-      by_domain[domain].routes.push_back({K::command, std::string(declaration.name), slot});
-      for(auto alias : declaration.aliases)
-        if(!alias.empty()) by_domain[domain].routes.push_back({K::command, std::string(alias), slot});
-    }
-    // Built-in panel handling uses typed choices. Preserve the independent
-    // legacy interaction namespace when adding replaceable plugin parsers.
-    static constexpr std::pair<Command, std::string_view> builtins[] = {
-        {Command::control, "control.panel.show"},  {Command::control, "control.panel.back"},  {Command::log, "control.log.open"},
-        {Command::log, "control.log.start"},       {Command::log, "control.log.end"},         {Command::interrupt, "control.interrupt.run"},
-        {Command::compact, "control.compact.run"}, {Command::reset, "control.reset.open"},    {Command::reset, "control.reset.confirm"},
-        {Command::reset, "control.reset.cancel"},  {Command::think, "control.think.open"},    {Command::think, "control.think.set"},
-        {Command::model, "control.model.open"},    {Command::model, "control.model.confirm"}, {Command::model, "control.model.think"},
-        {Command::model, "control.model.cancel"},  {Command::model, "control.model.set"}};
-    for(auto entry : builtins) {
-      auto slot = static_cast<std::size_t>(entry.first);
-      by_domain[domain_index(command_slots[slot]->domain)].routes.push_back({K::interaction, std::string(entry.second), slot});
-    }
-    std::vector<control::Contribution> contributions;
-    std::vector<std::size_t> domains;
-    for(std::size_t i = 0; i < by_domain.size(); ++i)
-      if(!by_domain[i].routes.empty()) {
-        domains.push_back(i);
-        contributions.push_back(std::exchange(by_domain[i], {}));
-      }
-    auto mounted = routes_.install_batch(transfer::move(contributions));
-    if(mounted.code != execution::GateCode::ok || mounted.mounts.size() != domains.size()) return false;
-    for(std::size_t i = 0; i < domains.size(); ++i) command_mounts_[domains[i]] = mounted.mounts[i].value;
+    if(!commands_.install({options_.review, options_.cache_control})) return false;
     generation_ = generation;
     return phase_.dispatch<E::Activate>();
   }
@@ -1325,13 +1356,13 @@ public:
     if(phase_.state() == S::Closed) return true;
     if(identity_ && !identity_->close()) return false;
     std::vector<control::MountNumber> mounted;
-    for(auto mount : command_mounts_)
+    for(auto mount : commands_.command_mounts_)
       if(mount) mounted.push_back({mount});
-    for(auto group = plugin_commands_.begin(); group != plugin_commands_.end(); ++group) mounted.push_back({group->first});
+    for(auto group = commands_.plugin_commands_.begin(); group != commands_.plugin_commands_.end(); ++group) mounted.push_back({group->first});
     if(!mounted.empty()) {
-      if(routes_.withdraw_batch(transfer::move(mounted)).code != execution::GateCode::ok) return false;
-      command_mounts_.fill(0);
-      plugin_commands_.clear();
+      if(commands_.routes_.withdraw_batch(transfer::move(mounted)).code != execution::GateCode::ok) return false;
+      commands_.command_mounts_.fill(0);
+      commands_.plugin_commands_.clear();
     }
     auto retired = pending_.invalidate(true);
     if(retired.code != control::PendingCode::ok || (draft_  ? retired.tokens != std::vector{draft_->token}
@@ -1359,7 +1390,7 @@ public:
     case ConfigurationQuery::identity_refresh:
       return identity_->configuration(true, joiner);
     case ConfigurationQuery::control_inspect:
-      return routes_.status();
+      return commands_.routes_.status();
     case ConfigurationQuery::cache_inspect:
     case ConfigurationQuery::cache_configure:
     case ConfigurationQuery::plugins_inspect:
@@ -1379,7 +1410,7 @@ public:
   ConfigurationStep begin_configuration(ConfigurationQuery query) {
     if(!on_owner() || (phase_.state() != S::Ready && phase_.state() != S::Consuming) || !generation_ || !controls_mounted() || !identity_)
       return ConfigurationReply{ConfigurationUnavailable{}};
-    if(query == ConfigurationQuery::control_inspect) return ConfigurationReply{routes_.status()};
+    if(query == ConfigurationQuery::control_inspect) return ConfigurationReply{commands_.routes_.status()};
     // Prompt capture for a mutable human control owns the same read lane.
     // Never let an unrelated refresh overtake its exact receipt.
     if(resident_phase_.state() == RS::Profile) return ConfigurationReply{identity::ReadFailure{persistence::Failure{persistence::Code::busy}}};
@@ -1491,15 +1522,15 @@ public:
     return on_owner() && phase_.state() == S::Consuming && resident_phase_.dispatch<RE::Finish>() && phase_.dispatch<E::Finish>();
   }
   HumanReply command_catalogue(bool public_panel) {
-    auto snapshot = routes_.command_catalogue();
+    auto snapshot = commands_.routes_.command_catalogue();
     if(snapshot.code != execution::GateCode::ok) return HumanFailed{HumanError::not_ready};
     HumanCommandCatalog catalog;
     catalog.commands.reserve(snapshot.rows.size());
     std::size_t admitted = 0;
     for(auto declaration : human_commands) {
-      if(!selected_command(declaration.command, options_)) continue;
+      if(!selected_command(declaration.command, {options_.review, options_.cache_control})) continue;
       auto slot = static_cast<std::uint64_t>(declaration.command);
-      auto mount = command_mounts_[domain_index(declaration.domain)];
+      auto mount = commands_.command_mounts_[domain_index(declaration.domain)];
       auto found =
           read_range::first(snapshot.rows.begin(), snapshot.rows.end(), [mount, slot](auto const* row) { return row->mount == mount && row->slot == slot; });
       if(found == snapshot.rows.end()) return HumanFailed{HumanError::not_ready};
@@ -1514,8 +1545,8 @@ public:
       ++admitted;
     }
     for(auto route = snapshot.rows.cbegin(); route != snapshot.rows.cend(); ++route) {
-      auto found = plugin_commands_.find(route->mount);
-      if(found == plugin_commands_.end()) continue;
+      auto found = commands_.plugin_commands_.find(route->mount);
+      if(found == commands_.plugin_commands_.end()) continue;
       auto const* commands = &found->second.declarations;
       auto command = std::ranges::find(*commands, route->slot, &PluginCommandDeclaration::slot);
       if(command == commands->end() || command->info.name != route->name || command->aliases != route->aliases) return HumanFailed{HumanError::not_ready};
@@ -1560,7 +1591,7 @@ public:
   HumanPanelSelection select_panel(HumanMenuChoice input, std::uint64_t scope) {
     if(!on_owner() || phase_.state() != S::Ready || !generation_) return HumanFailed{HumanError::not_ready};
     if(input.kind != HumanMenuKind::panel) return HumanRefused{HumanRefusal::no_confirmation};
-    if(!same_source(scope,input.actor)) return HumanRefused{HumanRefusal::no_confirmation};
+    if(!same_source(scope, input.actor)) return HumanRefused{HumanRefusal::no_confirmation};
     auto identity = input.identity;
     auto selected = select_menu(transfer::move(input), scope_);
     if(std::holds_alternative<HumanFailed>(selected)) return std::get<HumanFailed>(transfer::move(selected));
@@ -1576,7 +1607,7 @@ public:
     if(!panel) return HumanFailed{HumanError::pending_control};
     auto declaration = command_slots[static_cast<std::size_t>(panel->command)];
     if(!declaration || (declaration->panel_label.empty() && panel->command != Command::control)) return HumanFailed{HumanError::catalogue_view};
-    auto pin = routes_.resolve({control::RouteKind::command, std::string(declaration->name)});
+    auto pin = commands_.routes_.resolve({control::RouteKind::command, std::string(declaration->name)});
     if(bound_command(pin) != panel->command) return HumanRefused{HumanRefusal::no_confirmation};
     control::CommandLexeme command{true, std::string(declaration->name), {}, "/" + std::string(declaration->name)};
     if(!panel->argument.empty()) {
@@ -1596,10 +1627,10 @@ public:
       return {HumanControlRoute::unavailable, {}};
     if(!control::slash_candidate(text, false)) return {HumanControlRoute::ordinary, transfer::move(text)};
     auto command = control::lex_command(transfer::move(text));
-    auto pin = routes_.resolve({control::RouteKind::command, command.name});
+    auto pin = commands_.routes_.resolve({control::RouteKind::command, command.name});
     if(pin.code == execution::GateCode::ok) {
-      auto it = plugin_commands_.find(pin.mount);
-      if(it != plugin_commands_.end()) {
+      auto it = commands_.plugin_commands_.find(pin.mount);
+      if(it != commands_.plugin_commands_.end()) {
         auto const* group = &it->second;
         auto item = std::ranges::find(group->declarations, pin.slot, &PluginCommandDeclaration::slot);
         if(item == group->declarations.end()) return {HumanControlRoute::unavailable, {}};
@@ -1634,7 +1665,7 @@ public:
     // A card selection has no authority to change the current human
     // scope or replace an existing draft. Match the issued card and its
     // one pending permit before entering the ordinary confirm route.
-    if(same_source(line.scope,line.actor)) line.scope=scope_;
+    if(same_source(line.scope, line.actor)) line.scope = scope_;
     std::optional<MenuAction> selected_menu;
     if(auto* choice = std::get_if<HumanMenuChoice>(&line.choice)) {
       if(!line.text.empty() || !supports(line.capabilities, ChannelCapabilities::model_menu) || choice->kind != HumanMenuKind::model)
@@ -1668,10 +1699,10 @@ public:
       } else return resident_finish(HumanRefused{HumanRefusal::no_confirmation});
     }
     if(line.scope != scope_) {
-      auto attempt=control::lex_command(line.text);
-      if(attempt.name=="confirm" || (attempt.name=="reset" && !attempt.arguments.empty() && !reset_offer_scope(&attempt.arguments)))
+      auto attempt = control::lex_command(line.text);
+      if(attempt.name == "confirm" || (attempt.name == "reset" && !attempt.arguments.empty() && !reset_offer_scope(&attempt.arguments)))
         return resident_finish(HumanRefused{HumanRefusal::no_confirmation});
-      permit_actor_.assign(std::exchange(line.actor,{}));
+      permit_actor_.assign(std::exchange(line.actor, {}));
       if(auto code = discard_all(); code != control::PendingCode::ok) return resident_finish(pending_failure(code));
       scope_ = line.scope;
     }
@@ -1685,7 +1716,7 @@ public:
     if(selected_menu)
       if(auto* endpoint = std::get_if<MenuEndpoint>(&*selected_menu); endpoint && endpoint->active) active_menu_endpoint.emplace(endpoint->endpoint);
     auto command = selected_menu ? menu_command(*transfer::move(selected_menu)) : control::lex_command(std::exchange(line.text, {}));
-    auto pin = routes_.resolve({control::RouteKind::command, std::exchange(command.name, {})});
+    auto pin = commands_.routes_.resolve({control::RouteKind::command, std::exchange(command.name, {})});
     auto kind = bound_command(pin);
     if(kind == Command::reset) {
       if(auto code = discard(DraftKind::selection); code != control::PendingCode::ok) return resident_finish(pending_failure(code));
@@ -2078,7 +2109,7 @@ private:
     if(control::slash_candidate(input.text, false)) {
       auto command = control::lex_command(std::exchange(input.text, {}));
       auto args = std::exchange(command.arguments, {});
-      auto pin = routes_.resolve({control::RouteKind::command, std::exchange(command.name, {})});
+      auto pin = commands_.routes_.resolve({control::RouteKind::command, std::exchange(command.name, {})});
       auto selected = bound_command(pin);
       if(!selected) {
         if(auto code = discard_all(); code != control::PendingCode::ok) return pending_failure(code);

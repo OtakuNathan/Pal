@@ -17,6 +17,8 @@
 #include "../../../src/bootstrap/tool_group_abort.hpp"
 #include "../../../src/bootstrap/tool_failure.hpp"
 #include <sqlite3.h>
+#include "../../../src/bootstrap/builtin_service.hpp"
+#include "../../../src/execution/tool_activity.hpp"
 #include "../../../src/bootstrap/dialogue.hpp"
 #include "../../../src/bootstrap/dialogue_effects.hpp"
 #include "../../../src/bootstrap/native_tool_execution.hpp"
@@ -1384,6 +1386,10 @@ public:
   }
   std::variant<b::ToolFacetManifest, std::string> describe() noexcept { return table(1, true); }
   b::ToolBindingOutcome bindings(b::ToolBindingWork work) noexcept {
+    if(auto* probe = std::get_if<b::ToolBindingProbe>(&work)) {
+      CHECK(probe->operation == b::BindingProbe::validate_reload);
+      return b::ToolBindingIdle{probe->generation, true, false};
+    }
     if(auto* release = std::get_if<b::ToolBindingRelease>(&work)) {
       if(fault_ == ManagementFault::cleanup && release->generation == 1) return std::string("cleanup failed");
       return b::ToolBindingReleased{release->generation};
@@ -1712,6 +1718,11 @@ void test_live_registry() {
   auto identity = ir::tool_definitions(&frozen).data();
   CHECK((identity && probe.host->generation() == 1 && probe.host->begin_turn("live", {}, {})));
   auto retire = probe.bind<&DirectCall::retire>();
+  CHECK(probe.host->source_width("read_file") == 1);
+  auto invalid_policy = ReloadFacet::manifest(2, false);
+  invalid_policy.policies.emplace("facet_math", b::FacetPolicy{"plugin:other", ex::Mode::direct, 4});
+  CHECK(probe.host->publish_routes(1, transfer::move(invalid_policy), retire)->code == b::ToolHostCode::facet_error);
+  CHECK(probe.host->generation() == 1 && probe.host->source_width("facet_math") == 1);
   auto changed = ReloadFacet::manifest(2, false);
   changed.provider_tools[0].description += "changed";
   CHECK((probe.host->publish_routes(1, transfer::move(changed), retire)->code == b::ToolHostCode::surface_error));
@@ -1723,7 +1734,10 @@ void test_live_registry() {
   };
   CHECK(std::holds_alternative<b::ToolTransform>(invoke_tool(probe.host.get(), &loop, weather("transform"))));
   CHECK((probe.host->submit_call(weather("hold"), probe.bind<&DirectCall::capture>()) == n::Enqueue::queued));
-  CHECK((!probe.host->publish_routes(1, ReloadFacet::manifest(2, false), retire)));
+  auto window = ReloadFacet::manifest(2, false);
+  window.policies.emplace("facet_math", b::FacetPolicy{"plugin:math.multiply", ex::Mode::direct, 3});
+  CHECK((!probe.host->publish_routes(1, transfer::move(window), retire)));
+  CHECK(probe.host->source_width("facet_math") == 3);
   CHECK(probe.host->generation() == 2 && probe.drained.empty() && probe.host->indirect_tool_count() == 0);
   auto current = probe.host->frozen_tools();
   CHECK(ir::tool_definitions(&current).data() == identity);
@@ -1743,6 +1757,7 @@ void test_live_registry() {
   CHECK(result.result.value.content == "1" && probe.drained == std::vector<std::uint64_t>{1});
   CHECK(take<n::Fault>(invoke_tool(probe.host.get(), &loop, transfer::move(resume)), std::source_location::current()).kind == n::FaultKind::stale);
   CHECK((!probe.host->publish_routes(2, ReloadFacet::manifest(3, true), retire)));
+  CHECK(probe.host->source_width("facet_math") == 1);
   CHECK(take<b::ToolCallResult>(invoke_tool(probe.host.get(), &loop, weather("new")), std::source_location::current()).result.value.content == "3");
   auto restored = take<b::ToolCallResult>(invoke_tool(probe.host.get(), &loop, {"live", "restored", "facet_math", ir::Json::object(), 0, {0, 1, 0}, true}),
                                           std::source_location::current());
@@ -1941,6 +1956,30 @@ void test_facet_search_rank() {
     CHECK(uv_loop_close(&loop) == 0);
   }
 }
+void test_activity_projection() {
+  ir::ToolResult result{};
+  result.structured.emplace(ir::Json{{"patch", std::string(16383, 'x') + "中"}, {"status", "running"}, {"session_id", 37}, {"private", "secret"}});
+  auto finish = [source = &result](ex::ActivityProjector fn) { return ex::activity_finish(8, fn, lease::access::make_ro(std::as_const(*source))); };
+  for(auto surface : {b::ExecutionSurface::basic, b::ExecutionSurface::replacement, b::ExecutionSurface::scoped}) {
+    auto policies = b::execution_policies(surface);
+    result.ok = true;
+    for(auto alias : {"edit_file", "write_file"}) {
+      auto rule = policies.find(alias);
+      CHECK(rule != policies.end());
+      auto facts = finish(rule->second.activity);
+      CHECK(facts.size() == 4 && facts["phase"] == "finished" && facts["id"] == 8);
+      CHECK(facts["patch"] == std::string(16383, 'x') && facts["patch_truncated"] == true);
+    }
+    auto shell = policies.find("run_shell");
+    CHECK(shell != policies.end());
+    auto facts = finish(shell->second.activity);
+    CHECK(facts.size() == 4 && facts["session_id"] == 37 && facts["background"] == true);
+    CHECK(finish(nullptr).size() == 2);
+    result.ok = false;
+    CHECK(finish(shell->second.activity).size() == 2);
+  }
+}
+
 void test_invocation_failures() {
   using enum b::InvocationKind;
   using n::execution::Retry;
@@ -2040,6 +2079,7 @@ int main(int argc, char** argv) {
   CHECK(b::scheduling_valid(&declaration));
   wire_json::put(&declaration["search_contract"]["execution"], "is_parallel_safe", true);
   CHECK(!b::scheduling_valid(&declaration));
+  test_activity_projection();
   test_invocation_failures();
   std::string lib_dir = argv[1];
   test_pure_native_discovery_and_execution(lib_dir);

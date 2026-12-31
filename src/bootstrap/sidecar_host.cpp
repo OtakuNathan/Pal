@@ -1,3 +1,4 @@
+#include <pal_native/bind_once.hpp>
 #include "../include/pal_native/stdio_line.hpp"
 #include "../include/pal_native/interop/posix/open/flags.hpp"
 #include "pal_native/interop/uv/thread/start.hpp"
@@ -7,7 +8,9 @@
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "sidecar_host.hpp"
+#include "../detail/notification.hpp"
 #include "sidecar_catalogue.hpp"
+#include "../config/channel_provider_roster.hpp"
 #include "mounted_review.hpp"
 #include "sidecar_approval.hpp"
 #include "sidecar_events.hpp"
@@ -41,6 +44,14 @@ class Directory final {
   Connections links_{loop_};
   std::map<std::string, std::unique_ptr<Session>> sessions_;
   std::map<Id, Snapshot> generations_;
+  // Binding work is exclusive. The trial process receives no live callbacks,
+  // routes or peer links until the owner commits the new route generation.
+  struct Trial {
+    std::string id;
+    Id base, revision;
+    Provider definition;
+  };
+  std::optional<Trial> trial_;
   std::vector<std::unique_ptr<Session>> retired_;
   std::set<std::string> observing_;
   std::map<std::string, std::string> overflow_;
@@ -60,11 +71,21 @@ class Directory final {
                                           if(!receipt || !receipt->accepted) std::fputs("peer acquisition receipt unavailable\n", stderr);
                                         }});
   }
+  // Out-of-band traffic has no invocation pin. It can use only a
+  // published membership, never the most recently *prepared* directory.
+  bool published_member(std::string const* name) const noexcept {
+    if(generations_.empty()) return false;
+    auto const* head = &generations_.rbegin()->second;
+    if(head->pending) {
+      auto prior = generations_.find(head->pending->base);
+      return prior != generations_.end() && prior->second.installed.contains(*name);
+    }
+    return head->installed.contains(*name);
+  }
   bool admitted(Grant const* key) noexcept {
     if(generations_.empty() || !uv_is_active(interop::uv_handle(&timer_))) return false;
-    auto const* members = &generations_.rbegin()->second.installed;
-    auto visible = [this, members](std::string const* name) {
-      if(!name->starts_with("channel:")) return members->contains(*name);
+    auto visible = [this](std::string const* name) {
+      if(!name->starts_with("channel:")) return published_member(name);
       auto session = sessions_.find(*name);
       return session != sessions_.end() &&
              read_range::any(presenters_.begin(), presenters_.end(), [name, attachment = session->second->attachment()](auto const* pin) {
@@ -72,6 +93,18 @@ class Directory final {
              });
     };
     return visible(&key->provider) && visible(&key->consumer);
+  }
+  void register_session(std::string id, Provider const* p) {
+    sessions_.emplace(id, std::make_unique<Session>(loop_, p->spec, [self = access_, id] { self->owner_->revoke(&id); }));
+    listen(id);
+    if(p->spec.contract.contains("projection"))
+      sessions_.at(id)->published([self = access_, id] {
+        std::vector<std::pair<Id, Json>> bindings;
+        for(auto it = self->owner_->views_.begin(); it != self->owner_->views_.end(); ++it)
+          if(it->first.first == id) bindings.emplace_back(it->first.second, it->second);
+        return bindings;
+      });
+    dependencies(&id, &p->dependencies);
   }
   void listen(std::string id) {
     sessions_.at(id)->listener([self = access_, id](sidecar::Request req) {
@@ -148,7 +181,7 @@ class Directory final {
     }
   }
   bool admit(std::string id, Id attachment, std::string part) {
-    if(event_drains_.contains(attachment)) return false;
+    if(!published_member(&id) || event_drains_.contains(attachment)) return false;
     auto grant = installation_.grants.find(id);
     if(grant == installation_.grants.end()) return false;
     auto const* contract = &grant->second.spec.contract;
@@ -168,7 +201,9 @@ class Directory final {
       stdio::line(stderr, {"plugin task event unconfirmed: ", id});
       return true;
     }
-    bool origin = (*contract)["post_events"] == "origin.v1";
+    auto wire = event_wire(contract);
+    if(wire == EventWire::none) return false;
+    bool origin = wire == EventWire::origin;
     std::string part_id = "primary", summary, reference;
     if(!origin && packet.is_array() && packet.size() == 8) {
       auto* trace = &packet.back();
@@ -183,7 +218,7 @@ class Directory final {
       if(part_id.empty() || (!reference.empty() && (id != installation_.role_provider || reference.starts_with("device:")))) return false;
       packet.erase(packet.end() - 1);
     }
-    auto response = read_event(transfer::move(packet), false, origin ? &origins_[id] : nullptr, true);
+    auto response = read_event(transfer::move(packet), false, origin ? &origins_[id] : nullptr, wire);
     auto* notice = std::get_if<TaskNotice>(&response.read);
     if(!notice) {
       std::fputs("plugin task event unconfirmed\n", stderr);
@@ -320,7 +355,21 @@ class Directory final {
   size_t remaining_{};
   size_t withdrawals_{};
   int cleanup_{};
-  std::string activation_error_;
+  lifecycle::Hub hub_;
+  using HubEvent = lifecycle::Hub::Event;
+  std::set<std::string> prepared_, cancelled_;
+  std::map<std::string, detail::Notification> faults_;
+  void observe_fault(std::string const* id, Session const* peer) noexcept {
+    auto cell = faults_.find(*id);
+    if(cell == faults_.end()) return;
+    if(peer->unavailable()) {
+      if(!cell->second.sent()) cell->second.notify();
+    } else if(cell->second.sent()) cell->second.reset();
+  }
+  void track(std::string id, ToolFacetManifest* manifest) {
+    auto* cell = &faults_.try_emplace(id).first->second;
+    manifest->faults.try_emplace(id, [flag = lease::access::make_ro<lease::access::shared>(std::as_const(*cell))] { return flag->sent(); });
+  }
   std::set<std::string> unavailable_;
   std::optional<flux_foundry::uv_executor> executor_;
   uv_thread_t thread_{};
@@ -351,7 +400,10 @@ class Directory final {
   static void tick(uv_timer_t* timer) noexcept {
     auto* self = &*static_cast<Directory*>(timer->data);
     self->retired_.clear();
-    for(auto it = self->sessions_.begin(); it != self->sessions_.end(); ++it) it->second->tick(self->links_.pairing(it->first));
+    for(auto it = self->sessions_.begin(); it != self->sessions_.end(); ++it) {
+      it->second->tick(self->links_.pairing(it->first));
+      self->observe_fault(&it->first, it->second.get());
+    }
   }
   static void drain(uv_async_t* signal) noexcept {
     auto* self = &*static_cast<Directory*>(signal->data);
@@ -396,6 +448,7 @@ class Directory final {
                                          }});
   }
   void retire() noexcept {
+    if(!hub_.apply(HubEvent::Shutdown)) return;
     uv_timer_stop(&timer_);
     // Close admission first. Keep Portal and peer links alive until each
     // producer releases its last claim, including a crossing PostEvent.
@@ -492,6 +545,7 @@ class Directory final {
       executor_.reset();
       builtin_.clear();
       sessions_.clear();
+      if(!hub_.apply(HubEvent::Joined)) cleanup_ = UV_EINVAL;
       uv_run(loop, UV_RUN_DEFAULT);
       if(auto status = uv_loop_close(loop)) {
         stdio::line(stderr, {"plugin owner: uv_loop_close failed (", uv_err_name(status), ")"});
@@ -511,6 +565,7 @@ class Directory final {
     };
     if(uv_timer_start(&timer_, tick, 200, 200)) return reject("plugin owner timer failed");
     std::map<std::string, Id> members;
+    bool scoped = false;
     for(auto it = installation_.grants.cbegin(); it != installation_.grants.cend(); ++it) {
       auto id = it->first;
       auto const* p = &it->second;
@@ -518,23 +573,12 @@ class Directory final {
         if(p->enabled) members.emplace(id, 1);
         continue;
       }
-      if(p->create) {
-        if(p->enabled) builtin_.emplace(id, p->create(loop_));
-      } else sessions_.emplace(id, std::make_unique<Session>(loop_, p->spec, [self = access_, id]() { self->owner_->revoke(&id); }));
-      if(!p->create) listen(id);
+      if(p->spec.scoped_manifest) scoped = true;
       if(p->obsolete) {
         unavailable_.insert(id);
         stdio::line(stderr, {"plugin ", id.c_str(), " obsolete pull event contract, left detached for upgrade"});
         continue;
       }
-      if(p->spec.contract.contains("projection"))
-        sessions_.at(id)->published([self = access_, id] {
-          std::vector<std::pair<Id, Json>> bindings;
-          for(auto it = self->owner_->views_.begin(); it != self->owner_->views_.end(); ++it)
-            if(it->first.first == id) bindings.emplace_back(it->first.second, it->second);
-          return bindings;
-        });
-      dependencies(&id, &p->dependencies);
       if(!p->create && !p->spec.scoped_manifest && (!p->spec.contract.at("tools").empty() || p->spec.contract.contains("projection")) &&
          (!p->spec.contract.contains("tool_result_api") || p->spec.contract.at("tool_result_api") != 3)) {
         unavailable_.insert(id);
@@ -542,7 +586,24 @@ class Directory final {
         continue;
       }
       if(p->enabled) members.emplace(id, 1);
-      if(p->spec.contract.contains("observations")) observing_.insert(id);
+    }
+    // Check static claims before granting a process an attachment. A role's
+    // sole scoped manifest is known only after its mandatory handshake.
+    std::optional<Publication> staged;
+    if(!scoped) {
+      auto checked = startup_catalogue(&installation_, members, nullptr);
+      if(auto* error = std::get_if<std::string>(&checked)) return reject(std::exchange(*error, {}));
+      staged.emplace(std::get<Publication>(transfer::move(checked)));
+      for(auto it = installation_.refusal_reasons.cbegin(); it != installation_.refusal_reasons.cend(); ++it) unavailable_.insert(it->first);
+      lease::access::make_rw(members).assign(staged->snapshot.installed);
+    }
+    for(auto it = installation_.grants.cbegin(); it != installation_.grants.cend(); ++it) {
+      auto const* p = &it->second;
+      if(p->physical) continue;
+      if(p->create) {
+        if(p->enabled) builtin_.emplace(it->first, p->create(loop_));
+      } else register_session(it->first, p);
+      if(members.contains(it->first) && p->spec.contract.contains("observations")) observing_.insert(it->first);
     }
     auto notices = source(false);
     auto inputs = source(true);
@@ -555,67 +616,69 @@ class Directory final {
       ordered_.insert(installation_.role_provider);
       mounted_.push_back(".access");
     }
-    auto open_session = [this](std::string id) {
-      ++remaining_;
-      project(id, 1, Notify{[self = access_, id = std::string(id)](int code) {
-                if(!code) {
-                  --self->owner_->remaining_;
-                  return;
-                }
-                auto const* definition = &self->owner_->installation_.grants.at(id);
-                auto const* service = &definition->spec;
-                if(!definition->entry.empty() && !service->scoped_manifest) {
-                  self->owner_->unavailable_.insert(id);
-                  stdio::line(stderr, {"plugin ", id.c_str(), " startup handshake failed (", uv_strerror(code), "), left detached for repair"});
-                  self->owner_->sessions_.at(id)->retire(Notify{[self, id](int retired) {
-                    --self->owner_->remaining_;
-                    if(retired) stdio::line(stderr, {"plugin ", id.c_str(), " startup cleanup failed (", uv_strerror(retired), ")"});
-                  }});
-                  return;
-                }
-                --self->owner_->remaining_;
-                if(self->owner_->activation_error_.empty()) self->owner_->activation_error_.assign("startup handshake failed for " + id);
-              }});
-    };
+    // Residency governs idle retention. A dynamic route set must be
+    // materialized even for a device that can later sleep.
+    // Only the dedicated role executable has a mandatory, live-only surface.
+    // Resident boot publishes host and dormant declarations without calling a peer.
+    std::vector<std::string> pending;
+    bool waiting_for_channel = false;
+    if(scoped) {
+      auto* role = sessions_.at("role").get();
+      std::optional<int> opened;
+      role->activate(Notify{ff_static::bind_once([](auto out, int status) { out->emplace(status); }, lease::access::make_rw(opened))});
+      while(!opened) uv_run(loop, UV_RUN_ONCE);
+      if(*opened) return reject("role handshake failed");
+      wire_json::replace(&installation_.grants.at("role").spec.contract, role->admitted());
+      role->registered();
+    } else {
+      // Physical providers have a separate endpoint owner. Its receipt
+      // is required before even an indirect tool can be discovered.
+      for(auto it = installation_.grants.cbegin(); it != installation_.grants.cend(); ++it)
+        if(it->second.physical && members.erase(it->first)) waiting_for_channel = true;
+      for(auto it = installation_.candidates.cbegin(); it != installation_.candidates.cend(); ++it) {
+        auto process = sessions_.find(it->id);
+        if(process == sessions_.end() || !members.contains(it->id)) continue;
+        bool suspended =
+            read_range::any(it->dependencies.cbegin(), it->dependencies.cend(), [current = &members](auto const* dep) { return !current->contains(*dep); });
+        if(!process->second->needs_preparation() && !suspended) continue;
+        members.erase(it->id);
+        pending.push_back(it->id);
+        observing_.erase(it->id);
+      }
+    }
+    for(auto it = installation_.candidates.cbegin(); it != installation_.candidates.cend(); ++it)
+      if(members.contains(it->id)) mounted_.push_back(it->id);
+    if(!staged || !pending.empty() || waiting_for_channel) {
+      auto compiled = compile(&installation_, members, 1, &views_);
+      if(auto* error = std::get_if<std::string>(&compiled)) return reject(std::exchange(*error, {}));
+      auto initial = std::get<Publication>(transfer::move(compiled));
+      // Freeze static contracts in exactly the original order, including
+      // dormant definitions. Publication of live handlers is independent.
+      if(staged) {
+        lease::access::make_rw(initial.manifest.guides).assign(std::exchange(staged->manifest.guides, {}));
+        initial.manifest.turn_destinations = staged->manifest.turn_destinations;
+        initial.manifest.service_deadline = staged->manifest.service_deadline;
+        initial.manifest.expose_discovery_builtins = staged->manifest.expose_discovery_builtins;
+      }
+      staged.emplace(transfer::move(initial));
+    }
+    auto initial = std::exchange(staged, {}).value();
     for(auto it = sessions_.cbegin(); it != sessions_.cend(); ++it)
-      if(it->second->resident() && members.contains(it->first) && !ordered_.contains(it->first)) open_session(it->first);
-    // The roster is dependency-first. Only dependent residents need ordered readiness.
-    for(auto c = installation_.candidates.cbegin(); c != installation_.candidates.cend(); ++c) {
-      if(!members.contains(c->id)) continue;
-      if(read_range::any(c->dependencies.begin(), c->dependencies.end(), [this](auto const* dep) { return unavailable_.contains(*dep); })) {
-        unavailable_.insert(c->id);
-        stdio::line(stderr, {"plugin ", c->id.c_str(), " suspended because a dependency failed at startup"});
-        continue;
-      }
-      mounted_.push_back(c->id);
-      auto entry = sessions_.find(c->id);
-      if(ordered_.contains(c->id) && entry != sessions_.end() && entry->second->resident()) {
-        open_session(c->id);
-        while(remaining_) uv_run(loop, UV_RUN_ONCE);
-        if(!activation_error_.empty()) break;
-      }
-    }
-    while(remaining_) uv_run(loop, UV_RUN_ONCE);
-    if(!activation_error_.empty()) return reject(std::exchange(activation_error_, {}));
-    for(auto id = unavailable_.cbegin(); id != unavailable_.cend(); ++id) {
-      members.erase(*id);
-      observing_.erase(*id);
-      std::erase(mounted_, *id);
-    }
-    for(auto grant = installation_.grants.begin(); grant != installation_.grants.end(); ++grant) {
-      auto* spec = &grant->second.spec;
-      if(spec->scoped_manifest) wire_json::replace(&spec->contract, sessions_.at(grant->first)->admitted());
-    }
-    auto compiled = compile(&installation_, transfer::move(members), 1, &views_);
-    if(std::holds_alternative<std::string>(compiled)) return reject(std::get<std::string>(transfer::move(compiled)));
-    auto initial = std::get<Publication>(transfer::move(compiled));
+      if(it->first != ".access") track(it->first, &initial.manifest);
+    for(auto it = pending.cbegin(); it != pending.cend(); ++it) unavailable_.insert(*it);
+    lease::access::make_rw(initial.manifest.startup_devices).assign(transfer::move(pending));
     generations_.emplace(1, std::exchange(initial.snapshot, {}));
     executor_.emplace(std::nothrow, loop, 256, 32);
     if(executor_->error()) return reject("plugin owner executor unavailable");
     if(uv_async_init(loop, &shutdown_, drain)) return reject("plugin owner shutdown unavailable");
     uv_handle_set_data(interop::uv_handle(&shutdown_), this);
+    initial.manifest.refusal_reasons.merge(installation_.refusal_reasons);
+    for(auto id = unavailable_.cbegin(); id != unavailable_.cend(); ++id)
+      if(!members.contains(*id) && std::ranges::find(initial.manifest.startup_devices, *id) == initial.manifest.startup_devices.end())
+        initial.manifest.refusal_reasons.try_emplace(*id, "startup failed or dependency unavailable");
     initial.manifest.unavailable_on_start.assign(unavailable_.begin(), unavailable_.end());
     unavailable_.clear();
+    if(!hub_.apply(HubEvent::Start)) return reject("plugin hub start refused");
     initial_.emplace<ToolFacetManifest>(transfer::move(initial).manifest);
     ready_.release();
     close();
@@ -717,7 +780,7 @@ class Directory final {
                 done->finish(
                     failure(id, "plugin_abort_unconfirmed", "Invalid plugin receipt. Cleanup was not confirmed. Inspect plugin state before retrying.", true));
               },
-              softusb::Reservation{port, token}, transfer::move(done))});
+              dock::Reservation{port, token}, transfer::move(done))});
     }
     auto reply = std::get<ToolFacetInvokeReply>(transfer::move(decoded));
     if(!reply.transport_ok || !reply.delivery_token || reply.captures.empty()) return done->finish(transfer::move(reply));
@@ -877,28 +940,123 @@ class Directory final {
         transfer::move(request), 5000,
         transport::ResponsePort{PolicyReply{access_, key, endpoint, transfer::move(id), transfer::move(body), transfer::move(rule), transfer::move(reply)}});
   }
-  void publish(Compiled compiled, BindReply reply, std::string changed) noexcept {
+  void stage(Compiled compiled, BindReply reply, std::string changed) noexcept {
     if(std::holds_alternative<std::string>(compiled)) return reply->finish(std::get<std::string>(transfer::move(compiled)));
     auto publication = std::get<Publication>(transfer::move(compiled));
     auto attaching = publication.snapshot.installed.contains(changed);
+    if(attaching) publication.manifest.repaired_version.assign(installation_.grants.at(changed).verified_version);
+    auto current = generations_.rbegin();
+    if(current->second.installed.contains(changed) != attaching)
+      publication.snapshot.pending.emplace(Snapshot::Change{current->first, transfer::move(changed)});
     if(!generations_.emplace(publication.manifest.generation, std::exchange(publication.snapshot, {})).second)
       return reply->finish(std::string("duplicate tool generation"));
-    if(installation_.grants.at(changed).physical) return reply->finish(transfer::move(publication).manifest);
-    if(attaching) {
+    reply->finish(transfer::move(publication).manifest);
+  }
+  // Binding work is exclusive. The existing release receipt identifies
+  // which side won, even while an older projection is still pinned.
+  void confirm_membership(Id released) noexcept {
+    auto next = generations_.upper_bound(released);
+    if(next == generations_.end()) return;
+    auto* snapshot = &next->second;
+    if(!snapshot->pending || snapshot->pending->base != released) return;
+    auto changed = std::exchange(snapshot->pending, {}).value().device;
+    auto const* provider = &installation_.grants.at(changed);
+    if(provider->physical) return;
+    if(snapshot->installed.contains(changed)) {
+      if(auto it = sessions_.find(changed); it != sessions_.end()) {
+        it->second->registered();
+        observe_fault(&changed, it->second.get());
+      }
       if(std::ranges::find(mounted_, changed) == mounted_.end()) mounted_.push_back(changed);
-      if(installation_.grants.at(changed).spec.contract.contains("observations")) observing_.insert(changed);
+      if(provider->spec.contract.contains("observations") && observing_.insert(changed).second && !snapshot_.empty()) {
+        auto observer = sessions_.find(changed);
+        if(observer != sessions_.end()) event(&changed, observer->second->port(), snapshot_);
+      }
     } else {
       std::erase(mounted_, changed);
       observing_.erase(changed);
+      overflow_.erase(changed);
     }
-    reply->finish(transfer::move(publication).manifest);
   }
   std::string provider(std::string_view entry) const {
     for(auto it = installation_.grants.cbegin(); it != installation_.grants.cend(); ++it)
       if(it->second.entry == entry) return it->first;
+    for(auto it = installation_.refused.cbegin(); it != installation_.refused.cend(); ++it)
+      if(it->second == entry) return it->first;
     return {};
   }
   Compiled projected(Members members, Id revision) const noexcept { return compile(&installation_, transfer::move(members), revision, &views_); }
+  bool independent(std::string id, Provider const* p) const {
+    auto const* contract = &p->spec.contract;
+    if(p->physical || p->create || !p->dependencies.empty() || p->replacement || p->spec.scoped_manifest || p->obsolete || contract->contains("post_events") ||
+       contract->contains("consumes") || contract->contains("provides") || contract->contains("controls") || contract->contains("projection") ||
+       !contract->contains("observations"))
+      return false;
+    for(auto c = installation_.candidates.cbegin(); c != installation_.candidates.cend(); ++c)
+      if(std::ranges::find(c->dependencies, id) != c->dependencies.end()) return false;
+    return true;
+  }
+  void drop_trial(BindReply reply, Id generation, std::string reason) noexcept {
+    sessions_.at(".candidate")
+        ->retire(Notify{ff_static::bind_once(
+            [self = access_, generation](std::string reason, auto answer, int status) {
+              auto* owner = self->owner_;
+              auto slot = owner->sessions_.extract(".candidate");
+              owner->retired_.push_back(std::exchange(slot.mapped(), {}));
+              owner->trial_.reset();
+              if(status) reason += "; trial cleanup failed: " + std::string(uv_strerror(status));
+              if(!reason.empty()) return answer->finish(transfer::move(reason));
+              answer->finish(ToolBindingReleased{generation});
+            },
+            transfer::move(reason), transfer::move(reply))});
+  }
+  // Validate a replacement while the previous attachment is still intact.
+  // Static devices can reuse the result at attach. A dynamic device must
+  // pass the complete compiler again with its own freshly negotiated view.
+  Compiled check_candidate(Installation const* prospective, Members members, Id revision, std::string id) const {
+    auto dynamic = prospective->grants.at(id).spec.contract.contains("projection");
+    return compile(prospective, transfer::move(members), revision, &views_, transfer::move(id),
+                   dynamic ? CataloguePass::before_projection : CataloguePass::complete);
+  }
+  void stage_replacement(std::string id, Members members, Id base, Id revision, BindReply reply) noexcept {
+    auto entry = std::ranges::find(installation_.candidates, id, &ToolServiceProviders::Candidate::id);
+    if(trial_ || entry == installation_.candidates.end() || !members.contains(id) || !independent(id, &installation_.grants.at(id)))
+      return reply->finish(std::string("No isolated reload slot"));
+    auto plan = recheck(&installation_, &*entry, false);
+    if(std::holds_alternative<std::string>(plan)) return reply->finish(std::get<std::string>(transfer::move(plan)));
+    auto definition = std::get<Provider>(transfer::move(plan));
+    if(!independent(id, &definition)) return reply->finish(std::string("Reload changes device ownership"));
+    members.insert_or_assign(id, revision);
+    auto prospective = installation_;
+    prospective.grants.insert_or_assign(id, definition);
+    auto proposal = check_candidate(&prospective, transfer::move(members), revision, id);
+    if(std::holds_alternative<std::string>(proposal)) return reply->finish(std::get<std::string>(transfer::move(proposal)));
+    trial_.emplace(Trial{id, base, revision, transfer::move(definition)});
+    auto process = std::make_unique<Session>(loop_, trial_->definition.spec);
+    auto endpoint = sessions_.emplace(".candidate", transfer::move(process)).first->second->port();
+    endpoint->activate(Notify{ff_static::bind_once(
+        [self = access_, id](auto candidate, auto answer, int status) {
+          if(status)
+            return self->owner_->drop_trial(transfer::move(answer), 0,
+                                            std::string("Candidate startup failed; previous generation retained: ") + uv_strerror(status));
+          self->owner_->stage(transfer::move(candidate), transfer::move(answer), id);
+        },
+        transfer::move(proposal), transfer::move(reply))});
+  }
+  std::string activation_error(std::string const* id, int rc) const {
+    return std::string("plugin activation failed: ") + sessions_.at(*id)->failure_stage() + " (" + uv_strerror(rc) + ")";
+  }
+  void refuse_projection(std::string id, bool activating, BindReply reply, std::string reason) noexcept {
+    // Refresh borrows an existing generation. Only a new attachment owns
+    // a process to retire. Do not report a failed attach while it is busy.
+    if(!activating) return reply->finish(transfer::move(reason));
+    sessions_.at(id)->retire(Notify{ff_static::bind_once(
+        [](std::string message, auto answer, int status) {
+          if(status) message += "; candidate cleanup failed: " + std::string(uv_strerror(status));
+          answer->finish(transfer::move(message));
+        },
+        transfer::move(reason), transfer::move(reply))});
+  }
   void change(ToolBindingChange request, BindReply reply) noexcept {
     auto channel = request.provider.starts_with("channel:");
     auto id = channel ? request.provider.substr(8) : provider(request.provider);
@@ -907,7 +1065,8 @@ class Directory final {
     auto fresh = id.empty() && request.attach && request.discovered && request.provider.starts_with(prefix) && request.provider.ends_with(suffix) &&
                  request.provider.size() > prefix.size() + suffix.size();
     if(fresh) id.assign(request.provider.substr(prefix.size(), request.provider.size() - prefix.size() - suffix.size()));
-    if(id.empty() || current == generations_.end() || request.generation <= request.base || generations_.contains(request.generation))
+    if(id.empty() || current == generations_.end() || current->first != generations_.rbegin()->first || current->second.pending ||
+       request.generation <= request.base || generations_.contains(request.generation))
       return reply->finish(std::string("unknown plugin or stale generation"));
     auto members = current->second.installed;
     if(channel) {
@@ -915,10 +1074,26 @@ class Directory final {
       if(p == installation_.grants.end() || !p->second.physical) return reply->finish(std::string("missing channel tool grant"));
       if(request.attach) members.insert_or_assign(id, request.generation);
       else members.erase(id);
-      return publish(projected(transfer::move(members), request.generation), transfer::move(reply), id);
+      return stage(projected(transfer::move(members), request.generation), transfer::move(reply), id);
     }
 
-    if(request.attach && !members.contains(id) && (fresh || !installation_.grants.at(id).create)) {
+    if(request.replace) return stage_replacement(id, transfer::move(members), request.base, request.generation, transfer::move(reply));
+    const bool activating = request.attach && !members.contains(id);
+    if(activating && prepared_.erase(id)) {
+      auto* slot = sessions_.at(id).get();
+      if(slot->unavailable() || (slot->needs_preparation() && !slot->active())) return reply->finish(std::string("prepared plugin disconnected"));
+      members.emplace(id, 1);
+      auto compiled = compile(&installation_, transfer::move(members), request.generation, &views_, id, CataloguePass::complete);
+      if(auto* error = std::get_if<std::string>(&compiled)) {
+        if(views_.contains({id, 1})) discard_view(id, 1);
+        return refuse_projection(id, true, transfer::move(reply), std::exchange(*error, {}));
+      }
+      return stage(transfer::move(compiled), transfer::move(reply), id);
+    }
+    std::optional<Publication> checked;
+    const bool repair = installation_.refused.contains(id);
+    if(repair && !request.attach) return reply->finish(std::string("plugin already detached for repair"));
+    if(activating && (fresh || repair || !installation_.grants.at(id).create)) {
       auto entry = std::ranges::find(installation_.candidates, id, &ToolServiceProviders::Candidate::id);
       if(fresh && (entry != installation_.candidates.end() || installation_.grants.contains(id))) return reply->finish(std::string("occupied plugin identity"));
       if(!fresh && entry == installation_.candidates.end()) return reply->finish(std::string("missing installed plugin"));
@@ -930,11 +1105,21 @@ class Directory final {
       auto plan = recheck(&installation_, &facts, fresh);
       if(std::holds_alternative<std::string>(plan)) return reply->finish(std::get<std::string>(transfer::move(plan)));
       auto definition = std::get<Provider>(transfer::move(plan));
-      if(fresh) {
-        installation_.discovered.insert(id);
-        dependencies(&id, &facts.dependencies);
-        sessions_.emplace(id, std::make_unique<Session>(loop_, definition.spec, [self = access_, id] { self->owner_->revoke(&id); }));
-        listen(id);
+      // Check the private candidate before replacing the dormant declaration
+      // or consuming a repair slot. Projection data arrives after handshake.
+      auto prospective = installation_;
+      prospective.grants.insert_or_assign(id, definition);
+      if(fresh) prospective.discovered.insert(id);
+      if(repair) prospective.refused.erase(id);
+      members.emplace(id, request.generation);
+      auto dynamic = definition.spec.contract.contains("projection");
+      auto proposal = check_candidate(&prospective, members, request.generation, id);
+      if(auto* error = std::get_if<std::string>(&proposal)) return reply->finish(std::exchange(*error, {}));
+      if(!dynamic) checked.emplace(std::get<Publication>(transfer::move(proposal)));
+      if(fresh || repair) {
+        if(fresh) installation_.discovered.insert(id);
+        else installation_.refused.erase(id);
+        register_session(id, &definition);
       } else if(!sessions_.at(id)->replace(definition.spec)) return reply->finish(std::string("plugin still retiring"));
       installation_.grants.insert_or_assign(id, transfer::move(definition));
       if(fresh) installation_.candidates.push_back(transfer::move(facts));
@@ -945,36 +1130,92 @@ class Directory final {
     if(request.attach && definition->spec.contract.contains("projection")) {
       project(id, request.generation,
               Notify{ff_static::bind_once(
-                  [self = access_, id, revision = request.generation](auto members, auto reply, int rc) {
-                    if(rc) return reply->finish(std::string("plugin projection refused: ") + uv_strerror(rc));
+                  [self = access_, id, revision = request.generation, activating](auto members, auto reply, int rc) {
+                    if(rc)
+                      return self->owner_->refuse_projection(id, activating, transfer::move(reply),
+                                                             std::string("plugin projection refused: ") + uv_strerror(rc));
                     auto prepared = self->owner_->projected(transfer::move(members), revision);
-                    if(std::holds_alternative<std::string>(prepared)) self->owner_->discard_view(id, revision);
-                    self->owner_->publish(transfer::move(prepared), transfer::move(reply), id);
+                    if(auto* error = std::get_if<std::string>(&prepared)) {
+                      self->owner_->discard_view(id, revision);
+                      return self->owner_->refuse_projection(id, activating, transfer::move(reply), std::exchange(*error, {}));
+                    }
+                    self->owner_->stage(transfer::move(prepared), transfer::move(reply), id);
                   },
                   transfer::move(members), transfer::move(reply))});
       return;
     }
-    auto candidate = compile(&installation_, transfer::move(members), request.generation, &views_, id);
+    auto candidate = checked ? Compiled{*transfer::move(checked)}
+                             : compile(&installation_, transfer::move(members), request.generation, &views_, id, CataloguePass::complete);
     if(definition->create) {
       if(request.attach && !builtin_.contains(id) && std::holds_alternative<Publication>(candidate)) builtin_.emplace(id, definition->create(loop_));
-      return publish(transfer::move(candidate), transfer::move(reply), id);
+      return stage(transfer::move(candidate), transfer::move(reply), id);
     }
     auto* process = &sessions_.find(id)->second;
     if(!request.attach || !(*process)->resident() || std::holds_alternative<std::string>(candidate))
-      return publish(transfer::move(candidate), transfer::move(reply), id);
+      return stage(transfer::move(candidate), transfer::move(reply), id);
     start_bound(&id, (*process)->port(),
                 Notify{ff_static::bind_once(
                     [self = access_, id](auto proposal, auto answer, int rc) {
-                      if(rc) return answer->finish(std::string("plugin activation failed: ") + uv_strerror(rc));
-                      self->owner_->publish(transfer::move(proposal), transfer::move(answer), id);
+                      if(rc) return answer->finish(self->owner_->activation_error(&id, rc));
+                      self->owner_->stage(transfer::move(proposal), transfer::move(answer), id);
                     },
                     transfer::move(candidate), transfer::move(reply))});
   }
   void change(ToolBindingProbe request, BindReply reply) noexcept {
+    if(request.operation == BindingProbe::repair_channel) {
+      if(!generations_.contains(request.generation)) return reply->finish(std::string("Stale channel repair"));
+      auto result = inspect_channel_repair(&installation_, std::exchange(request.provider, {}));
+      if(auto* error = std::get_if<std::string>(&result)) return reply->finish(std::exchange(*error, {}));
+      return reply->finish(std::get<ChannelAdmission>(transfer::move(result)));
+    }
+    if(request.operation == BindingProbe::cancel_prepare) {
+      auto id = std::exchange(request.provider, {});
+      auto it = sessions_.find(id);
+      if(it == sessions_.end() || published_member(&id)) return reply->finish(std::string("Stale startup cancellation"));
+      cancelled_.insert(id);
+      prepared_.erase(id);
+      views_.erase({id, 1});
+      return it->second->retire(Notify{ff_static::bind_once(
+          [](auto done, int rc) {
+            if(rc) return done->finish(std::string("Startup cleanup failed: ") + uv_strerror(rc));
+            done->finish(ToolBindingIdle{1, true});
+          },
+          transfer::move(reply))});
+    }
+    if(request.operation == BindingProbe::prepare) {
+      auto id = std::exchange(request.provider, {});
+      auto it = sessions_.find(id);
+      if(it == sessions_.end() || published_member(&id) || prepared_.contains(id) || cancelled_.contains(id))
+        return reply->finish(std::string("stale attachment preparation"));
+      auto ready = Notify{ff_static::bind_once(
+          [self = access_, id](auto done, int rc) {
+            if(self->owner_->cancelled_.contains(id)) {
+              self->owner_->views_.erase({id, 1});
+              return done->finish(std::string("Startup cancelled"));
+            }
+            if(rc) return self->owner_->refuse_projection(id, true, transfer::move(done), self->owner_->activation_error(&id, rc));
+            self->owner_->prepared_.insert(id);
+            done->finish(ToolBindingIdle{1, true});
+          },
+          transfer::move(reply))};
+      if(!it->second->needs_preparation()) return ready(0);
+      return project(id, 1, transfer::move(ready));
+    }
     auto id = provider(request.provider);
     auto current = generations_.find(request.generation);
     if(id.empty() || current == generations_.end() || !current->second.installed.contains(id))
       return reply->finish(std::string("idle probe generation unavailable"));
+    if(request.operation == BindingProbe::validate_reload && !builtin_.contains(id)) {
+      auto entry = std::ranges::find(installation_.candidates, id, &ToolServiceProviders::Candidate::id);
+      if(entry == installation_.candidates.end()) return reply->finish(std::string("No installed plugin declaration"));
+      auto plan = recheck(&installation_, &*entry, false);
+      if(std::holds_alternative<std::string>(plan)) return reply->finish(std::get<std::string>(transfer::move(plan)));
+      auto prospective = installation_;
+      prospective.grants.insert_or_assign(id, std::get<Provider>(transfer::move(plan)));
+      auto proposal = check_candidate(&prospective, current->second.installed, request.generation, id);
+      if(auto* error = std::get_if<std::string>(&proposal)) return reply->finish(std::exchange(*error, {}));
+      return reply->finish(ToolBindingIdle{request.generation, true, independent(id, &installation_.grants.at(id))});
+    }
     if(auto local = builtin_.find(id); local != builtin_.end()) return reply->finish(ToolBindingIdle{request.generation, local->second->idle()});
     sessions_.find(id)->second->probe(Notify{[gen = request.generation, answer = transfer::move(reply)](int rc) {
       if(rc && rc != UV_EBUSY) return answer->finish(std::string("plugin idle probe failed"));
@@ -999,8 +1240,27 @@ class Directory final {
   void change(ToolBindingRelease request, BindReply reply) noexcept {
     auto past = generations_.find(request.generation);
     if(past == generations_.end() || generations_.size() < 2) return reply->finish(std::string("tool generation not held"));
+    confirm_membership(request.generation);
     auto old = std::exchange(past->second.installed, {});
     generations_.erase(past);
+    if(trial_ && (trial_->revision == request.generation || trial_->base == request.generation)) {
+      // Releasing the candidate is rollback. Releasing the old generation
+      // commits the handover after all old callers have surrendered their pins.
+      if(trial_->base == request.generation) {
+        auto id = trial_->id;
+        sessions_.at(id)->revoke_handler({});
+        auto previous = sessions_.extract(id);
+        auto candidate = sessions_.extract(".candidate");
+        previous.key().assign(".candidate");
+        candidate.key().assign(id);
+        sessions_.insert(transfer::move(candidate));
+        sessions_.insert(transfer::move(previous));
+        sessions_.at(id)->revoke_handler([self = access_, id] { self->owner_->revoke(&id); });
+        listen(id);
+        installation_.grants.insert_or_assign(id, std::exchange(trial_->definition, {}));
+      }
+      return drop_trial(transfer::move(reply), request.generation, {});
+    }
     // Each generation change affects a single plugin. Dependency changes
     // are individual generation changes ordered by the existing Hub batch.
     for(auto item = old.cbegin(); item != old.cend(); ++item) {
@@ -1081,6 +1341,14 @@ public:
     auto entry = sessions_.find(call.key);
     if(call.launch) {
       if(call.key.starts_with("channel:")) {
+        if(entry == sessions_.end() && !installation_.grants.contains(call.launch->id)) {
+          auto pending = installation_.pending_channels.find(call.launch->id);
+          if(pending != installation_.pending_channels.end() && pending->second) {
+            if(pending->second->spec.contract != call.launch->contract) return done({});
+            installation_.grants.emplace(pending->first, std::exchange(pending->second, std::nullopt).value());
+            installation_.pending_channels.erase(pending);
+          }
+        }
         auto p = installation_.grants.find(call.launch->id);
         // An open stream cannot silently acquire a different set of tools.
         auto declared = p != installation_.grants.end() && p->second.physical;
@@ -1145,10 +1413,11 @@ public:
       }
     }
     auto finish = ff_static::bind_once(
-        [self = access_, display = transfer::move(display)](auto done, transport::Response response) {
+        [self = access_, port, display = transfer::move(display)](auto done, transport::Response response) {
           auto* value = std::get_if<sidecar::Receipt>(&response);
           if(!value) return done(std::get<transport::Trouble>(response));
           if(!value->accepted) return done(Declined{std::get<sidecar::Receipt>(transfer::move(response))});
+          port->registered();
           if(display) self->owner_->presenters_.insert_or_assign(display->endpoint, *display);
           done(std::exchange(value->body, {}));
         },
@@ -1236,10 +1505,12 @@ public:
     auto port = session->second->port();
     if(installation_.grants.at(id).physical) return submit(transfer::move(id), port, transfer::move(input), transfer::move(reply));
     if(port->unavailable())
-      return reply->finish(failure(id, "provider_unavailable", "Plugin attachment unavailable. Check recovery status before retrying.", false));
+      return reply->finish(
+          failure(id, "provider_unavailable", "Plugin attachment unavailable. Inspect the plugin and explicitly attach or reload before retrying.", false));
     port->activate(Notify{ff_static::bind_once(
         [self = access_, port](auto id, auto input, auto reply, int rc) {
           if(rc) return reply->finish(failure(id, "plugin_unavailable", "Plugin unavailable. Inspect the installed attachment before retrying.", false));
+          port->registered();
           auto current = self->owner_->generations_.find(input.generation);
           if(current == self->owner_->generations_.end())
             return reply->finish(failure(id, "stale_generation", "Check the installed plugin generation.", false));
@@ -1316,7 +1587,7 @@ public:
        !installation_.grants.at(pos->first).spec.contract.contains("controls"))
       return reply->finish({});
     auto const* declaration = &installation_.grants.at(pos->first).spec.contract;
-    if(!declaration->contains("post_events") || (*declaration)["post_events"] != "notice.v1") data.erase("control_scope");
+    if(!trusted_notice(event_wire(declaration))) data.erase("control_scope");
     auto port = sessions_.find(pos->first)->second->port();
     struct ControlStart {
       Bus self;
@@ -1386,7 +1657,7 @@ public:
       return settled(transfer::move(key), action, transfer::move(reply), false);
     // A commit still needs ACK or abort. A terminal call always retires its
     // local credit, even if the peer effect remains unconfirmed.
-    std::optional<softusb::Reservation<Endpoint>> terminal;
+    std::optional<dock::Reservation<Endpoint>> terminal;
     if(action != ToolFacetDeliveryAction::commit) terminal.emplace(port, token);
     transport::ResponsePort complete = transport::ResponsePort{ff_static::bind_once(
         [self = access_, action](auto terminal, auto key, auto reply, transport::Response result) {
@@ -1556,6 +1827,10 @@ public:
   bool refresh_channel_menu(ChannelGeneration generation, channel::CommandMenu menu) noexcept {
     return directory_ && channel_menu(device(), transfer::move(generation), transfer::move(menu));
   }
+  void release_async(uv_loop_t* loop, std::string module, ChannelGeneration generation, Released done) noexcept {
+    if(!directory_ || module != "pal.channel.native_installed_provider") return done(ChannelRelease::unsupported);
+    request_release(loop, device(), transfer::move(generation), &recovery_, transfer::move(done));
+  }
   ChannelRelease release_channel(std::string module, ChannelGeneration generation) noexcept {
     if(!directory_ || module != "pal.channel.native_installed_provider") return ChannelRelease::unsupported;
     if(recovery_.isolated.contains(generation.first_ticket)) {
@@ -1606,6 +1881,22 @@ public:
     return port::make<PluginTextPort, TextPort>(device(), transfer::move(token));
   }
 };
+}
+ChannelValidation channel_validation(std::string root, LanguageRuntimeOptions runtime) {
+  return [root = transfer::move(root), runtime = transfer::move(runtime)](channel::ExternalChannelKind endpoint) -> std::optional<std::string> {
+    namespace p = config::plugins;
+    p::Issues issues;
+    auto observed = p::observe_channel_provider_roster(root, &issues);
+    auto const* rows = std::get_if<p::RuntimeChannelRoster>(&observed);
+    if(!rows) return "Channel inventory unavailable";
+    auto row = std::ranges::find(*rows, endpoint.provider, &p::RuntimeChannelManifest::id);
+    if(row == rows->end() || !row->enabled || row->version != endpoint.version || row->native_module != endpoint.module ||
+       std::ranges::find(row->channel_types, endpoint.kind) == row->channel_types.end())
+      return "Channel provider.toml missing, ambiguous, disabled or incompatible";
+    auto launch = sidecar_host::channel_launch(root, runtime, endpoint.provider, endpoint.version);
+    if(std::holds_alternative<std::string>(launch)) return std::get<std::string>(transfer::move(launch));
+    return {};
+  };
 }
 port::Owner<LanguagePortFactory> make_sidecar_ports(LanguageRuntimeOptions runtime, std::string root) noexcept {
   return port::create<LanguagePortFactory, sidecar_host::Ports>(transfer::move(runtime), transfer::move(root));

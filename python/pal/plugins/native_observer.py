@@ -20,6 +20,7 @@ import time
 import tomllib
 from typing import Any
 
+from pal.plugins.observer_contract import observer_ports
 from pal.core.core_events import RUNTIME_SNAPSHOT
 from pal.foundation.sidecar import python_subprocess_env
 from pal.shared.native_observations import Subscription, subscribe_core_events
@@ -458,12 +459,11 @@ class ObservationScope(_IsolatedWorkerTransport):
             raise ValueError("invalid observer directory")
         with manifest.open("rb") as stream:
             record = tomllib.load(stream)
-        ports = record.get("requires_ports", [])
+        ports = observer_ports(record)
         if (record.get("plugin_id") != self.plugin_id or record.get("module_id") != self.plugin_id
                 or record.get("entrypoint") != self.entrypoint or record.get("version") != self.version
                 or record.get("lifecycle_protocol") != "raii.v1"
-                or record.get("requires_plugins", []) != list(self.dependencies)
-                or ports not in ([], ["emotion:emotion"]) or (ports and "emotion" not in self.dependencies)):
+                or record.get("requires_plugins", []) != list(self.dependencies)):
             raise ValueError("observer declaration mismatch")
         return list(ports)
 

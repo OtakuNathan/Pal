@@ -24,7 +24,7 @@ def _frozen_prefix(request):
                       ensure_ascii=False, separators=(",", ":")).encode()
 
 
-@pytest.mark.parametrize("case", ["normal", "busy", "disabled", "authority", "cas"])
+@pytest.mark.parametrize("case", ["normal", "busy", "disabled", "authority", "cas", "budget"])
 def test_execution_provider_switch(case):
     busy = case == "busy"
     prefix = Path(os.environ["PAL_NATIVE_RELEASE_TEST_PREFIX"])
@@ -49,6 +49,9 @@ def test_execution_provider_switch(case):
     actions = [shell("enhanced"), manage("detach"), shell("basic"), manage("attach"), shell("again"),
                manage("reload"), shell("reloaded")]
 
+    if case == "budget":
+        limited = ("run_shell", {"cmd": "printf 1234567890", "max_output_chars": 3})
+        actions = [limited, manage("detach"), limited, manage("attach"), limited, manage("reload"), limited]
     if case == "disabled":
         actions = [shell("basic"), manage("enable"), shell("again"), manage("disable"), shell("basic")]
     if busy:
@@ -103,7 +106,7 @@ def test_execution_provider_switch(case):
                     assert "Done" in json.dumps(replies[i]), replies[i]
                 assert "basic-edit" in json.dumps(replies[3])
                 return
-            for reply, (action, args) in zip(replies, actions, strict=True):
+            for step, (reply, (action, args)) in enumerate(zip(replies, actions, strict=True)):
                 text = reply if isinstance(reply, str) else "".join(part["text"] for part in reply)
                 if action == "call_tool":
                     if busy:
@@ -114,6 +117,8 @@ def test_execution_provider_switch(case):
                         assert not remainder or remainder.startswith("\n\nNext:"), text
                         assert receipt["status"] == "ok", (args, text)
                         assert receipt["attached"] == (args["arguments"]["operation"] not in {"detach", "disable"})
+                elif case == "budget":
+                    assert text.find("\n[spilled snapshot_id=") == 3, (step, action, text)
                 elif action == "read_file":
                     assert "before-edit" in text or "basic-edit" in text or "File unchanged" in text, text
                 elif action == "edit_file":
@@ -136,6 +141,7 @@ def test_execution_provider_switch(case):
 
 @pytest.mark.parametrize("fault", ["crash", "incompatible"])
 def test_execution_override_isolation(fault):
+    from tests.isolated_demo.developer.test_native_active_tools import _message_texts
     import signal
     import sys
     import time
@@ -163,6 +169,15 @@ def test_execution_override_isolation(fault):
                 "name": "remote", "operation": "reload",
             }})])
         if fault == "crash" and i == 0:
+            return _tool_calls_reply("held", [("held", "run_shell", {"cmd": f"touch {marker}"})])
+        if fault == "crash" and i == 1:
+            assert "provider_unavailable" in json.dumps(request["messages"][-1])
+            assert not marker.exists()
+            return _tool_calls_reply("repair", [("repair", "call_tool", {"alias": "manage_plugin", "arguments": {
+                "name": "remote", "operation": "attach",
+            }})])
+        if fault == "crash" and i == 2:
+            assert '"status":"ok"' in _message_texts(request)
             # Only the enhanced provider can supply a terminal. Check the actual
             # device at the command's stdout, independent of receipt decoration.
             return _tool_calls_reply("test", [("test", "run_shell", {
@@ -204,9 +219,8 @@ def test_execution_override_isolation(fault):
                 if fault == "crash":
                     before = worker()
                     os.kill(before, signal.SIGKILL)
-                    receipts.wait("plugin remote attachment restored", deadline=time.monotonic() + 10)
-                    restored = worker()
-                    assert restored != before and not seen
+                    receipts.wait("plugin remote routes withdrawn", deadline=time.monotonic() + 10)
+                    assert not Path(f"/proc/{before}").exists() and not seen
                 frames = _send_socket_turn(root / "pal.sock", "Check the provider.")
                 assert "Checked." in "".join(frame.get("text") or "" for frame in frames), frames
                 assert proc.poll() is None
@@ -215,7 +229,7 @@ def test_execution_override_isolation(fault):
                 assert answer["role"] == "tool"
                 output = "".join(part["text"] for part in answer["content"])
                 if fault == "crash":
-                    assert worker() == restored and marker.exists()
+                    assert worker() != before and marker.exists()
                     assert answer["tool_call_id"] == "test" and "RESTORED" in output, answer
                 else:
                     assert "contract mismatch" in json.dumps(seen[1]["messages"][-1])
@@ -333,8 +347,8 @@ def test_remote_setup_manual_follows_live_authorized_attachment(grant):
         server.server_close()
 
 
-@pytest.mark.parametrize("obsolete", [False, True])
-def test_faulted_startup_requires_explicit_detach_before_basic_execution(tmp_path, monkeypatch, obsolete):
+@pytest.mark.parametrize("fault", ["handshake", "obsolete", "descriptor", "manifest", "surface", "catalogue"])
+def test_faulted_startup_requires_explicit_detach_before_basic_execution(tmp_path, monkeypatch, fault):
     import shutil
     root = tmp_path / "runtime"
     root.mkdir(mode=0o700)
@@ -346,7 +360,25 @@ def test_faulted_startup_requires_explicit_detach_before_basic_execution(tmp_pat
         (broken / entry).symlink_to((source / entry).resolve())
     started = root / "attempted"
     (broken / "sidecar.py").write_text(f"from pathlib import Path\nPath({str(started)!r}).touch()\nraise SystemExit(1)\n")
-    if obsolete:
+    if fault == "descriptor":
+        (broken / "sidecar.json").unlink()
+        (broken / "sidecar.json").write_text("{")
+    elif fault == "manifest":
+        # Previous host-approved binding survives an unreadable package.
+        (root / "config").mkdir(exist_ok=True)
+        (root / "config/.execution-owner").write_text("remote")
+        (broken / "plugin.toml").unlink()
+        (broken / "plugin.toml").write_text("plugin_id = [")
+    elif fault == "surface":
+        (broken / "pal_shell_native").unlink()
+        shutil.copytree(source / "pal_shell_native", broken / "pal_shell_native")
+        (broken / "pal_shell_native/native_direct.json").write_text("[]")
+    elif fault == "catalogue":
+        previous = json.loads((broken / "sidecar.json").read_text())
+        previous["tools"][0]["next_tool_hints"] = ["bad"]
+        (broken / "sidecar.json").unlink()
+        (broken / "sidecar.json").write_text(json.dumps(previous))
+    elif fault == "obsolete":
         previous = json.loads((broken / "sidecar.json").read_text())
         previous.pop("post_events")
         previous["tool_observations"] = True
@@ -373,7 +405,7 @@ def test_faulted_startup_requires_explicit_detach_before_basic_execution(tmp_pat
         with installed_services(root, url, management=True, shell_execution=True):
             result = _send_socket_turn(root / "pal.sock", "Test a failed handshake.")
             assert "Checked." in str(result), result
-        assert started.exists() is not obsolete
+        assert started.exists() == (fault == "handshake")
         assert not marker.exists(), "A failed handshake silently selected the basic provider"
         replies = [m["content"] for m in seen[-1]["messages"] if m["role"] == "tool"]
         assert len(replies) == 3 and "provider_unavailable" in str(replies[0]), replies

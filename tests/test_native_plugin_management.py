@@ -767,7 +767,8 @@ def test_installed_composition_interrupt_discards_unaccepted_reply_across_restar
             assert closed["common_resident"] and closed["configuration_closed"], closed
             assert closed["delivery_failed"] == closed["route_write_failed"] == 0, closed
             assert closed["outbox_accepted"] == closed["delivered"] == (1 if shutdown else 2), closed
-            assert closed["route_writes"] == closed["route_committed"] == closed["delivered"], closed
+            # /interrupt returns its own ACK but never becomes the ordinary reply route.
+            assert closed["route_writes"] == closed["route_committed"] == 1, closed
             with installed_services(root, url, restart=True, public_cli=True):
                 frames = _send_socket_turn(sock, "Next question.", "next")
                 assert "Resumed safely." in str(frames), frames
@@ -1335,9 +1336,9 @@ def test_installed_rescan_preserves_live_bindings(plugin_inspector):
         bad = manifest("broken")
         bad.write_text("[")
         failed = invoke("rescan_plugins")
-        assert "plugin_scan_failed" in failed
+        assert "manifest_syntax" in failed
         health = query("inspect_plugin")
-        assert health["scan_status"] == "error" and health["scan_errors"]
+        assert health["scan_status"] == "partial" and health["scan_errors"]
         assert query("inspect_plugin", name="additional")["version"] == "1.0"
         bad.unlink()
         external = root / "plugins/community/external/plugin.toml"
@@ -1878,3 +1879,92 @@ def test_public_meta_utf8_budget_preserves_effect_and_body(plugin_inspector):
         assert text.startswith("kept-body") and "[tool_meta_limit]" in text, text
         assert "took effect" in text and "Do not retry" in text
         assert "大" not in text
+
+
+@pytest.mark.parametrize("fault", [
+    "toml", "checklist", "cache_reminder", "unknown-interface", "empty-interface", "ambiguous",
+    "descriptor", "dependency", "entry",
+])
+def test_installed_device_fault_is_local_and_visible(plugin_inspector, fault):
+    from tests.test_native_observer_lifecycle import install
+    root, url, invoke, _ = plugin_inspector
+    observers = install(root)
+    directory = root / "plugins/community/panel"
+    manifest = directory / "plugin.toml"
+    original = manifest.read_text()
+    if fault == "toml":
+        manifest.write_text('plugin_id="untrusted"\nsecret = "must-not-leak"\nmodule_id=[')
+    elif fault in {"checklist", "cache_reminder"}:
+        manifest.write_text(original.replace('module_id = "panel"', f'module_id = "{fault}"'))
+    elif fault in {"unknown-interface", "empty-interface", "ambiguous"}:
+        interfaces = {"unknown-interface": ["broken.v2"], "empty-interface": [],
+                      "ambiguous": ["observer.v1", "execution.v1"]}[fault]
+        manifest.write_text(original + "\n[device]\ninterfaces=" + json.dumps(interfaces))
+    elif fault == "descriptor":
+        (directory / "sidecar.py").write_text("raise AssertionError")
+        (directory / "sidecar.json").write_text("{")
+    elif fault == "entry":
+        (directory / "sidecar.py").mkdir()
+    else:
+        manifest.write_text(original.replace("requires_plugins = []", 'requires_plugins = ["absent"]'))
+    with installed_services(root, url, "checklist", management=True, observation_plugins=observers):
+        def read(tool, **args):
+            return json.loads(invoke(tool, **args).partition("\n\n")[0])
+
+        listed = read("list_plugins")
+        assert "must-not-leak" not in str(listed) and "untrusted" not in str(listed)
+        assert read("inspect_plugin", name="checklist")["available"]
+        assert not (root / "sidecars/panel/audit").exists()
+        if fault in {"descriptor", "dependency", "entry"}:
+            item = read("inspect_plugin", name="panel")
+            assert item["present"] and not item["available"]
+            if fault == "dependency":
+                assert item["blocked_by"] == ["absent"]
+            else:
+                assert item["load_error"]
+            return
+        slot = "@plugins/community/panel"
+        item = read("inspect_plugin", name=slot)
+        assert item["display_name"] == "Unknown Plugin" and item["plugin_id"] is None
+        assert item["present"] and not item["available"] and not item["attached"]
+        assert read("inspect_plugin")["scan_status"] == "partial"
+        assert read("manage_plugin", name=slot, operation="reload")["status"] == "error"
+        assert not (root / "sidecars/panel/audit").exists()
+        if fault == "toml":
+            for replacement in (original.replace('plugin_id = "panel"', 'plugin_id = "other"'),
+                                original.replace("enabled_by_default = true", "enabled_by_default = false")):
+                manifest.write_text(replacement)
+                assert read("manage_plugin", name=slot, operation="reload")["status"] == "error"
+                assert not (root / "sidecars/panel/audit").exists()
+        manifest.write_text(original)
+        repaired = read("manage_plugin", name=slot, operation="reload")
+        assert repaired["attached"] and repaired["status"] == "ok"
+        assert read("inspect_plugin", name="panel")["available"]
+        assert slot not in str(read("list_plugins"))
+
+
+@pytest.mark.parametrize("fault", ["toml", "sidecar", "handshake"])
+def test_observer_reload_rejection_preserves_live_instance(plugin_inspector, fault):
+    from tests.test_native_observer_lifecycle import install
+    root, url, invoke, _ = plugin_inspector
+    with installed_services(root, url, management=True, observation_plugins=install(root)):
+        before = json.loads(invoke("inspect_plugin", name="panel"))
+        if fault == "handshake":
+            (root / "sidecars/panel/refuse").touch()
+        else:
+            path = root / "plugins/community/panel" / ("plugin.toml" if fault == "toml" else "sidecar.json")
+            path.write_text("[")
+        result = invoke("manage_plugin", name="panel", operation="reload")
+        receipt = json.loads(result.partition("\n\n")[0])
+        assert receipt["status"] == "error" and receipt["attached"], receipt
+        assert not receipt["logical_unload_committed"]
+        after = json.loads(invoke("inspect_plugin", name="panel"))
+        assert after["generation"] == before["generation"] and after["available"]
+        assert (root / "sidecars/panel/audit").read_text().count("callback turn.start") >= 3
+        if fault == "toml":
+            assert "manifest_syntax" in invoke("rescan_plugins")
+            rows = json.loads(invoke("list_plugins"))["items"]
+            assert [r["name"] for r in rows if r["name"].endswith("panel")] == ["panel"]
+            active = json.loads(invoke("inspect_plugin", name="panel"))
+            assert active["available"] and active["generation"] == before["generation"]
+            assert active["disk_error"]["code"] == "manifest_syntax"

@@ -647,6 +647,14 @@ integer budget for the combined output preview. Omission selects 8,192.
 Values above 40,000 are clamped. Execution pins the limit on the pending
 call before dispatch. The enhanced provider retains it for session reads
 and asynchronous notifications. This never limits process output capture.
+
+The execution service declares these limits in `execution_policies`.
+The host selects policies for the mounted owner on each publication and
+checks the alias, canonical path and mode. Only a declared receipt budget
+may override the invocation limit. The basic file reader also declares
+a four-call lookahead for adjacent reads. Its replacement and the scoped
+role service receive no lookahead. Detaching restores the basic policy.
+These scheduling facts remain outside the frozen model tool definitions.
 A provider can put a public plain-text status in `FacetToolOutcome.meta`.
 Execution appends it after clipping the body and before any action suggestions.
 Keep output and private state out of this field. Effect and retry stay on the receipt.

@@ -10,8 +10,10 @@ struct RuntimeChannelManifest {
   bool enabled = true;
   std::string native_module{};
   std::vector<std::string> channel_types{};
+  std::string location{};
 };
 using RuntimeChannelRoster = std::vector<RuntimeChannelManifest>;
 using RuntimeChannelRosterResult = std::variant<RuntimeChannelRoster, RosterFault>;
+[[nodiscard]] RuntimeChannelRosterResult observe_channel_provider_roster(std::filesystem::path root, Issues* issues);
 [[nodiscard]] RuntimeChannelRosterResult observe_channel_provider_roster(std::filesystem::path root);
 }

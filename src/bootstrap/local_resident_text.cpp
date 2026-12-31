@@ -8,6 +8,7 @@
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "local_resident_text.hpp"
+#include "review_interactions.hpp"
 #include "../execution/observation_receipt.hpp"
 #include "attachment_file.hpp"
 #include "../channel/endpoint_data.hpp"
@@ -90,7 +91,7 @@ PreparedAttachment execute(AttachmentJob job) noexcept { return attachment_file:
 RouteWriteResult execute(UserRouteWriteJob job) noexcept {
   channel::UserRouteOwner owner(job.root);
   auto scope = notice_scope(&job.route);
-  if(job.commit) return {owner.save(std::exchange(job.route,{}))};
+  if(job.commit) return {owner.save(std::exchange(job.route, {}))};
   // Validate the existing storage before admission. Only a started turn
   // publishes its opening route. Control traffic never touches this file.
   RouteWriteResult result{owner.read()};
@@ -422,15 +423,7 @@ class LocalResidentTextChannel::Impl {
   std::optional<HumanOrigin> plugin_origin_;
   LocalCacheReminderPort cache_;
   std::optional<channel::HumanFrames> catalogue_stage_;
-  // Only published cards can authorize an exact selection. Scope is
-  // allocated by the physical owner, not supplied by the peer.
-  struct BoundReview {
-    HumanOrigin source;
-    ReviewBinding binding;
-    std::optional<channel::UserRoute> task_route{};
-    std::string_view batch() const { return binding.batch; }
-  };
-  std::vector<BoundReview> review_bindings_;
+  review::Interactions reviews_;
   std::optional<std::pair<channel::UserRoute, HumanReplyRoute>> cache_authority_;
   struct HotPublication {
     channel::UserRoute route;
@@ -439,7 +432,6 @@ class LocalResidentTextChannel::Impl {
     std::function<void(bool)> done;
   };
   std::optional<HotPublication> hot_publication_;
-  static constexpr std::size_t review_binding_limit = 64;
   uv_check_t* check_ = nullptr;
   uv_async_t* wake_ = nullptr;
   LocalResidentChannelReport report_;
@@ -494,17 +486,10 @@ class LocalResidentTextChannel::Impl {
   }
   void stage_join(ReviewResponse result) noexcept {
     auto pending = std::exchange(staging_notice_, {});
-    if(result.ok && result.binding && result.frames.size() == 2 && std::holds_alternative<channel::Completed>(result.frames.back()) &&
-       phase_.state() == S::Serving) {
-      auto* frame = &result.frames.front();
-      if(auto* card = std::get_if<channel::InteractiveCard>(frame); card && card->mode == channel::InteractionMode::open) {
-        staged_review_.emplace(std::exchange(result.binding, {}).value());
-        pending->content.emplace<TaskContent>(TaskCard{TaskCardMode::memory, std::exchange(card->projection, {})});
-      } else if(auto* text = std::get_if<channel::TextDelta>(frame); text && result.binding->actions.empty()) {
-        // An entirely rejected batch or a completed replay has no buttons.
-        pending->content.emplace<TaskContent>(std::exchange(text->text, {}));
-      }
-      if(std::holds_alternative<TaskContent>(pending->content)) {
+    if(phase_.state() == S::Serving) {
+      if(auto presentation = review::present(transfer::move(result))) {
+        if(presentation->binding) staged_review_.emplace(std::exchange(presentation->binding, {}).value());
+        pending->content.emplace<TaskContent>(std::exchange(presentation->content, {}));
         send_notice(transfer::move(pending).value());
         return wake();
       }
@@ -513,8 +498,7 @@ class LocalResidentTextChannel::Impl {
     event_work(std::exchange(pending->claim, {}), TaskDisposition::refused);
   }
   void stage_notice(TaskNotice notice) noexcept {
-    auto proposal = std::get<TaskProposal>(std::exchange(notice.content, {}));
-    ReviewRequest request{proposal.batch, {}, true, transfer::move(proposal)};
+    auto request = review::stage(std::get<TaskProposal>(std::exchange(notice.content, {})));
     staging_notice_.emplace(transfer::move(notice));
     if(!controls_.review || controls_.review(transfer::move(request), staging_notice_->route,
                                              [this](ReviewResponse result) { stage_join(transfer::move(result)); }) != Enqueue::queued)
@@ -674,7 +658,7 @@ class LocalResidentTextChannel::Impl {
     if(notice_ && notice_->route == receipt.route) {
       auto credit = std::exchange(notice_, {});
       if(auto binding = std::exchange(staged_review_, {}); binding && receipt.code == LocalDeliveryCode::ok)
-        publish_binding(credit->route, *transfer::move(binding), true, notice_binding_->route, {});
+        reviews_.publish(credit->route, *transfer::move(binding), true, notice_binding_->route, {});
       event_work(std::exchange(credit->claim, {}),
                  receipt.code == LocalDeliveryCode::ok                             ? TaskDisposition::accepted
                  : (receipt.written || receipt.code == LocalDeliveryCode::cleanup) ? TaskDisposition::uncertain
@@ -837,7 +821,8 @@ class LocalResidentTextChannel::Impl {
     for(auto waiter = waiters.begin(); waiter != waiters.end(); ++waiter) {
       auto admitted = socket_->deliver_immediate(waiter->route, std::exchange(waiter->external, {}), frames);
       if(!bindings.empty()) {
-        for(auto binding : transfer::Drain{std::exchange(bindings, {})}) publish_binding(waiter->route, transfer::move(binding), admitted.accepted(),{}, waiter->actor);
+        for(auto binding : transfer::Drain{std::exchange(bindings, {})})
+          reviews_.publish(waiter->route, transfer::move(binding), admitted.accepted(), {}, waiter->actor);
       }
       admission(transfer::move(admitted));
     }
@@ -851,7 +836,7 @@ class LocalResidentTextChannel::Impl {
                                              error_reply("Compact queue unavailable. Try again when the current turn ends.")));
         return;
       }
-      compact_waiters_.push_back({route, std::exchange(request.message.request_id, {}),std::exchange(request.message.envelope.actor,{})});
+      compact_waiters_.push_back({route, std::exchange(request.message.request_id, {}), std::exchange(request.message.envelope.actor, {})});
       admission(socket_->present_preview(route, {channel::TextDelta{"Compact requested. Waiting for the next round boundary.\n"}}));
       return;
     }
@@ -871,45 +856,10 @@ class LocalResidentTextChannel::Impl {
         request.command == HumanImmediateControl::interrupt ? (claim ? interrupt(transfer::move(claim)) : control_reply("No active turn.")) : status();
     admission(socket_->deliver_immediate(request.message.envelope.route, std::exchange(request.message.request_id, {}), transfer::move(frames)));
   }
-  void publish_binding(HumanReplyRoute route, ReviewBinding binding, bool admitted, std::optional<channel::UserRoute> task_route,std::string actor) {
-    // The durable revision remains authoritative; a bounded recent-card
-    // table resolves only issued physical selections.
-    auto retired = std::ranges::remove(review_bindings_, binding.batch, &BoundReview::batch);
-    review_bindings_.erase(retired.begin(), retired.end());
-    if(admitted && !binding.actions.empty()) {
-      if(review_bindings_.size() == review_binding_limit) review_bindings_.erase(review_bindings_.begin());
-      review_bindings_.push_back({{route.scope,transfer::move(actor)}, transfer::move(binding), transfer::move(task_route)});
-    }
-  }
-
-
-  static ReviewResponse proposal_warning(std::string text) {
-    return {{channel::TextDelta{"\n\nMemory proposal publication unconfirmed: " + transfer::move(text)}}, {}};
-  }
-  struct ProposedFrames {
-    channel::HumanFrames frames;
-    std::vector<ReviewBinding> bindings{};
-    void append(std::vector<ReviewResponse> proposals) {
-      if(proposals.empty() || frames.empty()) return;
-      auto terminal = std::exchange(frames.back(), {});
-      frames.pop_back();
-      for(auto response : transfer::Drain{transfer::move(proposals)}) {
-        if(response.binding) bindings.push_back(std::exchange(response.binding, {}).value());
-        for(auto frame : transfer::Drain{transfer::move(response).frames}) {
-          if(std::holds_alternative<channel::Completed>(frame)) continue;
-          if(std::holds_alternative<channel::PresentationFailure>(frame))
-            frames.emplace_back(
-                channel::TextDelta{"\n\nMemory proposal publication unconfirmed: " + std::get<channel::PresentationFailure>(transfer::move(frame)).diagnostic});
-          else frames.push_back(transfer::move(frame));
-        }
-      }
-      frames.push_back(transfer::move(terminal));
-    }
-  };
   void catalogue_reply(HumanReplyRoute route, channel::HumanFrames frames, std::vector<ReviewResponse> proposals) {
     if(!on_owner() || !socket_ || !control_route_ || control_route_->route != route) return;
     auto exact = std::exchange(control_route_, {});
-    ProposedFrames publication{transfer::move(frames)};
+    review::ProposedFrames publication{transfer::move(frames)};
     publication.append(transfer::move(proposals));
     auto bindings = std::exchange(publication.bindings, {});
     auto combined = transfer::move(publication).frames;
@@ -917,8 +867,8 @@ class LocalResidentTextChannel::Impl {
       return finish_compact_waiters(transfer::move(combined), transfer::move(bindings));
     }
     auto admitted = socket_->deliver(route, std::exchange(exact->external, {}), transfer::move(combined));
-    if(!admitted.accepted() && plugin_origin_ && plugin_origin_->scope==route.scope && !plugin_confirmation_.discard()) report_.system = UV_EINVAL;
-    for(auto binding : transfer::Drain{transfer::move(bindings)}) publish_binding(route, transfer::move(binding), admitted.accepted(),{},exact->actor);
+    if(!admitted.accepted() && plugin_origin_ && plugin_origin_->scope == route.scope && !plugin_confirmation_.discard()) report_.system = UV_EINVAL;
+    for(auto binding : transfer::Drain{transfer::move(bindings)}) reviews_.publish(route, transfer::move(binding), admitted.accepted(), {}, exact->actor);
     admission(transfer::move(admitted));
     wake();
   }
@@ -928,10 +878,9 @@ class LocalResidentTextChannel::Impl {
     if(!on_owner() || !socket_ || !control_route_ || control_route_->route != route) return;
     if(!response.proposal) return catalogue_reply(route, std::exchange(response.frames, {}));
     auto authority = socket_->user_route(route, control_route_->external, session_);
-    if(!authority) return catalogue_reply(route, std::exchange(response.frames, {}), {proposal_warning("human route unavailable")});
+    if(!authority) return catalogue_reply(route, std::exchange(response.frames, {}), {review::warning("human route unavailable")});
     catalogue_stage_.emplace(std::exchange(response.frames, {}));
-    ReviewRequest work{
-        response.proposal->batch, {}, supports(socket_->capabilities(route), ChannelCapabilities::interaction), transfer::move(response).proposal};
+    auto work = review::stage(*transfer::move(response).proposal, supports(socket_->capabilities(route), ChannelCapabilities::interaction));
     auto admitted = controls_.review(transfer::move(work), *transfer::move(authority), [this, route](ReviewResponse staged) {
       if(!catalogue_stage_ || !control_route_ || control_route_->route != route) return;
       auto frames = std::exchange(catalogue_stage_, {});
@@ -941,14 +890,14 @@ class LocalResidentTextChannel::Impl {
     if(admitted != Enqueue::queued) {
       auto frames = std::exchange(catalogue_stage_, {});
       ++report_.proposal_stage_failed;
-      catalogue_reply(route, *transfer::move(frames), {proposal_warning("native staging admission refused")});
+      catalogue_reply(route, *transfer::move(frames), {review::warning("native staging admission refused")});
     }
   }
   void review_reply(HumanReplyRoute route, ReviewResponse response) {
     if(!on_owner() || !socket_ || !control_route_ || control_route_->route != route) return;
     auto exact = std::exchange(control_route_, {});
     auto admitted = socket_->deliver(route, std::exchange(exact->external, {}), std::exchange(response.frames, {}));
-    if(response.binding) publish_binding(route, std::exchange(response.binding, {}).value(), admitted.accepted(),{},exact->actor);
+    if(response.binding) reviews_.publish(route, std::exchange(response.binding, {}).value(), admitted.accepted(), {}, exact->actor);
     admission(transfer::move(admitted));
     wake();
   }
@@ -969,7 +918,7 @@ class LocalResidentTextChannel::Impl {
     auto route = value.envelope.route;
     line.actor.assign(value.envelope.actor);
     // One exact local route owns the control until terminal settlement.
-    control_route_.emplace(ControlRoute{route, std::exchange(value.request_id,{}), std::exchange(value.envelope.actor,{})});
+    control_route_.emplace(ControlRoute{route, std::exchange(value.request_id, {}), std::exchange(value.envelope.actor, {})});
     auto admitted = controls_.catalogue(transfer::move(line), [this, route](CatalogueResponse result) { catalogue_result(route, transfer::move(result)); });
     if(admitted != Enqueue::queued)
       catalogue_reply(route, error_reply(admitted == Enqueue::invalid ? "This native text composition does not admit that control."
@@ -977,7 +926,7 @@ class LocalResidentTextChannel::Impl {
   }
   void begin_plugin_control(LocalSocketMessage value, PluginControlInput input, std::string text) {
     auto route = value.envelope.route;
-    control_route_.emplace(ControlRoute{route, std::exchange(value.request_id,{}), std::exchange(value.envelope.actor,{})});
+    control_route_.emplace(ControlRoute{route, std::exchange(value.request_id, {}), std::exchange(value.envelope.actor, {})});
     if(!plugin_control_) return catalogue_reply(route, error_reply("Plugin control unavailable."));
     if(auto* command = std::get_if<PluginCommandCall>(&input)) {
       auto origin = socket_->user_route(route, control_route_->external, session_);
@@ -991,9 +940,10 @@ class LocalResidentTextChannel::Impl {
       if(!reply.ok) return catalogue_reply(route, error_reply(std::exchange(reply.text, {})));
       if(reply.draft) {
         auto id = session_id();
-        if(!id || !plugin_confirmation_.discard() || !plugin_confirmation_.publish(route.scope, *id, uv_hrtime() / 1000000, std::exchange(reply.draft, {}).value()))
+        if(!id || !plugin_confirmation_.discard() ||
+           !plugin_confirmation_.publish(route.scope, *id, uv_hrtime() / 1000000, std::exchange(reply.draft, {}).value()))
           return catalogue_reply(route, error_reply("Plugin confirmation unavailable."));
-        plugin_origin_.emplace(HumanOrigin{route.scope,control_route_->actor});
+        plugin_origin_.emplace(HumanOrigin{route.scope, control_route_->actor});
         reply.text += "\nConfirm within 60 seconds from the same source.\n/confirm plugin-" + *id;
       }
       if(reply.text.empty()) return catalogue_reply(route, {channel::Completed{channel::CompletionKind::control, channel::FinishReason::stop}});
@@ -1008,7 +958,7 @@ class LocalResidentTextChannel::Impl {
   void dispatch_control(LocalSocketMessage value, HumanControlPlan command) {
     auto route = value.envelope.route;
     if(command.route == HumanControlRoute::side_question) {
-      return begin_side(transfer::move(value),std::exchange(command.text,{}),false);
+      return begin_side(transfer::move(value), std::exchange(command.text, {}), false);
     } else if(command.route == HumanControlRoute::invalid_side_question) {
       return control_response(transfer::move(value), error_reply("Invalid native side question."));
     } else if(command.route == HumanControlRoute::status || command.route == HumanControlRoute::interrupt || command.route == HumanControlRoute::quit) {
@@ -1022,7 +972,7 @@ class LocalResidentTextChannel::Impl {
     } else if(command.route == HumanControlRoute::invalid_review) {
       return control_response(transfer::move(value), error_reply("Usage: /memory_review [batch_id]"));
     } else if(command.route == HumanControlRoute::review_open) {
-      return begin_review({route, std::exchange(value.request_id, {}), std::exchange(value.envelope.actor,{})}, {std::exchange(command.text, {}), {}});
+      return begin_review({route, std::exchange(value.request_id, {}), std::exchange(value.envelope.actor, {})}, {std::exchange(command.text, {}), {}});
     } else if(command.route == HumanControlRoute::plugin) {
       if(command.plugin) return begin_plugin_control(transfer::move(value), std::exchange(command.plugin, {}).value(), std::exchange(command.text, {}));
       return control_response(transfer::move(value), error_reply("Plugin control unavailable."));
@@ -1039,7 +989,8 @@ class LocalResidentTextChannel::Impl {
         admission(socket_->deliver(route, std::exchange(value.request_id, {}), error_reply("Native control panel selection is invalid.")));
         return;
       }
-      auto selected = controls_.panel({std::exchange(selection.id, {}), std::exchange(selection.token, {}), HumanMenuKind::panel,value.envelope.actor}, route.scope);
+      auto selected =
+          controls_.panel({std::exchange(selection.id, {}), std::exchange(selection.token, {}), HumanMenuKind::panel, value.envelope.actor}, route.scope);
       if(std::holds_alternative<channel::HumanFrames>(selected)) {
         admission(socket_->deliver(route, std::exchange(value.request_id, {}), std::get<channel::HumanFrames>(transfer::move(selected))));
         return;
@@ -1079,7 +1030,7 @@ class LocalResidentTextChannel::Impl {
         admission(socket_->deliver(route, std::exchange(value.request_id, {}), error_reply("Native cache reminder selection is unavailable.")));
         return;
       }
-      control_route_.emplace(ControlRoute{route, std::exchange(value.request_id, {}),std::exchange(value.envelope.actor,{})});
+      control_route_.emplace(ControlRoute{route, std::exchange(value.request_id, {}), std::exchange(value.envelope.actor, {})});
       auto accepted = cache_.select(std::exchange(value.interaction, {}).value(), *transfer::move(authority), route.scope,
                                     [this, route](CatalogueResponse response) { catalogue_result(route, transfer::move(response)); });
       if(accepted != Enqueue::queued) catalogue_reply(route, error_reply("Native cache reminder selection refused."));
@@ -1091,7 +1042,7 @@ class LocalResidentTextChannel::Impl {
         admission(socket_->deliver(route, std::exchange(value.request_id, {}), error_reply("Task selection unavailable.")));
         return;
       }
-      control_route_.emplace(ControlRoute{route, std::exchange(value.request_id, {}),std::exchange(value.envelope.actor,{})});
+      control_route_.emplace(ControlRoute{route, std::exchange(value.request_id, {}), std::exchange(value.envelope.actor, {})});
       auto selection = std::exchange(value.interaction, {}).value();
       task_selection_.emplace(
           TaskSelection{std::exchange(selection.id, {}), std::exchange(selection.token, {}), std::exchange(selection.input, {}), *transfer::move(authority)});
@@ -1104,26 +1055,9 @@ class LocalResidentTextChannel::Impl {
   void select_review(LocalSocketMessage value) {
     auto selection = std::exchange(value.interaction, {}).value();
     auto route = value.envelope.route;
-    auto source=value.envelope.origin();
-    auto found =
-        read_range::first(review_bindings_.begin(), review_bindings_.end(), [this, id = &selection.id, route, request = &value.request_id,origin=&source](auto const* entry) {
-          if(entry->binding.batch != *id) return false;
-          if(!entry->task_route) return entry->source.matches(origin);
-          // Detached tickets have a different transport scope. Compare authenticated actors.
-          auto actual = socket_->user_route(route, *request, session_);
-          return actual && entry->task_route->endpoint == actual->endpoint && entry->task_route->channel == actual->channel &&
-                 entry->task_route->scope == actual->scope;
-        });
-    if(supports(socket_->capabilities(route), ChannelCapabilities::interaction) && found != review_bindings_.end()) {
-      auto action = read_range::first(found->binding.actions.begin(), found->binding.actions.end(),
-                                      [token = &selection.token](auto const* entry) { return entry->first == *token; });
-      if(action != found->binding.actions.end() && action->second.input_required == selection.input.has_value()) {
-        auto decision = action->second;
-        if(selection.input) decision.input.emplace(std::exchange(selection.input, {}).value());
-        else decision.input.reset();
-        ReviewRequest request{std::exchange(selection.id, {}), transfer::move(decision)};
-        return begin_review({route, std::exchange(value.request_id, {}), std::exchange(value.envelope.actor,{})}, transfer::move(request));
-      }
+    if(supports(socket_->capabilities(route), ChannelCapabilities::interaction)) {
+      auto request = reviews_.select(transfer::move(selection), value.envelope.origin(), socket_->user_route(route, value.request_id, session_));
+      if(request) return begin_review({route, std::exchange(value.request_id, {}), std::exchange(value.envelope.actor, {})}, *transfer::move(request));
     }
     admission(socket_->deliver(route, transfer::move(value).request_id, error_reply("interaction is unavailable or the selection is invalid")));
   }
@@ -1142,7 +1076,8 @@ class LocalResidentTextChannel::Impl {
                              .cache_route = transfer::move(cache_route),
                              .cache_hot_capable = supports(available, ChannelCapabilities::cache_hot_result),
                              .opening = {std::exchange(value.opening_route, {}), std::exchange(value.handoffs, {})},
-                             .observation_origin = transfer::move(origin), .actor=std::exchange(value.envelope.actor,{})});
+                             .observation_origin = transfer::move(origin),
+                             .actor = std::exchange(value.envelope.actor, {})});
     auto offered = ingress_->offer({transfer::move(message), std::nullopt, transfer::move(binding), {}, transfer::move(body)});
     if(offered == Enqueue::queued) ++report_.offered;
     else {
@@ -1158,8 +1093,8 @@ class LocalResidentTextChannel::Impl {
          control::slash_candidate(*raw, false)) {
         auto command = control::lex_command(*raw);
         if(command.name == "confirm" && command.arguments.size() == 1 && command.arguments.front().starts_with("plugin-")) {
-          const auto origin=value.envelope.origin();
-          const auto scope=plugin_origin_ && plugin_origin_->matches(&origin)?plugin_origin_->scope:0;
+          const auto origin = value.envelope.origin();
+          const auto scope = plugin_origin_ && plugin_origin_->matches(&origin) ? plugin_origin_->scope : 0;
           auto result = plugin_confirmation_.consume(scope, command.arguments.front().substr(7), uv_hrtime() / 1000000);
           if(std::holds_alternative<ConfirmedPluginAction>(result))
             return begin_plugin_control(transfer::move(value), std::get<ConfirmedPluginAction>(transfer::move(result)), {});
@@ -1211,19 +1146,19 @@ class LocalResidentTextChannel::Impl {
   }
   void route_joined(HumanReplyRoute expected, RouteWriteResult result) {
     if(!on_owner()) std::terminate();
-    auto failure=result.saved.failure;
-    if(publishing_ && *publishing_==expected) {
-       publishing_.reset();
-       if(failure.extent==persistence::Extent::committed) ++report_.route_committed;
-       if(!failure.ok() || failure.extent!=persistence::Extent::committed || result.saved.value) {
-          ++report_.route_write_failed;
-          auto message = "user route commit failed code=" + std::to_string(static_cast<int>(failure.code)) +
-                      " extent=" + std::to_string(static_cast<int>(failure.extent)) + " system=" + std::to_string(failure.system) +
-                      " cleanup=" + std::to_string(failure.cleanup) + "\n";
-          std::fputs(message.c_str(), stderr);
-       }
-       wake();
-       return;
+    auto failure = result.saved.failure;
+    if(publishing_ && *publishing_ == expected) {
+      publishing_.reset();
+      if(failure.extent == persistence::Extent::committed) ++report_.route_committed;
+      if(!failure.ok() || failure.extent != persistence::Extent::committed || result.saved.value) {
+        ++report_.route_write_failed;
+        auto message = "user route commit failed code=" + std::to_string(static_cast<int>(failure.code)) +
+                       " extent=" + std::to_string(static_cast<int>(failure.extent)) + " system=" + std::to_string(failure.system) +
+                       " cleanup=" + std::to_string(failure.cleanup) + "\n";
+        std::fputs(message.c_str(), stderr);
+      }
+      wake();
+      return;
     }
     if(!route_write_ || route_message(&*route_write_)->envelope.route != expected) std::terminate();
     auto input = std::exchange(route_write_, {});
@@ -1234,12 +1169,13 @@ class LocalResidentTextChannel::Impl {
                     ", cleanup=" + std::to_string(failure.cleanup) + ").";
       refuse_route(transfer::move(input).value(), transfer::move(reason));
     } else if(phase_.state() != S::Serving) refuse_route(transfer::move(input).value(), "Native resident stopped before human admission.");
-    else if(!result.inbox.status.ok()) {
+    else {
       auto status = result.inbox.status;
-      refuse_route(transfer::move(input).value(), "Background inbox read failed (sqlite=" + std::to_string(status.sqlite) +
-                                                      ", system=" + std::to_string(status.system) + ", cleanup=" + std::to_string(status.cleanup) + ").");
-    } else {
-      if(auto* ordinary = std::get_if<LocalSocketMessage>(&*input)) lease::access::make_rw(ordinary->handoffs).assign(transfer::move(result).inbox.items);
+      if(!status.ok())
+        stdio::line(stderr, {"background inbox incomplete sqlite=", std::to_string(status.sqlite), " system=", std::to_string(status.system),
+                             " cleanup=", std::to_string(status.cleanup)});
+      if(auto* ordinary = std::get_if<LocalSocketMessage>(&*input); ordinary && status.ok())
+        lease::access::make_rw(ordinary->handoffs).assign(transfer::move(result).inbox.items);
       dispatch_route(*transfer::move(input));
     }
     wake();
@@ -1273,9 +1209,9 @@ class LocalResidentTextChannel::Impl {
     if(!ordinary_turn) return dispatch_route(transfer::move(input));
     route_write_.emplace(transfer::move(input));
     ++report_.route_writes;
-    route_job(route,*transfer::move(value),false);
+    route_job(route, *transfer::move(value), false);
   }
-  void route_job(HumanReplyRoute route,channel::UserRoute value,bool commit) {
+  void route_job(HumanReplyRoute route, channel::UserRoute value, bool commit) {
     static const auto blueprint =
         flux_foundry::make_blueprint<UserRouteWriteJob, UserRouteWriteError>() | ff_static::await_inline<UserRouteWriteAwaitable>() | flux_foundry::end();
     RouteReceiver receiver{this, route};
@@ -1307,7 +1243,7 @@ class LocalResidentTextChannel::Impl {
     lease::access::make_rw(controls_).assign(ControlPorts{});
     lease::access::make_rw(plugin_control_).assign(decltype(plugin_control_){});
     catalogue_stage_.reset();
-    review_bindings_.clear();
+    reviews_.clear();
     cache_authority_.reset();
     observation_watch_.close();
     tool_source_.reset();
@@ -1437,7 +1373,7 @@ class LocalResidentTextChannel::Impl {
     if(!on_owner() || !socket_) return;
     if(phase_.state() == S::Closing) return poll_close();
     join_observation();
-    if(!socket_->poll_provider_change()) return;
+    socket_->poll_provider_change();
     if(auto reply = tool_mailbox_.take()) tool_join(*transfer::move(reply));
     if(tool_notice_ && !offer_ && !observation_) settle_tool(TaskDisposition::refused);
     if(auto reply = event_mailbox_.take()) event_join(*transfer::move(reply));
@@ -1453,8 +1389,8 @@ class LocalResidentTextChannel::Impl {
       if(!compact_waiters_.empty() && !control_route_ && !pending_) finish_compact_waiters(error_reply("Resident stopped before compact could complete."), {});
       if(tool_job_ || (observation_ && (tool_notice_ || !observation_->task_claim.empty()))) return;
       if(tool_notice_ && !observation_) return settle_tool(TaskDisposition::refused);
-      if(event_job_ || preference_.done || !attachments_.pending.empty() || notice_ || staging_notice_ || publishing_ || route_write_ || pending_ || control_route_ ||
-         side_route_ || configuration_route_ || socket_->output_pending() || (configuration_ && configuration_->output_pending()))
+      if(event_job_ || preference_.done || !attachments_.pending.empty() || notice_ || staging_notice_ || publishing_ || route_write_ || pending_ ||
+         control_route_ || side_route_ || configuration_route_ || socket_->output_pending() || (configuration_ && configuration_->output_pending()))
         return;
       advance<E::Close>();
       if(configuration_) configuration_->begin_close();
@@ -1494,14 +1430,17 @@ class LocalResidentTextChannel::Impl {
           else if(!pending_ && side_route_) claim.emplace(InterruptClaim{side_route_->presentation.route, false});
         }
         remember_route(RouteInput(QueuedImmediate{*transfer::move(request), transfer::move(claim)}));
+        // A single socket read may have buffered several controls. After
+        // consuming one, do not depend on a plugin timer or new network IO.
+        wake();
       }
       return;
     }
     // A dialogue settlement can precede the common program's final
     // receipt by one owner tick. Do not start an idle control in that gap.
     auto facts = ingress_->view();
-    if(publishing_ || (configuration_route_ && !configuration_background_copy_) || !facts.serving || !std::holds_alternative<Idle>(facts.phase) || facts.pending_users ||
-       (facts.control_hold && facts.control_hold->kind == ControlWorkKind::memory_maintenance))
+    if(publishing_ || (configuration_route_ && !configuration_background_copy_) || !facts.serving || !std::holds_alternative<Idle>(facts.phase) ||
+       facts.pending_users || (facts.control_hold && facts.control_hold->kind == ControlWorkKind::memory_maintenance))
       return;
     // The final answer or interruption may close the turn without a
     // next preflight. Consume the same request at the idle boundary.
@@ -1600,6 +1539,10 @@ public:
       return A::uncertain;
     }
   }
+  std::optional<ToolPluginReceipt> initial_provider(std::string id) const {
+    if(!on_owner() || !socket_) return {};
+    return socket_->initial_provider(transfer::move(id));
+  }
   channel::HubObservation channel_inventory(std::string detail) const {
     if(!on_owner() || !socket_) return {channel::HubCode::unavailable};
     return socket_->channel_inventory(transfer::move(detail));
@@ -1626,6 +1569,10 @@ public:
       return finish({false, false, false, false, 0, "Channel transition unavailable while delivery is pending"});
     socket_->change_endpoint(transfer::move(name), action, transfer::move(finish));
     wake();
+  }
+  std::optional<std::string> admit_provider(ChannelAdmission candidate) {
+    if(!on_owner() || !socket_ || phase_.state() != S::Serving || report_.system) return "Channel Hub unavailable";
+    return socket_->admit_provider(transfer::move(candidate));
   }
   void change_provider(std::string id, ToolPluginAction action, PluginChangeDone finish) {
     if(!on_owner() || !socket_ || phase_.state() != S::Serving || preference_.done || report_.system || event_job_ || notice_ || staging_notice_ ||
@@ -1705,14 +1652,14 @@ public:
     if(!on_owner() || !pending_ || pending_->terminal || pending_->binding != binding || pending_->message != message) return {};
     auto opening = std::exchange(pending_->opening, {});
     if(opening.route && socket_) {
-      auto route=pending_->route;
-      auto observed=socket_->user_route(route,pending_->external,session_,true);
-      if(!observed || *observed!=*opening.route) {
+      auto route = pending_->route;
+      auto observed = socket_->user_route(route, pending_->external, session_, true);
+      if(!observed || *observed != *opening.route) {
         ++report_.route_write_failed;
-        std::fputs("opening route unavailable at turn start\n",stderr);
+        std::fputs("opening route unavailable at turn start\n", stderr);
       } else {
         publishing_.emplace(route);
-        route_job(route,*transfer::move(observed),true);
+        route_job(route, *transfer::move(observed), true);
       }
       lease::access::make_rw(opening.destinations).assign(socket_->task_destinations(true));
     }
@@ -1857,10 +1804,10 @@ public:
     auto route = pending_->route;
     auto authority = socket_->user_route(route, pending_->external, session_);
     if(!authority) {
-      record_stage(transfer::move(proposal), proposal_warning("human route unavailable"));
+      record_stage(transfer::move(proposal), review::warning("human route unavailable"));
       return Enqueue::invalid;
     }
-    ReviewRequest work{proposal.batch, {}, supports(socket_->capabilities(route), ChannelCapabilities::interaction), proposal};
+    auto work = review::stage(proposal, supports(socket_->capabilities(route), ChannelCapabilities::interaction));
     auto admitted = controls_.review(transfer::move(work), *transfer::move(authority),
                                      ff_static::bind_once(
                                          [this, route](auto staged_draft, auto done, ReviewResponse staged) {
@@ -1869,7 +1816,7 @@ public:
                                            done();
                                          },
                                          proposal, transfer::move(done)));
-    if(admitted != Enqueue::queued) record_stage(transfer::move(proposal), proposal_warning("native staging admission refused"));
+    if(admitted != Enqueue::queued) record_stage(transfer::move(proposal), review::warning("native staging admission refused"));
     return admitted;
   }
   void retry_next_proposal(HumanReplyRoute route, std::function<void()> done) {
@@ -1881,7 +1828,7 @@ public:
       ++report_.proposal_stage_retried;
       auto authority = socket_->user_route(route, pending_->external, session_);
       if(authority) {
-        ReviewRequest work{failed.draft.batch, {}, supports(socket_->capabilities(route), ChannelCapabilities::interaction), std::exchange(failed.draft, {})};
+        auto work = review::stage(std::exchange(failed.draft, {}), supports(socket_->capabilities(route), ChannelCapabilities::interaction));
         auto admitted = controls_.review(transfer::move(work), *transfer::move(authority),
                                          ff_static::bind_once(
                                              [this, route](auto continuation, ReviewResponse staged) {
@@ -1932,13 +1879,13 @@ public:
     }
     value.text.erase(0, pending_->preview_prefix.size());
     auto frames = pending_->with_deferred(answer_reply(std::exchange(value.text, {})));
-    ProposedFrames publication{transfer::move(frames)};
+    review::ProposedFrames publication{transfer::move(frames)};
     publication.append(std::exchange(pending_->proposals, {}));
     auto bindings = std::exchange(publication.bindings, {});
     auto combined = transfer::move(publication).frames;
     auto observed = socket_->deliver(pending_->route, std::exchange(pending_->external, {}), transfer::move(combined));
     for(auto binding = bindings.begin(); binding != bindings.end(); ++binding)
-      publish_binding(pending_->route, std::exchange(*binding, {}), observed.accepted(),{},pending_->actor);
+      reviews_.publish(pending_->route, std::exchange(*binding, {}), observed.accepted(), {}, pending_->actor);
     admission(observed);
     if(!observed.accepted()) return DeliveryRejected{"native local outbox refused reply"};
     return OutboxAccepted{transfer::move(value).binding};
@@ -1963,12 +1910,13 @@ public:
       for(auto failed = pending_->failed_proposals.begin(); failed != pending_->failed_proposals.end(); ++failed)
         pending_->proposals.push_back(std::exchange(failed->failure, {}));
       pending_->failed_proposals.clear();
-      ProposedFrames publication{transfer::move(frames)};
+      review::ProposedFrames publication{transfer::move(frames)};
       publication.append(std::exchange(pending_->proposals, {}));
       auto bindings = std::exchange(publication.bindings, {});
       auto combined = transfer::move(publication).frames;
       auto admitted = socket_->deliver(pending_->route, std::exchange(pending_->external, {}), transfer::move(combined));
-      for(auto binding : transfer::Drain{transfer::move(bindings)}) publish_binding(pending_->route, transfer::move(binding), admitted.accepted(),{},pending_->actor);
+      for(auto binding : transfer::Drain{transfer::move(bindings)})
+        reviews_.publish(pending_->route, transfer::move(binding), admitted.accepted(), {}, pending_->actor);
       admission(transfer::move(admitted));
     }
     auto cache_route = std::exchange(pending_->cache_route, {});
@@ -1996,24 +1944,16 @@ public:
     return CacheNoticeSubmission::absent;
   }
   CacheNoticeSubmission publish_hot_result(HotPublication publication, std::optional<ReviewResponse> staged) {
-    std::optional<ReviewBinding> binding;
-    if(staged) {
-      bool valid = staged->ok && staged->binding && !staged->binding->batch.empty() && staged->frames.size() == 2 &&
-                   std::holds_alternative<channel::Completed>(staged->frames.back());
-      auto* card = valid ? std::get_if<channel::InteractiveCard>(&staged->frames.front()) : nullptr;
-      if(card && card->mode == channel::InteractionMode::open) {
-        publication.result.proposal.emplace(std::exchange(card->projection, {}));
-        binding.emplace(std::exchange(staged->binding, {}).value());
-      } else {
-        ++report_.proposal_stage_failed;
-        publication.result.proposal_unconfirmed = true;
-      }
-    }
+    const bool requested = staged.has_value();
+    auto binding = requested ? review::attach(*transfer::move(staged), lease::access::make_rw(publication.result)) : std::nullopt;
+    if(requested && !binding) ++report_.proposal_stage_failed;
     const bool stage_failed = publication.result.proposal_unconfirmed;
     auto code = socket_->cache_notice(std::exchange(publication.route, {}), std::exchange(publication.result, {}),
                                       ff_static::bind_once(
                                           [this, scope = publication.scope, stage_failed](auto binding, auto done, LocalDeliveryCode result) {
-                                            if(binding) publish_binding(scope, std::exchange(*binding, {}), result == LocalDeliveryCode::ok,cache_authority_ ? std::optional(cache_authority_->first) : std::nullopt, {});
+                                            if(binding)
+                                              reviews_.publish(scope, std::exchange(*binding, {}), result == LocalDeliveryCode::ok,
+                                                               cache_authority_ ? std::optional(cache_authority_->first) : std::nullopt, {});
                                             done(result == LocalDeliveryCode::ok && !stage_failed);
                                             wake();
                                           },
@@ -2029,7 +1969,7 @@ public:
     if(!proposal) return publish_hot_result(transfer::move(publication), {});
     if(publication.result.outcome != CacheHotOutcome::compacted) return CacheNoticeSubmission::absent;
     hot_publication_.emplace(transfer::move(publication));
-    ReviewRequest request{proposal->batch, {}, true, transfer::move(proposal)};
+    auto request = review::stage(*transfer::move(proposal), true);
     auto admitted = controls_.review(transfer::move(request), transfer::move(route), [this](ReviewResponse staged) {
       auto pending = std::exchange(hot_publication_, {});
       if(!pending) return;
@@ -2110,6 +2050,7 @@ LocalDeliveryCode LocalResidentTextChannel::send_attachment(std::string turn, st
   return impl_->send_attachment(transfer::move(turn), transfer::move(id), transfer::move(file));
 }
 channel::MessageAdmission LocalResidentTextChannel::send_message(channel::ActiveMessage msg) const { return impl_->send_message(transfer::move(msg)); }
+std::optional<ToolPluginReceipt> LocalResidentTextChannel::initial_provider(std::string id) const { return impl_->initial_provider(transfer::move(id)); }
 channel::HubObservation LocalResidentTextChannel::channel_inventory(std::string detail) const { return impl_->channel_inventory(transfer::move(detail)); }
 channel::TaskDestinations LocalResidentTextChannel::task_destinations() const noexcept { return impl_->task_destinations(); }
 void LocalResidentTextChannel::bind_plugin_control(LocalPluginControl port) const { impl_->bind_plugin_control(transfer::move(port)); }
@@ -2122,6 +2063,9 @@ void LocalResidentTextChannel::save_auth(std::string name, std::string kind, cha
 }
 void LocalResidentTextChannel::save_endpoint(std::string name, std::string kind, ToolPluginAction action, PreferenceDone done) const {
   impl_->save_endpoint(transfer::move(name), transfer::move(kind), action, transfer::move(done));
+}
+std::optional<std::string> LocalResidentTextChannel::admit_provider(ChannelAdmission candidate) const {
+  return impl_->admit_provider(transfer::move(candidate));
 }
 void LocalResidentTextChannel::change_provider(std::string id, ToolPluginAction action, PluginChangeDone finish) const {
   impl_->change_provider(transfer::move(id), action, transfer::move(finish));

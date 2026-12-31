@@ -173,7 +173,7 @@ def test_installed_human_plugin_controls(custom):
             revision.write_text("old")
             if custom:
                 (root / "custom").touch()
-            (root / "emit").write_text("/control")
+            (root / "defer-panel").touch()
             with installed_services(root, url, "demo", "peer", package_fixture=_fixture, channel_fixture=_channels, management=True):
                 index = 0
 
@@ -218,6 +218,7 @@ def test_installed_human_plugin_controls(custom):
                     (root / "emit").unlink()
 
                 menus(True)
+                (root / "emit").write_text("/control")
                 expect_panel("old")
                 expect("/control", "Private demo command")
                 expect("/OLD@Pal one 'two words'", "old one|two words")
@@ -342,28 +343,35 @@ def test_confirmation_retains_one_exact_action(policy):
                             assert command.startswith("/confirm plugin-")
                             return command
 
+                        # A foreign connection and a stale identity cannot
+                        # consume or retire the current owner's one-shot draft.
                         actions = root / "actions"
                         token = offer()
                         assert not actions.exists()
                         foreign = _send_socket_turn(root / "pal.sock", token, "foreign")
                         assert foreign[-1]["type"] == "error", foreign
-                        send(token)
                         assert not actions.exists()
-                        token = offer()
-                        send("/status")
-                        send(token)
-                        assert not actions.exists()
-                        token = offer()
                         send(token + "0")
-                        send(token)
                         assert not actions.exists()
-                        token = offer()
+                        send("/status")
+                        assert not actions.exists()
                         (root / "payload").write_text("changed")
                         assert "old original" in send(token)
                         send(token)
                         assert actions.read_text().splitlines() == ["original"]
+
+                        # Replacing a draft revokes precisely its previous ID.
+                        previous = offer()
+                        current = offer()
+                        assert current != previous
+                        send(previous)
+                        assert actions.read_text().splitlines() == ["original"]
+                        expected = "original" if policy else "changed"
+                        assert "old " + expected in send(current)
+                        send(current)
+                        assert actions.read_text().splitlines() == ["original", expected]
                         if not policy:
-                            assert (root / "parses").read_text().splitlines() == ["parsed"] * 4
+                            assert (root / "parses").read_text().splitlines() == ["parsed"] * 3
                         assert not requests
     finally:
         server.shutdown()
@@ -383,12 +391,13 @@ def test_panel_confirmation_is_bound_to_channel_actor(foreign):
         with tempfile.TemporaryDirectory(dir="/tmp") as directory:
             root = Path(directory)
             (root / "revision").write_text("old")
-            (root / "emit").write_text("/control")
+            (root / "defer-panel").touch()
             (root / "custom").touch()
             (root / "confirm-policy").touch()
             if foreign:
                 (root / "foreign").touch()
             with installed_services(root, url, "demo", "peer", package_fixture=_fixture, channel_fixture=_channels, management=True):
+                (root / "emit").write_text("/control")
                 until = time.monotonic() + 6
                 while time.monotonic() < until:
                     trace = (root / "trace").read_text().splitlines()

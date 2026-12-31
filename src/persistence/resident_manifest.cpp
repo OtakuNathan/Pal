@@ -1,5 +1,6 @@
 #include "../include/pal_native/transfer.hpp"
 #include "legacy_display.hpp"
+#include "../checklist/checkpoint.hpp"
 #include "pal_native/text_trim.hpp"
 #include "pal_native/resident_manifest.hpp"
 #include "values.hpp"
@@ -109,9 +110,11 @@ Receipt plan(Query query) noexcept {
     if(!stored.contains(*id)) out.missing.push_back(*id);
   for(auto entry = stored.begin(); entry != stored.end(); ++entry)
     if(!seen.contains(entry->first)) out.extra.push_back(entry->first);
-  if(query.mode == Mode::upgrade && out.missing == std::vector<std::string>{"checklist"}) {
-    auto checklist = std::ranges::find(query.current, "checklist", &Module::id);
-    out.add_checklist = checklist != query.current.end() && checklist->schema == "1";
+  // Version 7 exposes this one compatibility bit to old Portal clients.
+  // Resolve its descriptor and initial state through the owner.
+  if(query.mode == Mode::upgrade && out.missing.size() == 1 && out.missing.front() == checklist::checkpoint::id) {
+    auto module = std::ranges::find(query.current, out.missing.front(), &Module::id);
+    out.add_checklist = module != query.current.end() && module->schema == checklist::checkpoint::schema;
   }
   if(!out.extra.empty() || (!out.missing.empty() && !out.add_checklist)) {
     out.code = Code::module_set;
@@ -276,7 +279,8 @@ RecoveryReceipt Owner::admit_recovery(RecoveryQuery value) noexcept {
     if(verified.code != Code::ok) return {RecoveryCode::invalid_manifest, transfer::move(verified), false};
   }
   if(upgraded) {
-    if(admitted.add_checklist) modules->emplace("checklist", Json{{"schema_version", "1"}, {"payload", {{"plan", nullptr}}}});
+    if(admitted.add_checklist)
+      modules->emplace(checklist::checkpoint::id, Json{{"schema_version", checklist::checkpoint::schema}, {"payload", checklist::checkpoint::empty_payload()}});
     snapshot["runtime_spec_hash"].get_ptr<std::string*>()->assign(admitted.digest);
     // Upgraded envelopes must also meet the actual restore payload
     // contract before any module callback or ownership installation.

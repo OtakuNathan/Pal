@@ -1,4 +1,5 @@
 """Actual independent ordinary-dialogue owner: typed receipts and durable closure."""
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -36,7 +37,9 @@ def create_channel_endpoint_schema(db):
 
 
 def create_identity_profile(db):
-    with sqlite3.connect(db) as connection:
+    # Release the last WAL reader before offline tests snapshot the database.
+    # The connection context manager alone only commits the transaction.
+    with closing(sqlite3.connect(db)) as connection, connection:
         connection.executescript("""
             CREATE TABLE pal_personas(persona_id TEXT PRIMARY KEY,display_name TEXT NOT NULL,language TEXT NOT NULL,
                 vibe TEXT,tone TEXT,core_policy TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);

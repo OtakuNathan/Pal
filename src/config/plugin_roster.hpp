@@ -7,7 +7,7 @@
 
 namespace pal::native_v1::config::plugins {
 enum class Source { first_party, third_party };
-enum class RosterStage { directory, file, syntax, declaration, duplicate, removal_record, dependency_cycle, preferences };
+enum class RosterStage { directory, file, syntax, declaration, duplicate, removal_record, dependency_cycle, preferences, unsupported, descriptor };
 struct RosterFault {
   RosterStage stage;
   Source source{};
@@ -15,6 +15,13 @@ struct RosterFault {
   int system{};
   std::uint32_t line{}, column{};
 };
+struct Issue {
+  std::string location;
+  RosterFault fault;
+  bool channel{};
+  std::string selector() const { return "@" + location; }
+};
+using Issues = std::vector<Issue>;
 struct NativeMemoryManifest {
   std::string provider, module;
   bool index_refresh = false;
@@ -51,7 +58,9 @@ struct Roster {
   std::vector<std::string> dependency_order;
   std::vector<MissingDependency> missing;
   std::vector<std::string> persisted_without_manifest;
+  Issues issues{};
 };
 using RosterResult = std::variant<Roster, RosterFault>;
+[[nodiscard]] RosterResult inventory(std::filesystem::path root, Snapshot preferences);
 [[nodiscard]] RosterResult observe_roster(std::filesystem::path root, Snapshot preferences);
 }

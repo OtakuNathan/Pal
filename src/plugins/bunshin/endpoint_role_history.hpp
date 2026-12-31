@@ -1,24 +1,23 @@
 #pragma once
-#include "../include/pal_native/interop/posix/open/file.hpp"
+#include "../endpoint_usage.hpp"
+#include "../../include/pal_native/interop/posix/open/file.hpp"
 #include <utility>
-#include "../include/pal_native/transfer.hpp"
-#include "endpoint_history_guard.hpp"
+#include "../../include/pal_native/transfer.hpp"
+#include "../../history/endpoint_bindings.hpp"
 #include "endpoint_role_quiescence.hpp"
-#include "../persistence/runtime_key.hpp"
-#include "../security/fernet.hpp"
-#include "../history/role_checkpoint_auth.hpp"
+#include "../../persistence/runtime_key.hpp"
+#include "../../security/fernet.hpp"
+#include "../../history/role_checkpoint_auth.hpp"
 #include "pal_native/sqlite_helpers.hpp"
 #include <filesystem>
 #include <tuple>
 
-namespace pal::native_v1::bootstrap {
+namespace pal::native_v1::plugins::offline {
 // Read-only route evidence. No decrypted checkpoint, task body, artifact
 // content, secret or worker control surface is returned to the caller.
-enum class RoleHistoryCode { ok, database, schema, key, envelope, authentication, history, artifact, quiescence };
-struct RoleHistoryFailure {
-  RoleHistoryCode code;
-  int system{};
-};
+using history::EndpointHistoryCode;
+using history::EndpointHistoryReceipt;
+using history::observe_endpoint_snapshot;
 struct RoleHistoryReceipt {
   std::set<std::string, std::less<>> bindings;
   std::vector<RoleGroupIdentity> groups;

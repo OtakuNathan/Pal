@@ -5,7 +5,7 @@
 
 // Offline host tools follow the committed cutover, never stale legacy rows
 // or a socket's liveness. A broken private tree cannot select its predecessor.
-namespace pal::native_v1::bootstrap {
+namespace pal::native_v1::config {
 inline std::optional<std::filesystem::path> plugin_storage_root(std::filesystem::path root, std::string name) noexcept {
   namespace fs = std::filesystem;
   std::error_code error;

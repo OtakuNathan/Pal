@@ -90,11 +90,11 @@ using InstalledChannelRoster = lease::access::shared_access<config::plugins::Ros
           auto* snapshot = &std::get<plugins::Snapshot>(preferences);
           for(auto bundle = snapshot->bundles.cbegin(); bundle != snapshot->bundles.cend(); ++bundle)
             if(!bundle->enabled) disabled_providers.insert(bundle->id);
-          auto observed = plugins::observe_roster(root, std::get<plugins::Snapshot>(transfer::move(preferences)));
+          auto observed = plugins::inventory(root, std::get<plugins::Snapshot>(transfer::move(preferences)));
           if(auto* fault = std::get_if<plugins::RosterFault>(&observed))
             return LocalSelectionFailure{C::provider_manifest, 0, static_cast<int>(fault->stage), fault->system};
           roster.emplace(std::get<plugins::Roster>(transfer::move(observed)));
-          auto physical = plugins::observe_channel_provider_roster(root);
+          auto physical = plugins::observe_channel_provider_roster(root, &roster->issues);
           if(auto* fault = std::get_if<plugins::RosterFault>(&physical))
             return LocalSelectionFailure{C::provider_manifest, 0, static_cast<int>(fault->stage), fault->system};
           provider_roster.emplace(std::get<plugins::RuntimeChannelRoster>(transfer::move(physical)));
@@ -131,7 +131,13 @@ using InstalledChannelRoster = lease::access::shared_access<config::plugins::Ros
             enabled = false;
           }
         } else {
-          if(!claimant) return LocalSelectionFailure{adapter == external.end() ? C::unsupported : C::provider_manifest};
+          if(!claimant) {
+            if(installed && adapter == external.end()) {
+              ++selected.unmounted;
+              continue;
+            }
+            return LocalSelectionFailure{adapter == external.end() ? C::unsupported : C::provider_manifest};
+          }
           if(!claimant->enabled || claimant->removal_pending) {
             ++selected.unmounted;
             continue;

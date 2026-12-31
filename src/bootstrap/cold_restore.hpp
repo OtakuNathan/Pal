@@ -3,7 +3,7 @@
 #include "../history/history_cut.hpp"
 #include "../persistence/journal.hpp"
 #include "pal_native/memory_checkpoint_metadata.hpp"
-#include "pal_native/resident_manifest.hpp"
+#include "passive_roster.hpp"
 #include <memory>
 
 namespace pal::native_v1::bootstrap {
@@ -32,18 +32,6 @@ struct ColdMemory {
   RetiredArtifactEvidence retired_artifacts;
 };
 
-// The supported built-in passive module schemas. Actual installed
-// composition selects the desired roster separately from these facts.
-inline persistence::manifest::Module memory_declaration() { return {"memory", "6", {"1", "2", "3", "4", "5", "6"}, 100}; }
-inline persistence::manifest::Module checklist_declaration() { return {"checklist", "1", {"1"}, 150}; }
-inline persistence::manifest::Module execution_declaration() { return {"execution", "2", {"2"}, 200}; }
-inline std::vector<persistence::manifest::Module> installed_passive_roster() {
-  return {memory_declaration(), checklist_declaration(), execution_declaration()};
-}
-inline std::vector<persistence::manifest::Module> declared_passive_roster(bool checklist) {
-  if(checklist) return installed_passive_roster();
-  return {memory_declaration(), execution_declaration()};
-}
 // An owning selection made from the admitted installation, never from
 // the stored checkpoint. The scope of this contract is passive owners.
 struct InstalledPassiveRoster {

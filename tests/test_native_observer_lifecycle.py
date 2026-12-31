@@ -10,7 +10,28 @@ import time
 import pytest
 
 from pal.execution import native_tool_facet as facet
+from pal.plugins.observer_contract import observer_ports
 from pal.shared.native_observations import post_core_observation
+
+
+@pytest.mark.parametrize("ports, dependencies, allowed", [
+    ([], [], True),
+    (["emotion:emotion"], ["emotion"], True),
+    (["emotion:emotion"], [], False),
+    (["emotion:emotion"], ["emotion", "emotion"], False),
+    (["emotion:emotion", "channel:channel"], ["emotion"], False),
+    (["channel:channel"], [], False),
+])
+def test_observer_port_contract(ports, dependencies, allowed):
+    record = {"device": {"interfaces": ["observer.v1"]}, "requires_ports": ports,
+              "requires_plugins": dependencies}
+    if allowed:
+        assert observer_ports(record) == ports
+    else:
+        with pytest.raises(ValueError):
+            observer_ports(record)
+    with pytest.raises(ValueError, match="unsupported observer interface"):
+        observer_ports(dict(record, device={"interfaces": ["observer.v2"]}))
 
 
 ENTRY = "pal.community.panel.native_tools"
@@ -161,7 +182,7 @@ def test_resident_observer_reload():
                     frames = _send_socket_turn(root / "pal.sock", "check", f"user-{i}")
                     assert frames[-1]["type"] == "llm_done", frames
             assert (root / "sidecars/panel/audit").read_text().splitlines() == [
-                "start", "callback turn.start", "close", "start", "callback turn.start", "close"]
+                "start", "callback turn.start", "start", "close", "callback turn.start", "close"]
     finally:
         server.shutdown()
         server.server_close()

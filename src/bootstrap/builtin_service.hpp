@@ -41,6 +41,8 @@ public:
 };
 // The base provider grants loan of these operations to its replacement.
 std::set<std::string> execution_delegates();
+enum class ExecutionSurface { basic, replacement, scoped };
+FacetPolicies execution_policies(ExecutionSurface surface);
 port::Owner<BuiltinService> make_execution_service(sidecar_host::Loop loop, std::string root) noexcept;
 port::Owner<BuiltinService> make_checklist_service() noexcept;
 }

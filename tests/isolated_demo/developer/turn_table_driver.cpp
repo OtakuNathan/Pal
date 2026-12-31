@@ -138,7 +138,7 @@ void delta_round_parity() {
 }
 void delta_benchmark() {
   using Clock = std::chrono::steady_clock;
-  for(unsigned count : {256, 1024}) {
+  for(unsigned count : {256u, 1024u}) {
     auto pin = delta_pin(ir::Text{std::string(64, 'x')});
     std::vector<std::string> cumulative;
     cumulative.reserve(count);
@@ -745,7 +745,7 @@ void tool_context_pin_publication() {
       ir::Message result;
       result.role = ir::Role::tool;
       result.message_id = std::string("result-") + id;
-      result.parts.emplace_back(ir::ToolResult{id, name, "body"});
+      result.parts.emplace_back(ir::ToolResult{id, name, "body", true, "ok", {}, {}, {}, {}, {}});
       auto payload = std::get<ir::Json>(ir::encode_message(&result)).at("parts").at(0).dump();
       auto prepared = table->prepare_tool_result("t", result.message_id, payload, "time", false, false);
       check(bool(prepared.outcome) && bool(table->publish(prepared.ticket)));
@@ -1100,7 +1100,7 @@ void record_actions() {
 void shape_repair_contract(std::string root) {
   namespace rr = replay_repair;
   for(auto shape : {"openai_completion", "openai_response", "anthropic_messages", "gemini_interactions"}) {
-    ir::Replay replay{{shape}, "endpoint", "model", ir::Json::object()};
+    ir::Replay replay{{shape}, "endpoint", "model", ir::Json::object(), {}};
     if(std::string_view(shape) == "openai_completion") {
       replay.payload["message"] = {{"role", "assistant"}, {"content", "text"}, {"tool_calls", ir::Json::array({{{"id", "a"}}, {{"id", "b"}}})}};
     } else {

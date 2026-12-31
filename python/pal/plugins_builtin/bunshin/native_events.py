@@ -39,7 +39,7 @@ def _proposal(event: dict[str, Any]) -> TaskProposalPacket:
                                          "memory_refs", "normalization_diagnostics") if key in event}
     source.update(source_kind="bunshin", source_label="Bunshin", source_ref=str(invocation or workflow),
                   source_dependencies=event.get("source_dependencies", {}))
-    packet = batch, encode(candidates), encode(source)
+    packet: TaskProposalPacket = "memory_proposal", batch, encode(candidates), encode(source)
     if any(len(part.encode()) > 16 * 1024 * 1024 for part in packet):
         raise ValueError("task proposal exceeds Portal limit")
     return packet

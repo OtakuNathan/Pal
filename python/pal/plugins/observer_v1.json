@@ -1,0 +1,4 @@
+{
+  "interface": "observer.v1",
+  "renderer": {"port": "emotion:emotion", "provider": "emotion"}
+}

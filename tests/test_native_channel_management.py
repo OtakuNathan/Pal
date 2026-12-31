@@ -186,6 +186,14 @@ def test_installed_live_channel_management(persistent):
             with installed_services(root, url, "checklist", management=True, channel_fixture=_providers):
                 check(("start", "old"))
                 revision = root / "channel/providers/fixture-provider/revision.py"
+                for filename in ["provider.toml", "sidecar.json"]:
+                    path = revision.with_name(filename)
+                    previous = path.read_bytes()
+                    path.write_text("[")
+                    failure = manage("reload", ok=False)
+                    assert '"attached":true' in failure and '"logical_unload_committed":false' in failure, failure
+                    check()
+                    path.write_bytes(previous)
                 if persistent:
                     result = manage("disable")
                     assert '"enabled":false' in result and '"attached":false' in result, result
@@ -219,7 +227,7 @@ def test_installed_live_channel_management(persistent):
                     while "reply first new" not in trace.read_text() and time.monotonic() < deadline:
                         time.sleep(.02)
                     assert "Usage" in (root / "reply").read_text()
-                    assert len(requests) == 16
+                    assert len(requests) == 20
                     assert "private-target" not in json.dumps(requests)
                     assert all(req["tools"] == requests[0]["tools"] for req in requests)
                     return
@@ -986,12 +994,17 @@ def test_native_channel_auth_rotation(plugin_inspector):
         assert "stop second" not in (root / "trace").read_text()
 
 
-def test_channel_and_tools_share_one_physical_attachment(plugin_inspector):
+@pytest.mark.parametrize("repair", [False, True], ids=["cold", "repair"])
+def test_channel_and_tools_share_one_physical_attachment(plugin_inspector, repair):
     """Two endpoints, one process, one management action and attachment-bound custody."""
     import os
     import subprocess
 
+    from tests.native_service_fixture import ServiceDiagnostics
+
     root, url, invoke, requests = plugin_inspector
+    start = root / "start-channel"
+    log = ServiceDiagnostics()
 
     def composite(root, db):
         prefix = Path(os.environ["PAL_NATIVE_RELEASE_TEST_PREFIX"])
@@ -1020,11 +1033,46 @@ app.run()
         entry = folder / "native_physical.py"
         entry.write_text(entry.read_text().replace(
             'self.trace("start")',
-            'self.trace("start")\n        (self.root / self.binding.endpoint).write_text("device-" + str(__import__("os").getpid()))'))
+            '''self.trace("start")
+        (self.root / "starting").touch()
+        limit = asyncio.get_running_loop().time() + 8
+        while not (self.root / "start-channel").exists() and asyncio.get_running_loop().time() < limit:
+            await asyncio.sleep(.02)
+        (self.root / self.binding.endpoint).write_text("device-" + str(__import__("os").getpid()))'''))
+
+        if repair:
+            (folder / "provider.toml").rename(root / "saved-provider")
+            (folder / "provider.toml").write_text("[")
 
     plan = {"protocol": "pal.sidecar.v1", "providers": {"checklist": {}}, "management": True,
             "channels": {"fixture-provider": {"tools": True}}}
-    with installed_services(root, url, "checklist", management=True, channel_fixture=composite, host_plan=plan) as resident:
+    with installed_services(root, url, "checklist", management=True, channel_fixture=composite, host_plan=plan,
+                            wait_devices=False, live_diagnostics=log) as resident:
+        if repair:
+            assert "invalid_route" in invoke("channel_pid")
+            assert not (root / "starting").exists()
+            (root / "saved-provider").replace(root / "channel/providers/fixture-provider/provider.toml")
+            start.touch()
+            response = invoke("manage_plugin", name="@channel/providers/fixture-provider", operation="reload")
+            assert '"status":"ok"' in response, response
+        else:
+            try:
+                limit = time.monotonic() + 6
+                while not (root / "starting").exists():
+                    assert time.monotonic() < limit
+                    time.sleep(.02)
+                assert '"attached":false' in invoke("inspect_plugin", name="fixture-provider")
+                assert "invalid_route" in invoke("channel_pid")
+                assert not (root / "first").exists()
+            finally:
+                start.touch()
+            deadline = time.monotonic() + 6
+            log.wait("plugin fixture-provider initial registered", deadline=deadline)
+        deadline = time.monotonic() + 6
+        while not all((root / name).exists() for name in ("first", "second")):
+            assert time.monotonic() < deadline
+            time.sleep(.01)
+
         def device():
             value = (root / "first").read_text()
             assert (root / "second").read_text() == value
@@ -1046,3 +1094,73 @@ app.run()
         manage("attach")
         assert device() != second
         assert all(row["tools"] == requests[0]["tools"] for row in requests)
+
+
+@pytest.mark.parametrize("filename,body", [
+    ("provider.toml", "["),
+    ("sidecar.json", "["),
+    ("channel_host.py", "raise SystemExit(43)\n"),
+    # The Hub must reap a child that drops Portal but remains alive.
+    ("channel_host.py", "import os, time\nos.close(3)\ntime.sleep(10)\n"),
+], ids=["manifest", "contract", "exit", "disconnect"])
+def test_broken_channel_does_not_take_socket_or_other_plugins_down(plugin_inspector, filename, body):
+    root, url, invoke, _ = plugin_inspector
+
+    path = root / "channel/providers/fixture-provider" / filename
+    original = []
+
+    def broken(runtime, conn):
+        _providers(runtime, conn)
+        original.append(path.read_bytes())
+        path.write_text(body)
+
+    with installed_services(root, url, "checklist", management=True, channel_fixture=broken):
+        assert _send_socket_turn(root / "pal.sock", "/status", "health")[-1]["type"] == "done"
+        assert json.loads(invoke("inspect_plugin", name="checklist"))["available"]
+        devices = json.loads(invoke("list_plugins"))["items"]
+        target = "@channel/providers/fixture-provider" if filename == "provider.toml" else "fixture-provider"
+        item, = [row for row in devices if row["name"] == target]
+        assert item["present"] and not item["available"] and not item["attached"], item
+        if filename == "provider.toml":
+            for operation in ("attach", "disable", "reload"):
+                assert '"status":"ok"' not in invoke("manage_plugin", name=target, operation=operation)
+            for wrong in (original[0].replace(b"fixture-provider", b"another"), original[0].replace(b"enabled=true", b"enabled=false")):
+                assert wrong != original[0]
+                path.write_bytes(wrong)
+                assert '"status":"ok"' not in invoke("manage_plugin", name=target, operation="reload")
+            assert not (root / "trace").exists()
+        else:
+            assert item["load_error"]
+        path.write_bytes(original[0])
+        if filename == "provider.toml":
+            invoke("rescan_plugins")
+        repaired = invoke("manage_plugin", name=target, operation="reload")
+        assert '"status":"ok"' in repaired, repaired
+        actual = json.loads(invoke("inspect_plugin", name="fixture-provider"))
+        assert actual["available"] and actual["attached"] and "disk_error" not in actual, actual
+        if filename == "provider.toml":
+            assert '"status":"ok"' not in invoke("manage_plugin", name=target, operation="reload")
+            assert (root / "trace").read_text().splitlines() == ["start first old", "start second old"]
+            assert _send_socket_turn(root / "pal.sock", "/status", "repaired")[-1]["type"] == "done"
+            path.write_text("[")
+            invoke("rescan_plugins")
+            damaged = json.loads(invoke("inspect_plugin", name="fixture-provider"))
+            assert damaged["available"] and damaged["disk_error"], damaged
+            path.write_bytes(original[0])
+
+
+def test_channel_start_failure_keeps_working_endpoint_visible(plugin_inspector):
+    root, url, invoke, _ = plugin_inspector
+
+    def partial(runtime, conn):
+        _providers(runtime, conn)
+        (runtime / "reject").touch()  # Only the second endpoint refuses startup.
+        (runtime / "emit").write_text("/status")
+
+    with installed_services(root, url, "checklist", management=True, channel_fixture=partial):
+        deadline = time.monotonic() + 5
+        while "reply first old" not in (root / "trace").read_text() and time.monotonic() < deadline:
+            time.sleep(.02)
+        assert "Usage" in (root / "reply").read_text()
+        info = json.loads(invoke("inspect_plugin", name="fixture-provider"))
+        assert info["attached"] and info["available"] and info["load_error"], info

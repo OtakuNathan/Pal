@@ -134,11 +134,13 @@ public:
   void prepare_attachment(std::string turn, TaskAttachment, AttachmentReady) const;
   [[nodiscard]] LocalDeliveryCode send_attachment(std::string turn, std::string id, TaskAttachment) const;
   [[nodiscard]] channel::MessageAdmission send_message(channel::ActiveMessage) const;
+  [[nodiscard]] std::optional<ToolPluginReceipt> initial_provider(std::string id) const;
   [[nodiscard]] channel::HubObservation channel_inventory(std::string detail) const;
   [[nodiscard]] channel::HubObservation channel_inventory() const { return channel_inventory({}); }
 
   [[nodiscard]] channel::TaskDestinations task_destinations() const noexcept;
   void bind_plugin_control(LocalPluginControl) const;
+  [[nodiscard]] std::optional<std::string> admit_provider(ChannelAdmission) const;
   void change_provider(std::string, ToolPluginAction, PluginChangeDone) const;
   [[nodiscard]] std::string auth_fields(std::string) const;
   void change_endpoint(std::string, ToolPluginAction, PluginChangeDone) const;

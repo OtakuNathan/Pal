@@ -2,10 +2,10 @@
 #include <array>
 #include <cstdint>
 #include <limits>
-#define SM_DEF "softusb/plugin_service_phase.inc"
+#define SM_DEF "dock/plugin_service_phase.inc"
 #include "jacquard/machine.hpp"
 
-namespace softusb::device {
+namespace dock::device {
 using Phase = jacquard::PluginServicePhase;
 using S = Phase::State;
 using E = Phase::Event;
@@ -111,4 +111,4 @@ class Lifetime final {
         return {Code::ok, Action::unavailable, generation_};
     }
 };
-} // namespace softusb::device
+} // namespace dock::device

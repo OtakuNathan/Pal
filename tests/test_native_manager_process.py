@@ -62,7 +62,7 @@ def test_manager_launch_rejection_has_no_fallback(language, tmp_path, monkeypatc
 
 @pytest.mark.skipif(sys.platform != "linux", reason="verifies fixture child ownership via procfs")
 @pytest.mark.parametrize("plugin", ["lsp", "mcp", "bunshin"])
-def test_installed_idle_manager_recovery(plugin):
+def test_installed_idle_manager_explicit_recovery(plugin):
     import tempfile
     import time
 
@@ -79,6 +79,10 @@ def test_installed_idle_manager_recovery(plugin):
 
     def respond(request):
         requests.append(request)
+        if len(requests) == 1:
+            return _tool_calls_reply("repair", [("repair", "call_tool", {"alias": "manage_plugin", "arguments": {
+                "name": plugin, "operation": "reload",
+            }})])
         if len(requests) % 2:
             return _tool_calls_reply(f"status{len(requests)}", [(f"status{len(requests)}", "call_tool", {"alias": "inspect_lsp_status", "arguments": {}})])
         return _text_reply(f"final{len(requests)}", "LSP checked.")
@@ -90,43 +94,23 @@ def test_installed_idle_manager_recovery(plugin):
             client = {"lsp": LspManagerClient, "mcp": McpManagerClient, "bunshin": BunshinManagerClient}[plugin](root / "sidecars" / plugin, request_timeout_seconds=1)
             receipts = ServiceDiagnostics()
             with installed_services(root, url, plugin, management=True, live_diagnostics=receipts) as proc:
-                # A second real crash must retain the backoff even though
-                # the replacement has a new process and catalogue generation.
-                for delay in ((1, 5) if plugin == "lsp" else (1,)):
-                    pid = client.health_sync()["manager_pid"]
-                    parents = Path(f"/proc/{pid}/status").read_text().splitlines()
-                    service = int(next(line.split()[1] for line in parents if line.startswith("PPid:")))
-                    assert service != proc.pid
-                    assert f"PPid:\t{proc.pid}" in Path(f"/proc/{service}/status").read_text().splitlines()
-                    start = time.monotonic()
-                    def wait_receipt(expected):
-                        receipts.wait(f"plugin {plugin} attachment {expected}", deadline=start + delay + 10)
-
-                    os.kill(pid, signal.SIGKILL)
-                    if delay == 5:
-                        wait_receipt("exited, retry delay 5000 ms")
-                        _send_socket_turn(root / "pal.sock", "Check LSP during recovery.")
-                        assert len(requests) == 2
-                        results = [m for m in requests[1]["messages"] if m["role"] == "tool"]
-                        assert len(results) == 1
-                        failure = _message_texts({"messages": results})
-                        assert "[provider_unavailable]" in failure and "The operation did not start." in failure, failure[-650:]
-                    while time.monotonic() - start < delay + 10:
-                        assert proc.poll() is None
-                        time.sleep(0.1)
-                        try:
-                            replacement = client.health_sync()["manager_pid"]
-                        except (SidecarRpcError, OSError):
-                            continue
-                        if replacement != pid:
-                            break
-                    else:
-                        pytest.fail("idle Manager was not replaced")
-                    assert time.monotonic() - start >= delay
-                    # A health reply can precede publication of the new
-                    # routes. Wait for the owner's generation receipt.
-                    wait_receipt("restored")
-                    assert len(requests) == (2 if delay == 5 else 0) and not Path(f"/proc/{pid}").exists()
+                pid = client.health_sync()["manager_pid"]
+                parents = Path(f"/proc/{pid}/status").read_text().splitlines()
+                service = int(next(line.split()[1] for line in parents if line.startswith("PPid:")))
+                assert service != proc.pid
+                assert f"PPid:\t{proc.pid}" in Path(f"/proc/{service}/status").read_text().splitlines()
+                os.kill(pid, signal.SIGKILL)
+                receipts.wait(f"plugin {plugin} routes withdrawn", deadline=time.monotonic() + 12)
+                assert proc.poll() is None
+                assert not Path(f"/proc/{pid}").exists() and not Path(f"/proc/{service}").exists()
+                with pytest.raises((SidecarRpcError, OSError)):
+                    client.health_sync()
+                assert not requests
+                assert _send_socket_turn(root / "pal.sock", "/status")[-1]["type"] == "done"
+                _send_socket_turn(root / "pal.sock", "Repair the plugin.")
+                assert len(requests) == 2 and '"status":"ok"' in _message_texts(requests[-1]), requests[-1]["messages"][-1]
+                replacement = client.health_sync()["manager_pid"]
+                assert replacement != pid
                 if plugin == "lsp":
                     frames = _send_socket_turn(root / "pal.sock", "Check LSP after recovery.")
                     assert "LSP checked." in "".join(f.get("text") or "" for f in frames), frames

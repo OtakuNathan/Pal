@@ -1,0 +1,13 @@
+#pragma once
+#include <algorithm>
+#include <span>
+#include <string>
+#include <string_view>
+
+namespace pal::native_v1::plugins::observer {
+inline constexpr std::string_view interface_id = "@OBSERVER_INTERFACE@";
+inline bool admits(std::span<const std::string> ports, std::span<const std::string> dependencies) noexcept {
+  if(ports.empty()) return true;
+  return ports.size() == 1 && ports.front() == "@OBSERVER_PORT@" && std::ranges::count(dependencies, "@OBSERVER_PROVIDER@") == 1;
+}
+}

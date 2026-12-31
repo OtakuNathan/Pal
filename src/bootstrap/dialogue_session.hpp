@@ -26,9 +26,9 @@ struct HumanOrigin {
   std::uint64_t scope{};
   std::string actor{};
   bool matches(HumanOrigin const* other) const noexcept {
-    if (!scope || !other->scope) return false;
-    if (actor.empty()) return other->actor.empty() && scope==other->scope;
-    return (scope>>human_scope_bits)==(other->scope>>human_scope_bits) && actor==other->actor;
+    if(!scope || !other->scope) return false;
+    if(actor.empty()) return other->actor.empty() && scope == other->scope;
+    return (scope >> human_scope_bits) == (other->scope >> human_scope_bits) && actor == other->actor;
   }
 };
 struct HumanModelChoice {
@@ -264,6 +264,13 @@ struct HumanSessionOptions {
   CacheControlMount cache_control = CacheControlMount::configured;
   prompt::ToolGuidanceSource tool_guidance{};
 };
+// Immutable activation inputs only. The Hub must never borrow the live
+// dialogue session while checking a prospective device catalogue.
+struct CommandProfile {
+  bool review;
+  CacheControlMount cache_control;
+};
+[[nodiscard]] std::optional<std::string> check_command_catalogue(CommandProfile profile, std::vector<PluginCommands> groups);
 // The join adapter owns the event loop and exact physical receipt watches.
 // The synchronous owner borrow is scoped to this call and cannot escape
 // into the input buffer or be retained by a dialogue controller.

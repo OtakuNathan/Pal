@@ -1,20 +1,16 @@
 #pragma once
-#include "../include/pal_native/interop/posix/open/file.hpp"
-#include "../include/pal_native/transfer.hpp"
-#include "../persistence/io.hpp"
+#include "../endpoint_usage.hpp"
+#include "../../include/pal_native/interop/posix/open/file.hpp"
+#include "../../include/pal_native/transfer.hpp"
+#include "../../persistence/io.hpp"
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <filesystem>
+#include <variant>
 
-namespace pal::native_v1::bootstrap {
+namespace pal::native_v1::plugins::offline {
 enum class RoleLeaseUse { absence, observation };
-enum class RoleLeaseCode { inspection, lock, busy, present, replaced };
-struct RoleLeaseFailure {
-  RoleLeaseCode code;
-  int system{};
-  int cleanup{};
-};
 class RoleLifecycleLease {
   persistence::Descriptor data_, lock_;
   RoleLifecycleLease(persistence::Descriptor data, persistence::Descriptor lock) : data_(transfer::move(data)), lock_(transfer::move(lock)) {}
@@ -45,8 +41,8 @@ public:
     if(!files.data.valid()) return files.fail(RoleLeaseCode::inspection, errno);
     // The existing Manager/cutover lifecycle fence; holding it neither
     // starts nor stops a process and grants no execution authority.
-    files.lock.reset(persistence::Descriptor(
-        ::pal::native_v1::posix::open_at(files.data.get(), ".bunshin-lifecycle.lock", O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600)));
+    files.lock.reset(persistence::Descriptor(::pal::native_v1::posix::open_at(files.data.get(), ".bunshin-lifecycle.lock",
+                                                                              O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600)));
     if(!files.lock.valid()) return files.fail(RoleLeaseCode::lock, errno);
     struct stat lock_info{}, data_info{}, path_lock{}, path_data{}, role{};
     if(::fstat(files.lock.get(), &lock_info) || ::fstat(files.data.get(), &data_info)) return files.fail(RoleLeaseCode::inspection, errno);

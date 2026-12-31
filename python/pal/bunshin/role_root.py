@@ -71,7 +71,9 @@ CHANNEL_COLUMNS = (
 # The one channel a role's root knows: the Manager's, on a socket in the root that the resident binds at start.
 ROLE_CHANNEL_ENDPOINT = "role"
 ROLE_CHANNEL_KIND = "socket"
-ROLE_CHANNEL_SOCKET = "role.sock"
+# Every resident owns the recovery socket under its own private runtime root.
+ROLE_CHANNEL_SOCKET = "pal.sock"
+_PREVIOUS_ROLE_CHANNEL_SOCKET = "role.sock"
 
 # The model entry listens on a socket in the root: the one address a sandboxed role can dial.
 MODEL_ENTRY_SOCKET = "model-entry.sock"
@@ -287,7 +289,7 @@ def build_role_root(
             # A half-made root is none for the next attempt: this build made it, this build removes it.
             shutil.rmtree(root.path, ignore_errors=True)
             raise
-    for path in (root.path / RESIDENT_CONTROL_SOCKET, root.channel_socket, root.entry_socket):
+    for path in (root.path / RESIDENT_CONTROL_SOCKET, root.path / _PREVIOUS_ROLE_CHANNEL_SOCKET, root.channel_socket, root.entry_socket):
         _retire_socket(path)
     with closing(sqlite3.connect(root.database)) as connection:
         connection.execute("BEGIN IMMEDIATE")
@@ -331,7 +333,7 @@ def _retire_socket(path: Path) -> None:
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
         try:
             probe.connect(str(path))
-        except OSError:
+        except ConnectionRefusedError:
             path.unlink()
             return
     raise RoleRootBusy(f"the session's earlier role resident still serves on {path}")

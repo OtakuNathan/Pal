@@ -2,6 +2,7 @@
 #include "../execution/observation_receipt.hpp"
 #include "tool_transform.hpp"
 #include "../channel/tool_echo.hpp"
+#include "../execution/activity_projection.hpp"
 #include "../model/inspection.hpp"
 #include "../model/cache_policy_observation.hpp"
 #include "memory_checkpoint.hpp"
@@ -426,7 +427,7 @@ public:
                                                                  std::optional<history::ToolSuccessHint>, std::vector<history::ToolContextBody>);
   [[nodiscard]] DialogueStep finish_tool_result(DialogueTicket, bool);
   [[nodiscard]] channel::ToolEcho tool_echo(DialogueToolRecorded, std::string_view call_id, std::string_view tag, std::uint64_t round,
-                                            std::uint64_t activity_id, std::string_view alias) const;
+                                            std::uint64_t activity_id, execution::ActivityProjector project) const;
   [[nodiscard]] DialogueStep abort_batch(DialogueTicket);
   [[nodiscard]] DialogueStep seal_round(DialogueTicket);
   [[nodiscard]] bool observe_reply_debug(DialogueTicket, model::PromptDebugCode) noexcept;

@@ -3,6 +3,9 @@
 #include <functional>
 #include <string>
 #include <map>
+#include <set>
+#include "../channel/local_endpoint.hpp"
+#include <optional>
 
 namespace pal::native_v1::bootstrap {
 enum class ToolPluginAction { attach, detach, reload, enable, disable };
@@ -20,9 +23,20 @@ struct ChannelProvider {
   bool enabled;
   ChannelOrigin origin = ChannelOrigin::external;
   bool default_enabled = true;
+  std::string load_error{};
+};
+// Produced by the installed inventory worker. No transport or executable
+// entrypoint is accepted from the management request.
+struct ChannelAdmission {
+  std::vector<channel::ExternalChannelKind> kinds;
+  std::vector<channel::ExternalChannelDeclaration> endpoints;
+  bool composite{};
 };
 struct ChannelPluginPort {
   std::map<std::string, ChannelProvider> providers;
   std::function<void(std::string, ToolPluginAction, PluginChangeDone)> change;
+  std::function<std::optional<ToolPluginReceipt>(std::string)> initial{};
+  std::set<std::string> unavailable{};
+  std::function<std::optional<std::string>(ChannelAdmission)> admit{};
 };
 }

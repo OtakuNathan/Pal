@@ -25,7 +25,7 @@ int main(int argc, char** argv) {
   if(argc != 2) return 2;
   std::string input;
   if(!std::getline(std::cin, input)) return 2;
-  auto receipt = guard::verify(argv[1], std::move(input));
+  auto receipt = guard::verify(argv[1], pal::native_v1::transfer::move(input));
   std::cout << Json{{"code", static_cast<int>(receipt.code)},
                     {"stage", static_cast<int>(receipt.stage)},
                     {"sqlite", receipt.sqlite_code},

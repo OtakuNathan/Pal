@@ -6,6 +6,7 @@
 #include "../history/turn_table.hpp"
 #include "../channel/user_route.hpp"
 #include "../execution/result_policy.hpp"
+#include "../execution/activity_projection.hpp"
 #include "pal_native/effects.hpp"
 #include "pal_native/prompt_ir.hpp"
 #include <cstdint>
@@ -26,7 +27,6 @@ struct ToolCallRequest {
   bool allow_tools = true;
   std::optional<ToolTransformResult> transform{};
   std::vector<ir::Json> following{};
-  bool read_only = false;
 };
 // Execution facts travel beside the rendered result. Unspecified by an
 // extension is distinct from an explicit no-effect completion.
@@ -76,6 +76,7 @@ struct ToolCallResult {
   std::size_t body_bytes = std::string::npos;
   std::string echo_tag{};   // pinned by the invocation's mounted descriptor
   std::string echo_alias{}; // resolved by execution, independent of the model's outer call_tool name
+  execution::ActivityProjector activity{};
   void settle(ToolFacetDeliveryAction action, DeliveryDone reply) const {
     auto const* local = action == ToolFacetDeliveryAction::commit  ? &commit_delivery
                         : action == ToolFacetDeliveryAction::abort ? &abort_delivery

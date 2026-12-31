@@ -94,7 +94,7 @@ def test_native_handoff_checkpoint_before_ack_and_no_duplicate(crash):
         server.server_close()
 
 
-def test_invalid_inbox_keeps_entire_batch_pending():
+def test_malformed_inbox_rows_stay_pending_without_vetoing_other_deliveries():
     requests = []
     server, url = _start_model_server(lambda req: requests.append(req) or _text_reply(f"reply-{len(requests)}", "Recorded."))
     try:
@@ -104,11 +104,43 @@ def test_invalid_inbox_keeps_entire_batch_pending():
             inbox = BackgroundInbox(root)
             inbox.publish("good", {"result_text": "result"}, delivery_status="unknown")
             inbox.publish("bad", {"workflow_id": "other"}, delivery_status="pending")
-            before = inbox.pending()
+            with sqlite3.connect(inbox.path) as conn:
+                conn.executemany("INSERT INTO results(workflow_id,payload,delivery_status) VALUES(?,?,'delivered')", [
+                    ("device:elsewhere", '{"scope":"different","text":9}'),
+                    ("broken", "not JSON"),
+                    ("blob", sqlite3.Binary(b"invalid")),
+                ])
+            inbox.publish("last", {"result_text": "尾部"}, delivery_status="delivered")
             with _resident(root):
                 frames = _send_socket_turn(root / "pal.sock", "hello")
-                assert "Background inbox read failed" in str(frames), frames
-            assert inbox.pending() == before and not requests
+                assert frames[-1]["type"] == "llm_done", frames
+            assert len(requests) == 1
+            text = _message_texts(requests[0])
+            assert text.count('"result_text": "result"') == text.count('"result_text": "尾部"') == 1
+            assert "device:elsewhere" not in text and '"workflow_id": "other"' not in text
+            with sqlite3.connect(inbox.path) as conn:
+                assert dict(conn.execute("SELECT workflow_id,consumed FROM results")) == {
+                    "good": 1, "bad": 0, "device:elsewhere": 0, "broken": 0, "blob": 0, "last": 1,
+                }
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_unreadable_auxiliary_database_does_not_block_user_turn():
+    requests = []
+    server, url = _start_model_server(lambda req: requests.append(req) or _text_reply("reply", "Recorded."))
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            _seed(root, url)
+            inbox = BackgroundInbox(root)
+            with _resident(root):
+                inbox.path.write_bytes(b"not a database")
+                frames = _send_socket_turn(root / "pal.sock", "hello")
+                assert frames[-1]["type"] == "llm_done", frames
+                assert inbox.path.read_bytes() == b"not a database"
+            assert len(requests) == 1
     finally:
         server.shutdown()
         server.server_close()

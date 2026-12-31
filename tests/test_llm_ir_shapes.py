@@ -843,7 +843,7 @@ class LLMIRShapeTests(unittest.TestCase):
             self.assertEqual(payload["model"], "demo-model")
             self.assertTrue(payload["tools"])
 
-    def test_responses_opts_conditional_tools_out_of_strict_mode(self) -> None:
+    def test_responses_opts_all_function_tools_out_of_strict_mode(self) -> None:
         condition = {
             "if": {"required": ["stdin"], "properties": {"stdin": {"type": "string"}}},
             "then": {"properties": {"tty": {"const": False}}},
@@ -855,6 +855,7 @@ class LLMIRShapeTests(unittest.TestCase):
         named_fields = {
             "type": "object",
             "properties": {"if": {"type": "string"}, "then": {"type": "integer"}},
+            "required": ["if"],
             "examples": [{"if": "example", "then": 1}],
         }
         nested = {**parameters, "allOf": [condition]}
@@ -871,9 +872,8 @@ class LLMIRShapeTests(unittest.TestCase):
         shape = WireShape.OPENAI_RESPONSE
         tools = codec_for_shape(shape).encode(request, _context(shape)).payload["tools"]
         self.assertEqual([tool["parameters"] for tool in tools], [nested, root, named_fields])
-        self.assertIs(tools[0]["strict"], False)
-        self.assertIs(tools[1]["strict"], False)
-        self.assertNotIn("strict", tools[2])
+        for tool in tools:
+            self.assertIs(tool["strict"], False)
 
     def test_sdk_single_shot_and_stream_share_json_frame_boundary(self) -> None:
         class SDKObject:

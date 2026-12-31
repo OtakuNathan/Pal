@@ -2055,6 +2055,47 @@ def test_common_resident_external_physical_provider(tmp_path, provider, mode):
     command = _command(executable, root, entry=entry)
     if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
         command = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--show-leak-kinds=all", *command]
+    if mode == "setup-refused":
+        # A failed optional endpoint remains visible. The recovery socket and
+        # passive endpoint stay mounted until an explicit shutdown request.
+        import select
+        import socket
+
+        from pal.foundation.sidecar import pack_sidecar_message, read_sidecar_message_sync
+
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   text=True, env=_environment())
+        try:
+            assert select.select([process.stdout], [], [], 30)[0]
+            ready = json.loads(process.stdout.readline())
+            assert ready["event"] == "ready" and "fixture-socket" in ready["channel_endpoints"], ready
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+                peer.settimeout(10)
+                peer.connect(str(root / "pal.sock"))
+                with peer.makefile("rb") as stream:
+                    for line in ("/status", "/quit"):
+                        peer.sendall(pack_sidecar_message({
+                            "type": "user_message", "request_id": line[1:], "text": line, "attachments": [],
+                        }))
+                        while True:
+                            frame = read_sidecar_message_sync(stream)
+                            assert frame["request_id"] == line[1:]
+                            assert frame["type"] != "error", frame
+                            if frame["type"] == "done":
+                                break
+            output, errors = process.communicate(timeout=30)
+            assert process.returncode == 0, (output, errors)
+            assert "channel endpoint=fixture-external startup refused" in errors, errors
+            events = [json.loads(line) for line in output.splitlines()]
+            assert events[-1]["event"] == "closed" and not any(e["event"] == "external_reply" for e in events)
+            assert not seen and not (root / "pal.sock").exists()
+            with sqlite3.connect(db) as connection:
+                assert connection.execute("SELECT * FROM channel_endpoints ORDER BY endpoint_id").fetchall() == before
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+        return
     for iteration in range(2 if mode in ("external-only", "mixed", "queued-native") else 1):
         result = subprocess.run(command, capture_output=True, text=True, env=_environment(), timeout=45)
         if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
@@ -2069,14 +2110,11 @@ def test_common_resident_external_physical_provider(tmp_path, provider, mode):
             assert result.returncode != 0 and messages[0]["stage"] == "recovery_socket_required", messages
             assert not seen and not (root / "channel" / "last_user_route.json").exists()
             return
-        if mode in ("bad-route", "setup-refused"):
+        if mode == "bad-route":
             assert result.returncode == 1, (messages, result.stderr)
             assert not seen and not (root / "channel" / "last_user_route.json").exists()
             assert not any(message["event"] == "external_reply" for message in messages)
-            if mode == "bad-route":
-                assert any(message.get("channel_closed") is False for message in messages), messages
-            else:
-                assert messages[0]["stage"] == "common_socket_start"
+            assert any(message.get("channel_closed") is False for message in messages), messages
             return
         if mode in ("bad-receipt", "lost-receipt"):
             assert result.returncode == 1 and len(seen) == 1, (messages, result.stderr)

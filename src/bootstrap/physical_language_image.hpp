@@ -28,6 +28,10 @@ struct ToolServiceProviders {
     // declare the corresponding interface on its Portal attachment.
     bool workflow_store = false;
     bool maintenance_store = false;
+    // A diagnostic slot cannot launch. Repair must re-read the declaration
+    // and match the original installation directory and the host's grant.
+    bool unidentified = false;
+    bool installed_manifest = false;
   };
   std::vector<Candidate> candidates;
 };
@@ -35,12 +39,15 @@ struct ToolFacetMount {
   std::string owned_provider;
   ToolServiceProviders services{};
   std::map<std::string, ChannelProvider> channels{};
+  // Pure admission against the resident's own route declarations. No handlers cross the owner boundary.
+  std::function<std::optional<std::string>(ToolFacetManifest)> validate_routes{};
 };
 class LanguagePortFactory {
   using Self = LanguagePortFactory;
   struct Operations {
     port::Owner<HumanQueuePort> (*create)(Self*, std::string, std::string, channel::CommandMenu, ChannelGeneration) noexcept;
     bool (*refresh_channel_menu)(Self*, ChannelGeneration, channel::CommandMenu) noexcept;
+    void (*release_async)(Self*, uv_loop_t*, std::string, ChannelGeneration, Released) noexcept;
     ChannelRelease (*release_channel)(Self*, std::string, ChannelGeneration) noexcept;
     bool (*observes)(Self const*) noexcept;
     std::function<bool(std::string)> (*observation_port)(Self*, std::string) noexcept;
@@ -61,6 +68,12 @@ class LanguagePortFactory {
     using Impl = typename Box::Target;
     return {.create = Box::template method<&Impl::create>(),
             .refresh_channel_menu = Box::template method<&Impl::refresh_channel_menu>(),
+            .release_async =
+                [](Self* self, uv_loop_t* loop, std::string id, ChannelGeneration expected, Released done) noexcept {
+                  if constexpr(requires { &Impl::release_async; })
+                    Box::get(self)->release_async(loop, transfer::move(id), transfer::move(expected), transfer::move(done));
+                  else done(Box::get(self)->release_channel(transfer::move(id), transfer::move(expected)));
+                },
             .release_channel = Box::template method<&Impl::release_channel>(),
             .observes = Box::template method<&Impl::observes>(),
             .observation_port = Box::template method<&Impl::observation_port>(),
@@ -81,6 +94,9 @@ public:
   }
   bool refresh_channel_menu(ChannelGeneration generation, channel::CommandMenu menu) noexcept {
     return ops_->refresh_channel_menu(this, transfer::move(generation), transfer::move(menu));
+  }
+  void release_async(uv_loop_t* loop, std::string id, ChannelGeneration generation, Released done) noexcept {
+    ops_->release_async(this, loop, transfer::move(id), transfer::move(generation), transfer::move(done));
   }
   ChannelRelease release_channel(std::string module, ChannelGeneration generation) noexcept {
     return ops_->release_channel(this, transfer::move(module), transfer::move(generation));
@@ -104,7 +120,7 @@ struct LanguageRuntimeOptions {
   std::string python_executable;
   std::vector<std::string> search_paths;
 };
-inline constexpr std::uint32_t physical_language_abi = 87;
+inline constexpr std::uint32_t physical_language_abi = 92;
 struct PhysicalLanguageImage {
   std::uint32_t abi, size;
   port::Owner<LanguagePortFactory> (*make)(LanguageRuntimeOptions) noexcept;

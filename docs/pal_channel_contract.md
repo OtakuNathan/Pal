@@ -307,9 +307,9 @@ Unknown, duplicate, malformed or expired receipts invalidate the affected
 queue. Preserve known results and report unresolved effects as uncertain.
 Do not replay them automatically. With an available local recovery socket,
 the hub isolates the queue. The process owner revokes the attachment,
-terminates the broken process and joins it before reuse. The hub attempts
-a fresh mount after 1, 5 and 30 seconds. A stable five-minute run resets
-the budget. Exhaustion leaves the provider isolated for manual reload.
+terminates the broken process and joins it before reuse. The provider
+stays visible for inspection and repair. Use an explicit provider reload
+to reconnect it. No background timer reopens a failed attachment.
 Each replacement gets a new route namespace. Without a recovery socket,
 the listener failure remains fatal. Physical cleanup failures are reported.
 

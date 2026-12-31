@@ -1,7 +1,8 @@
 #pragma once
-#include "../include/pal_native/interop/posix/open/file.hpp"
-#include "../include/pal_native/transfer.hpp"
-#include "../persistence/io.hpp"
+#include "../endpoint_usage.hpp"
+#include "../../include/pal_native/interop/posix/open/file.hpp"
+#include "../../include/pal_native/transfer.hpp"
+#include "../../persistence/io.hpp"
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -14,14 +15,13 @@
 #include <signal.h>
 #include <sys/types.h>
 
-namespace pal::native_v1::bootstrap {
+namespace pal::native_v1::plugins::offline {
 // Passive offline configuration fence. No process is started, signalled,
 // terminated, connected to or given execution authority by this check.
 struct RoleGroupIdentity {
   pid_t group{};
   std::string birth;
 };
-enum class RoleQuiescence { stopped, live, unverified };
 namespace role_quiescence_detail {
 inline bool decimal(std::string_view value, std::uint64_t* out) noexcept {
   auto parsed = std::from_chars(value.data(), value.data() + value.size(), *out);

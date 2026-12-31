@@ -286,8 +286,8 @@ class DialogueTextEffects::Impl {
       measure(transfer::move(notice));
       return false;
     }
-    InterjectionKeys expected() noexcept {return {};}
-    bool publish(std::vector<std::string> messages,InterjectionKeys keys) noexcept {
+    InterjectionKeys expected() noexcept { return {}; }
+    bool publish(std::vector<std::string> messages, InterjectionKeys keys) noexcept {
       ir::Message merged{};
       lease::access::make_rw(allowance.members).assign(transfer::move(keys));
       for(auto text : transfer::Drain{transfer::move(messages)}) {
@@ -323,15 +323,15 @@ class DialogueTextEffects::Impl {
       }
       return std::get<DialogueClarified>(outcome).changed;
     }
-    InterjectionKeys expected() noexcept {return allowance.members;}
-    bool publish(std::vector<std::string> messages,InterjectionKeys keys) noexcept {
+    InterjectionKeys expected() noexcept { return allowance.members; }
+    bool publish(std::vector<std::string> messages, InterjectionKeys keys) noexcept {
       auto now = dialogue_timestamp();
       if(!now || messages.empty() || messages.size() > 64) {
         refusal.emplace(Fault{FaultKind::schema, Extent::not_applied, "invalid native interjection batch"});
         return false;
       }
       // New arrivals during count must wait for their own budget.
-      if(messages.size()!=keys.size() || keys!=allowance.members) return false;
+      if(messages.size() != keys.size() || keys != allowance.members) return false;
       auto remaining = allowance.bytes;
       for(auto text = messages.cbegin(); text != messages.cend(); ++text) {
         if(text->size() > remaining) return false;
@@ -397,8 +397,7 @@ class DialogueTextEffects::Impl {
   void input_admitted(InputAdmission source) {
     if(turn_event_.is_null()) return;
     auto reply = turn_event_["reply_target"].value("request_id", ir::Json(""));
-    if(active_ && active_->opening_route && active_->opening_route->correlation)
-      wire_json::replace(&reply, *active_->opening_route->correlation);
+    if(active_ && active_->opening_route && active_->opening_route->correlation) wire_json::replace(&reply, *active_->opening_route->correlation);
     events_.fire("turn.input_admitted", {{"turn_id", turn_event_["turn_id"]},
                                          {"endpoint_id", source.endpoint.empty() ? turn_event_["endpoint_id"] : ir::Json(std::exchange(source.endpoint, {}))},
                                          {"request_id", transfer::move(source).request},
@@ -663,18 +662,17 @@ class DialogueTextEffects::Impl {
     if(failure) return finish_side(*transfer::move(failure));
     consume_side(transfer::move(step));
   }
-  void submit_side_read() {
+  void submit_side_tool() {
     if(side_->cancelled) return close_side_batch({});
     auto* turn = &*side_->batch;
     const auto index = side_->results.size();
     if(index == turn->side_calls.size()) return close_side_batch({});
     const auto* call = &std::get<ir::ToolCall>(turn->response->message.parts[turn->side_calls[index].part_index]);
     ToolCallRequest request{side_->tool_scope, call->call_id, call->name, call->arguments, side_->round, {index, turn->side_calls.size(), side_->sequence++}};
-    request.read_only = true;
     auto admitted = tool_port_->submit_call(transfer::move(request), [this](ToolCallOutcome outcome) {
       if(std::holds_alternative<Fault>(outcome)) return close_side_batch(std::get<Fault>(transfer::move(outcome)));
       auto* result = std::get_if<ToolCallResult>(&outcome);
-      if(!result) return close_side_batch(Fault{FaultKind::schema, Extent::not_applied, "side read cannot delegate a transform"});
+      if(!result) return close_side_batch(Fault{FaultKind::schema, Extent::not_applied, "side tool cannot delegate a transform"});
       // Only the text belongs to the ephemeral projection. Discard delivery
       // custody so this read never gives the main turn permission to edit.
       auto value = std::exchange(result->result, {});
@@ -689,20 +687,20 @@ class DialogueTextEffects::Impl {
       result->settle(ToolFacetDeliveryAction::abort,
                      ff_static::bind_once(
                          [this](auto value, bool ok) {
-                           if(!ok) return close_side_batch(Fault{FaultKind::transport, Extent::uncertain, "side read cleanup failed"});
+                           if(!ok) return close_side_batch(Fault{FaultKind::transport, Extent::uncertain, "side tool cleanup failed"});
                            side_->results.push_back(transfer::move(value));
-                           submit_side_read();
+                           submit_side_tool();
                          },
                          transfer::move(value)));
     });
-    if(admitted != Enqueue::queued) return close_side_batch(Fault{FaultKind::unavailable, Extent::not_applied, "side read admission refused"});
+    if(admitted != Enqueue::queued) return close_side_batch(Fault{FaultKind::unavailable, Extent::not_applied, "side tool admission refused"});
   }
   void consume_side(DialogueStep step) {
     if(auto* turn = std::get_if<DialogueTurn>(&step); turn && turn->side_batch) {
       if(turn->failure || !turn->response || !side_ || side_->private_output || !tool_port_) {
         (void)owner_->resume_side(*turn->side_batch, {}, true);
         if(turn->failure) return finish_side(transfer::move(step));
-        return finish_side(Fault{FaultKind::unavailable, Extent::not_applied, "missing side read port"});
+        return finish_side(Fault{FaultKind::unavailable, Extent::not_applied, "missing side tool port"});
       }
       side_->batch.emplace(std::get<DialogueTurn>(transfer::move(step)));
       std::string body;
@@ -712,10 +710,10 @@ class DialogueTextEffects::Impl {
         return close_side_batch(Fault{FaultKind::outbox_rejected, Extent::not_applied, "side tool message presentation rejected"});
       if(side_->tool_scope.empty()) {
         auto scope = "btw:" + side_->message;
-        if(!tool_port_->begin_turn(scope, {}, {})) return close_side_batch(Fault{FaultKind::unavailable, Extent::not_applied, "side read scope refused"});
+        if(!tool_port_->begin_turn(scope, {}, {})) return close_side_batch(Fault{FaultKind::unavailable, Extent::not_applied, "side tool scope refused"});
         side_->tool_scope.assign(transfer::move(scope));
       }
-      return submit_side_read();
+      return submit_side_tool();
     }
     if(auto* wait = std::get_if<DialogueWait>(&step)) {
       if(!side_) return;
@@ -912,7 +910,7 @@ class DialogueTextEffects::Impl {
       if(probe.invalid || std::holds_alternative<ir::Error>(estimate))
         return fault_pending({FaultKind::schema, Extent::not_applied, "invalid pending input budget"});
       reserve = std::get<0>(estimate);
-      if(reserve) active_->pending_input.emplace(std::exchange(probe.allowance,{}));
+      if(reserve) active_->pending_input.emplace(std::exchange(probe.allowance, {}));
     }
     consume(owner_->preflight(ticket, finalizing, manual, reserve));
   }
@@ -1413,13 +1411,27 @@ class DialogueTextEffects::Impl {
         }
         if(done->failure) diagnose(&*done->failure);
         if(done->cancelled) return fault_pending({FaultKind::unavailable, Extent::uncertain, "tool transform cancelled"});
-        if(done->response && done->joined && !done->failure) {
+        if(done->response && done->joined && !done->failure && done->response->finish_reason == ir::Finish::length) {
+          answer.text.assign("length: isolated output token limit reached after submission");
+        } else if(done->response && done->joined && !done->failure) {
           answer.completed = true;
           answer.text.clear();
           for(auto part = done->response->message.parts.begin(); part != done->response->message.parts.end(); ++part)
             if(auto* segment = std::get_if<ir::Text>(&*part)) answer.text += segment->text;
-        } else if(done->extent == model::Extent::submitted) answer.text.assign("isolated generation failed after submission, do not automatically retry");
-        else if(done->extent != model::Extent::not_submitted)
+        } else if(done->extent == model::Extent::submitted) {
+          auto* issue = done->failure ? std::get_if<model::Failure>(&done->failure->evidence) : nullptr;
+          std::string reason = "invalid_response";
+          if(issue) {
+            if(issue->http_status == 429) reason.assign("rate_limit");
+            else if(issue->http_status == 408 || issue->http_status == 504 || issue->diagnostic.find("timeout") != std::string::npos ||
+                    issue->diagnostic.find("timed out") != std::string::npos)
+              reason.assign("timeout");
+            else if(issue->kind == model::FailureKind::transport) reason.assign("transport");
+            else if(issue->kind == model::FailureKind::provider) reason.assign("provider");
+            if(issue->http_status) reason += " HTTP " + std::to_string(*issue->http_status);
+          }
+          answer.text.assign(reason + ": isolated generation failed after submission, do not automatically retry");
+        } else if(done->extent != model::Extent::not_submitted)
           answer.text.assign("isolated generation failed with unknown submission, do not automatically retry");
       }
     }
@@ -1509,12 +1521,14 @@ class DialogueTextEffects::Impl {
     bool tool_ok, stop_after_batch;
     ToolLoopAdvice advice;
     std::string echo_tag{}, echo_alias{};
+    execution::ActivityProjector activity{};
   };
   void finish_tool_commit(DialogueTicket point, bool committed, bool whole, bool complete_result, std::optional<DialogueFault> error, InvokeNotice notice) {
     auto step = error ? DialogueStep{transfer::move(error).value()} : owner_->finish_tool_result(point, committed);
     if(committed) events_.fire("turn.tool_result_committed", {{"turn_id", active_->lease.turn_id}, {"call_id", notice.call_id}, {"complete", complete_result}});
     if(committed && whole) delivering_->full_publication(active_->opening_route->scope);
     auto result = std::exchange(delivering_, {}).value();
+    notice.activity = result.activity;
     notice.echo_tag.assign(std::exchange(result.echo_tag, {}));
     notice.echo_alias.assign(std::exchange(result.echo_alias, {}));
     result.settle(committed ? ToolFacetDeliveryAction::acknowledge : ToolFacetDeliveryAction::abort,
@@ -1535,7 +1549,7 @@ class DialogueTextEffects::Impl {
         auto echo = owner_->tool_echo(
             *recorded, notice.call_id, notice.echo_tag, active->round_index + 1,
             active->show_activity ? active->observed_calls - (group_ ? group_->first + group_->slots.size() - 1 - active->batch->recorded : 0) : 0,
-            notice.echo_alias);
+            notice.activity);
         if(!notice.echo_alias.empty()) echo.tool_name.assign(std::exchange(notice.echo_alias, {}));
         if(group_) {
           echo.elapsed_ms = group_->slots[active->batch->recorded - group_->first].elapsed / 1000000;
@@ -2002,7 +2016,7 @@ public:
           fault_pending(transfer::move(mapped));
         } else {
           if(std::get<DialogueClarified>(clarified).changed)
-            for(auto item = interject->input.prefix.cbegin(); item != interject->input.prefix.cend(); ++item) input_admitted({item->message_id,{}});
+            for(auto item = interject->input.prefix.cbegin(); item != interject->input.prefix.cend(); ++item) input_admitted({item->message_id, {}});
           complete<Interject>(Merged{count});
         }
       }

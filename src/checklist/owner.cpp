@@ -1,4 +1,5 @@
 #include "owner.hpp"
+#include "checkpoint.hpp"
 #include "pal_native/text_trim.hpp"
 #include <algorithm>
 #include <span>
@@ -98,12 +99,12 @@ template <bool OwnerAffine> Outcome<p::ModuleContribution> BasicOwner<OwnerAffin
   auto plan = active_ ? p::Json::array() : p::Json(nullptr);
   if(active_)
     for(auto item = active_->begin(); item != active_->end(); ++item) plan.push_back({{"step", item->step}, {"status", spelling(item->status)}});
-  auto packed = p::encode_value(p::Json{{"plan", transfer::move(plan)}});
+  auto packed = p::encode_value(checkpoint::payload(transfer::move(plan)));
   if(!packed.failure.ok()) return Failure{Code::storage, 0, packed.failure};
-  return p::ModuleContribution{"checklist", "1", {transfer::move(packed).value}};
+  return p::ModuleContribution{checkpoint::id, checkpoint::schema, {transfer::move(packed).value}};
 }
 template <bool OwnerAffine> Outcome<Prepared> BasicOwner<OwnerAffine>::prepare_restore(p::ModuleContribution input) {
-  if(input.module_id != "checklist" || input.schema_version != "1") return Failure{Code::schema};
+  if(input.module_id != checkpoint::id || input.schema_version != checkpoint::schema) return Failure{Code::schema};
   auto decoded = p::decode_value(transfer::move(input).payload.bytes);
   if(!decoded.failure.ok()) return Failure{Code::storage, 0, decoded.failure};
   auto* value = &decoded.value;

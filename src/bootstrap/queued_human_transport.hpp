@@ -77,6 +77,9 @@ class HumanQueuePort {
   struct Operations {
     std::string (*auth_fields)(Self*) noexcept;
     IngressFence (*fence)(Self*, bool) noexcept;
+    void (*request_fence)(Self*, uv_loop_t*, bool, FenceDone) noexcept;
+    void (*request_close)(Self*, uv_loop_t*, OpeningDone) noexcept;
+    bool (*prepare)(Self*, uv_loop_t*, std::string, channel::ExternalChannelDeclaration, OpeningDone) noexcept;
     bool (*open)(Self*, std::string, channel::ExternalChannelDeclaration) noexcept;
     ChannelCapabilities (*capabilities)(Self const*) noexcept;
     LocalDeliveryCode (*submit_cache_notice)(Self*, QueuedCacheNotice) noexcept;
@@ -106,6 +109,22 @@ class HumanQueuePort {
     using Impl = typename Box::Target;
     return {.auth_fields = Box::template method<&Impl::auth_fields>(),
             .fence = Box::template method<&Impl::fence>(),
+            .request_fence =
+                [](Self* self, uv_loop_t* loop, bool pause, FenceDone done) noexcept {
+                  if constexpr(requires { &Impl::request_fence; }) Box::get(self)->request_fence(loop, pause, transfer::move(done));
+                  else done(Box::get(self)->fence(pause));
+                },
+            .request_close =
+                [](Self* self, uv_loop_t* loop, OpeningDone done) noexcept {
+                  if constexpr(requires { &Impl::request_close; }) Box::get(self)->request_close(loop, transfer::move(done));
+                  else done(Box::get(self)->close());
+                },
+            .prepare =
+                [](Self* self, uv_loop_t* loop, std::string root, channel::ExternalChannelDeclaration endpoint, OpeningDone done) noexcept {
+                  if constexpr(requires { &Impl::prepare_open; })
+                    return Box::get(self)->prepare_open(loop, transfer::move(root), transfer::move(endpoint), transfer::move(done));
+                  else return false;
+                },
             .open = Box::template method<&Impl::open>(),
             .capabilities = Box::template method<&Impl::capabilities>(),
             .submit_cache_notice = Box::template method<&Impl::submit_cache_notice>(),
@@ -139,6 +158,11 @@ public:
   HumanQueuePort& operator=(HumanQueuePort const&) = delete;
   std::string auth_fields() noexcept { return ops_->auth_fields(this); }
   IngressFence fence(bool pause) noexcept { return ops_->fence(this, transfer::move(pause)); }
+  void request_fence(uv_loop_t* loop, bool pause, FenceDone done) noexcept { ops_->request_fence(this, loop, pause, transfer::move(done)); }
+  void request_close(uv_loop_t* loop, OpeningDone done) noexcept { ops_->request_close(this, loop, transfer::move(done)); }
+  bool prepare(uv_loop_t* loop, std::string root, channel::ExternalChannelDeclaration endpoint, OpeningDone done) noexcept {
+    return ops_->prepare(this, loop, transfer::move(root), transfer::move(endpoint), transfer::move(done));
+  }
   bool open(std::string root, channel::ExternalChannelDeclaration endpoint) noexcept {
     return ops_->open(this, transfer::move(root), transfer::move(endpoint));
   }

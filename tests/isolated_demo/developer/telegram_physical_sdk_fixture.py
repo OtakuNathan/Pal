@@ -271,6 +271,11 @@ class App:
                 await self.handler(SimpleNamespace(callback_query=query, effective_message=None), None)
             return
         if mode in ("task-notice", "task-notice-lost", "task-card"):
+            from pathlib import Path
+            # This simulated user specifically needs the workflow device.
+            async with asyncio.timeout(20):
+                while not Path(__file__).with_name("workflow-ready").exists():
+                    await asyncio.sleep(.02)
             await self.handler(SimpleNamespace(callback_query=None, effective_message=message("Prepare a note.", 11)), None)
             if mode == "task-card":
                 kind, identity, buttons = await asyncio.wait_for(self.cards.get(), 10)

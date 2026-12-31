@@ -967,6 +967,7 @@ struct NativeToolExecutionHost::Impl {
   ThreadAffinity owner_;
   std::uint64_t generation_{};
   std::unordered_set<std::string> parallel_;
+  FacetPolicies policies_;
   std::vector<NativeToolSpec> native_specs_;
   std::unordered_map<std::string, std::string> frozen_bindings_;
   static std::variant<std::unique_ptr<Impl>, ToolHostError> assemble(ToolFacetManifest, NativeToolHostOptions, bool);
@@ -1143,10 +1144,12 @@ struct NativeToolExecutionHost::Impl {
     } input;
     std::optional<history::ToolSuccessHint> success_hint;
     std::string echo_tag;
+    execution::ActivityProjector activity{};
     ContentPurpose context_purpose = ContentPurpose::tool_output;
     std::optional<TransformPolicy> transform_policy;
     ToolCallRequest original;
     std::size_t max_inline_chars = execution::default_inline_chars;
+    bool receipt_limit{};
     std::string snapshot_root;
     std::function<void(ToolCallOutcome)> finish;
     using Manager = std::optional<lease::access::shared_access<Management const>>;
@@ -1658,7 +1661,8 @@ struct NativeToolExecutionHost::Impl {
                                    req.position.count,
                                    std::exchange(req.transform, {}),
                                    generation};
-    if(request.mode == "direct" && request.alias == "read_file" && request.canonical == "op_file_read")
+    auto policy = policies_.find(request.alias);
+    if(policy != policies_.end() && !req.following.empty() && req.following.size() < policy->second.source_width)
       request.source_hints.assign(ir::Json(std::exchange(req.following, {})).dump());
     auto job =
         storage::try_owner<FacetWorkJob>(facet_owner_->access, FacetWorkJob::Input{transfer::move(request), transfer::move(recall), transfer::move(mutation)},
@@ -1678,12 +1682,17 @@ struct NativeToolExecutionHost::Impl {
       job->transform_policy.emplace(route->second.policy);
     // Pin the invocation budget before handing ownership to the asynchronous facet.
     job->max_inline_chars = max_inline_chars_;
-    if(call->mode == "direct" && call->alias == "run_shell" && call->canonical == "op_exec_shell") {
-      auto const* args = &job->original.arguments;
-      auto requested = args->find("max_output_chars");
-      job->max_inline_chars = requested != args->end() && requested->is_number_unsigned() && requested->get<std::uint64_t>()
-                                  ? execution::output_limit(requested->get<std::uint64_t>())
-                                  : execution::shell_inline_chars;
+    if(policy != policies_.end()) {
+      auto const* rule = &policy->second;
+      job->receipt_limit = rule->receipt_limit;
+      job->activity = rule->activity;
+      if(rule->default_chars) {
+        auto const* args = &job->original.arguments;
+        auto requested = args->find(rule->limit_argument);
+        job->max_inline_chars = requested != args->end() && requested->is_number_unsigned() && requested->get<std::uint64_t>()
+                                    ? execution::output_limit(requested->get<std::uint64_t>())
+                                    : rule->default_chars;
+      }
     }
     job->snapshot_root.assign(snapshot_root_);
     if(job->open(loop_, [](uv_async_t* handle) {
@@ -1694,8 +1703,7 @@ struct NativeToolExecutionHost::Impl {
          auto original = std::exchange(self->original, {});
          auto reply = self->take();
          auto max_chars = self->max_inline_chars;
-         if(reply.session_output_chars && self->input.request.alias == "read_shell_session" && self->input.request.canonical == "op_exec_session_read")
-           max_chars = execution::output_limit(*reply.session_output_chars);
+         if(self->receipt_limit && reply.receipt_output_chars) max_chars = execution::output_limit(*reply.receipt_output_chars);
          auto snap_root = std::exchange(self->snapshot_root, {});
          uv_close(interop::uv_handle(handle), FacetWorkJob::retire);
          // A physical invocation may have reserved a delivery even when
@@ -1782,6 +1790,7 @@ struct NativeToolExecutionHost::Impl {
            else if(reply.success_hint) out.success_hint.emplace(std::exchange(*reply.success_hint, {}));
          }
          out.echo_tag.assign(std::exchange(self->echo_tag, {}));
+         out.activity = self->activity;
          out.echo_alias.assign(std::exchange(self->input.request.alias, {}));
          lease::access::make_rw(out.contexts).assign(std::exchange(reply.contexts, {}));
          out.meta.assign(std::exchange(reply.meta, {}));
@@ -1947,18 +1956,6 @@ struct NativeToolExecutionHost::Impl {
     if(!req.arguments.is_object() || ir::validate_wire_json(&req.arguments))
       return schedule_deferred(transfer::move(finish),
                                make_error_result({req.call_id, req.tool_name}, "invalid_arguments", "expected a JSON object with valid wire values"));
-    // Only resident discovery, snapshot reads and the canonical file read are
-    // audited here. In particular call_tool cannot tunnel a mutation.
-    if(req.read_only) {
-      const bool discovery = discovery_builtins_ && (req.tool_name == "search_tools" || req.tool_name == "man_tool");
-      const bool snapshot = snapshot_reader_builtin_ && req.tool_name == "read_result_snapshot";
-      if(req.transform || (!discovery && !snapshot && req.tool_name != "read_file"))
-        return schedule_deferred(
-            transfer::move(finish),
-            make_error_result(
-                {req.call_id, req.tool_name}, "invalid_route",
-                "This read-only side question only permits search_tools, man_tool, read_file and read_result_snapshot when available. Leave other calls to the main conversation."));
-    }
     if(req.transform && (!discovery_builtins_ || req.tool_name != "call_tool"))
       return schedule_deferred(transfer::move(finish), Fault{FaultKind::stale, Extent::not_applied, "invalid transform route"});
     if(snapshot_reader_builtin_ && req.tool_name == "read_result_snapshot") {
@@ -2007,11 +2004,10 @@ struct NativeToolExecutionHost::Impl {
                                                                              "Plugin retirement in progress. Wait for the published routes before retrying.",
                                                                              "safe", "native.execution", ir::Effect::not_started));
         if(management && (*management)->unavailable(alias))
-          return schedule_deferred(
-              transfer::move(finish),
-              make_error_result({req.call_id, req.tool_name}, "manager_unavailable",
-                                "The Manager exited. No call was submitted. Check plugin status and wait for attachment recovery before retrying.",
-                                "reconcile_first", "native.execution", ir::Effect::not_started));
+          return schedule_deferred(transfer::move(finish),
+                                   make_error_result({req.call_id, req.tool_name}, "manager_unavailable",
+                                                     "The Manager exited. No call was submitted. Inspect the plugin and explicitly reload it before retrying.",
+                                                     "reconcile_first", "native.execution", ir::Effect::not_started));
         auto route = dispatch_->resolve(alias, execution::Mode::indirect);
         if(!route.outcome) {
           return schedule_deferred(transfer::move(finish),
@@ -2047,7 +2043,18 @@ struct NativeToolExecutionHost::Impl {
           else if(op == "disable") action = ToolPluginAction::disable;
           else if(op == "reload") action = ToolPluginAction::reload;
           else return invalid("operation must be attach, detach, enable, disable or reload");
-          if(!(*management)->manages(name))
+          constexpr std::string_view location = "@plugins/community/";
+          if(name.starts_with(location)) {
+            name.erase(0, location.size());
+            if(action != ToolPluginAction::reload || !(*management)->repair_slot(name))
+              return invalid("Use reload with the exact location of an unavailable installed plugin. Check list_plugins and the host grant.");
+          }
+          constexpr std::string_view channel_path = "@channel/providers/";
+          if(name.starts_with(channel_path)) {
+            name.erase(0, channel_path.size());
+            if(action != ToolPluginAction::reload || !(*management)->channel_repair_slot(name))
+              return invalid("Use reload with the exact unavailable Channel location from list_plugins.");
+          } else if(!(*management)->manages(name))
             return schedule_deferred(transfer::move(finish), make_error_result({req.call_id, req.tool_name}, "invalid_route",
                                                                                "No independently manageable tool plugin with this name."));
           return defer([port = transfer::move(management).value(), req = transfer::move(req), finish = transfer::move(finish), name = transfer::move(name),
@@ -2123,11 +2130,10 @@ struct NativeToolExecutionHost::Impl {
               "The replacement is unavailable. Inspect plugin status and explicitly reattach the enhanced provider or detach it to select the basic one.",
               "reconcile_first", "native.execution", ir::Effect::not_started));
     if(management && (*management)->unavailable(normalized))
-      return schedule_deferred(
-          transfer::move(finish),
-          make_error_result({req.call_id, req.tool_name}, "manager_unavailable",
-                            "The Manager exited. No call was submitted. Check plugin status and wait for attachment recovery before retrying.",
-                            "reconcile_first", "native.execution", ir::Effect::not_started));
+      return schedule_deferred(transfer::move(finish),
+                               make_error_result({req.call_id, req.tool_name}, "manager_unavailable",
+                                                 "The Manager exited. No call was submitted. Inspect the plugin and explicitly reload it before retrying.",
+                                                 "reconcile_first", "native.execution", ir::Effect::not_started));
     auto selected = dispatch_->select_model(req.tool_name, normalized);
     if(!selected.route.outcome) {
       return schedule_deferred(transfer::move(finish), make_error_result({req.call_id, req.tool_name}, "unknown_tool",
@@ -2137,9 +2143,6 @@ struct NativeToolExecutionHost::Impl {
     if(!canonical.outcome) {
       return schedule_deferred(transfer::move(finish), make_error_result({req.call_id, req.tool_name}, "unknown_tool", "unknown tool alias: " + req.tool_name));
     }
-    if(req.read_only && (canonical.canonical != "op_file_read" || native_handlers_.contains(normalized)))
-      return schedule_deferred(transfer::move(finish),
-                               make_error_result({req.call_id, req.tool_name}, "invalid_route", "Unaudited side-question tool binding."));
     if(auto found = native_handlers_.find(normalized); found != native_handlers_.end()) {
       auto outer = req.tool_name;
       return invoke_native(&found->second, transfer::move(req), transfer::move(outer), transfer::move(finish));
@@ -2183,6 +2186,7 @@ void NativeToolExecutionHost::settle_channel_change(PluginChangeDone done, ToolP
 void NativeToolExecutionHost::quiesce(std::function<void()> joined) noexcept {
   auto guard = impl_->facet_owner_->access;
   if(management_ && management_->state->clock) {
+    management_->stop_preparations();
     if(guard->acquire()) lease::access::make_rw(management_->state->clock->closed).assign([guard] { guard->complete(); });
     management_->state->clock.reset();
   }
@@ -2202,6 +2206,32 @@ NativeToolExecutionHost::~NativeToolExecutionHost() {
   }
 }
 
+std::function<std::optional<std::string>(ToolFacetManifest)> NativeToolExecutionHost::route_validator(std::vector<NativeToolSpec> specs) {
+  // Remove executable capabilities on the resident lane before handing the
+  // catalogue a check. Reuse the real generation compiler in metadata-only mode.
+  for(auto spec = specs.begin(); spec != specs.end(); ++spec) spec->handler.emplace<NativeToolHandler>();
+  // Discovery controls are added after dispatch assembly and have no binding
+  // in DispatchIndex. Reserve their public names at this boundary as well.
+  std::set<std::string> controls{builtin_search_tools_def().name, builtin_man_tool_def().name, builtin_call_tool_def().name, builtin_read_snapshot_def().name};
+  return [specs = transfer::move(specs), controls = transfer::move(controls)](ToolFacetManifest manifest) -> std::optional<std::string> {
+    for(auto route = manifest.dispatch.aliases.cbegin(); route != manifest.dispatch.aliases.cend(); ++route)
+      if(controls.contains(route->alias)) return "reserved host tool alias";
+    for(auto slot : transfer::Drain{std::exchange(manifest.dormant, {})}) {
+      if(controls.contains(slot.tool.name) ||
+         std::ranges::find(manifest.dispatch.aliases, slot.tool.name, &execution::AliasEntry::alias) != manifest.dispatch.aliases.end() ||
+         read_range::any(specs.cbegin(), specs.cend(), [name = &slot.tool.name](auto const* spec) { return spec->definition.name == *name; }))
+        return "disabled route conflict";
+      manifest.provider_tools.push_back(transfer::move(slot).tool);
+    }
+    NativeToolHostOptions options;
+    options.expose_snapshot_reader = true;
+    options.native_tools.assign(specs.cbegin(), specs.cend());
+    auto assembled = Impl::assemble(transfer::move(manifest), transfer::move(options), true);
+    if(auto* error = std::get_if<ToolHostError>(&assembled)) return std::exchange(error->diagnostic, {});
+    return {};
+  };
+}
+
 NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s* loop, NativeToolHostOptions options) noexcept {
   if(!loop) return ToolHostError{ToolHostCode::invalid_manifest, "null libuv loop"};
   auto publisher = std::exchange(options.publish_controls, {});
@@ -2216,9 +2246,21 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
   if(std::holds_alternative<std::string>(description)) return ToolHostError{ToolHostCode::facet_error, std::get<std::string>(transfer::move(description))};
   auto merged = std::get<ToolFacetManifest>(transfer::move(description));
   auto facet = std::exchange(options.facet, {});
+  if(!merged.withheld_group.empty()) {
+    auto key = std::exchange(merged.withheld_group, {});
+    if(!merged.refusal_reasons.contains(key) || std::ranges::find(merged.unavailable_on_start, key) == merged.unavailable_on_start.end() ||
+       merged.groups.size() != 1 || merged.groups.front().id != key || !merged.groups.front().offered.empty())
+      return ToolHostError{ToolHostCode::invalid_manifest, "invalid unavailable group reservation"};
+    if(std::ranges::find(allowed, key) == allowed.end()) allowed.push_back(key);
+    community_versions.try_emplace(key, std::string{});
+    options.execution_extensions.push_back(key);
+  }
   for(auto id = merged.manageable.cbegin(); id != merged.manageable.cend(); ++id)
     if(std::ranges::find(allowed, *id) == allowed.end()) return ToolHostError{ToolHostCode::invalid_manifest, "unbound plugin management target"};
+  auto refusal_reasons = std::exchange(merged.refusal_reasons, {});
   auto unavailable = std::exchange(merged.unavailable_on_start, {});
+  auto devices = std::exchange(merged.startup_devices, {});
+  auto faults = std::exchange(merged.faults, {});
   auto composites = std::exchange(merged.composite_channels, {});
   auto disabled = std::exchange(options.disabled_tool_plugins, {});
   auto defaults = std::exchange(options.default_disabled_tool_plugins, {});
@@ -2283,10 +2325,12 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
         registration.source = pm::Source::third_party;
         registration.community_version.assign(observer->second);
       }
+      if(auto denied = refusal_reasons.find(id); denied != refusal_reasons.end()) registration.load_error.assign(denied->second);
       if(id.empty() || id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != id.npos ||
          !host->management_->state->entries.try_emplace(transfer::move(id), transfer::move(registration)).second)
         return ToolHostError{ToolHostCode::invalid_manifest, "invalid installed tool plugin"};
     }
+    host->management_->state->pending.insert(devices.begin(), devices.end());
     if(!host->management_->configure_dependencies()) return ToolHostError{ToolHostCode::invalid_manifest, "invalid installed tool dependency graph"};
     auto* registry = &*host->management_->state;
     registry->composites.insert(composites.begin(), composites.end());
@@ -2302,7 +2346,8 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
     }
     lease::access::make_rw(registry->probes).assign(transfer::move(probes));
     lease::access::make_rw(registry->managers).assign(transfer::move(managers));
-    if(!registry->managers.empty() && !host->management_->supervise(loop)) return ToolHostError{ToolHostCode::invalid_manifest, "manager watch unavailable"};
+    lease::access::make_rw(registry->faults).assign(transfer::move(faults));
+
     for(auto group : transfer::Drain{transfer::move(controls)}) {
       auto id = group.owner;
       auto found = registry->entries.find(id);
@@ -2314,9 +2359,9 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
       registry->controls.emplace(id, Management::State::Grant{published.mount, host->generation(), review_slot});
     }
     auto const* providers = &registry->ports.channels.providers;
-    for(auto item = providers->cbegin(); item != providers->cend(); ++item)
-      registry->entries.try_emplace(
-          item->first, Management::Registration{item->second.enabled,
+    for(auto item = providers->cbegin(); item != providers->cend(); ++item) {
+      auto entry = registry->entries.try_emplace(
+          item->first, Management::Registration{item->second.enabled && item->second.load_error.empty(),
                                                 item->second.enabled,
                                                 {},
                                                 item->second.default_enabled,
@@ -2325,6 +2370,19 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
                                                 item->second.version,
                                                 1,
                                                 item->second.origin == ChannelOrigin::builtin ? pm::Source::first_party : pm::Source::third_party});
+      entry.first->second.load_error.assign(item->second.load_error);
+      if(entry.first->second.attached && registry->composites.contains(item->first)) {
+        entry.first->second.attached = false;
+        if(!registry->ports.channels.initial) entry.first->second.load_error.assign("Missing channel registration port");
+        else {
+          registry->opening.insert(item->first);
+          stdio::line(stderr, {"plugin ", item->first.c_str(), " initial pending"});
+        }
+      }
+    }
+    if((!registry->managers.empty() || !registry->pending.empty() || !registry->opening.empty() || !registry->faults.empty()) &&
+       !host->management_->supervise(loop))
+      return ToolHostError{ToolHostCode::invalid_manifest, "manager watch unavailable"};
   }
   return host;
 }
@@ -2347,6 +2405,17 @@ NativeToolExecutionHost::Impl::assemble(ToolFacetManifest merged, NativeToolHost
   impl->snapshot_root_.assign(std::exchange(options.snapshot_root, {}));
   impl->resident_management_ = merged.resident_management;
   impl->service_deadline_ = merged.service_deadline;
+  for(auto rule = merged.policies.cbegin(); rule != merged.policies.cend(); ++rule) {
+    auto const* policy = &rule->second;
+    if(!policy->source_width || policy->source_width > 8 || (policy->source_width > 1 && policy->mode != execution::Mode::direct) ||
+       policy->default_chars > execution::maximum_output_chars || (policy->default_chars == 0) != policy->limit_argument.empty() ||
+       (policy->default_chars && policy->receipt_limit) ||
+       !read_range::any(merged.dispatch.aliases.cbegin(), merged.dispatch.aliases.cend(), [rule](auto const* entry) {
+         return entry->alias == rule->first && entry->canonical == rule->second.canonical && entry->mode == rule->second.mode;
+       }))
+      return ToolHostError{ToolHostCode::facet_error, "invalid tool scheduling policy"};
+  }
+  lease::access::make_rw(impl->policies_).assign(std::exchange(merged.policies, {}));
   lease::access::make_rw(impl->parallel_).assign(std::exchange(merged.parallel, {}));
   lease::access::make_rw(impl->guidance_.guides).assign(std::exchange(merged.guides, {}));
   lease::access::make_rw(impl->deadline_writes_).assign(std::exchange(merged.deadline_writes, {}));
@@ -2537,6 +2606,7 @@ NativeToolExecutionHost::Impl::assemble(ToolFacetManifest merged, NativeToolHost
   return impl;
 }
 
+bool NativeToolExecutionHost::invocations_pending() const noexcept { return impl_->facet_owner_->access->active_invocations(); }
 Enqueue NativeToolExecutionHost::submit_binding(ToolBindingWork work, std::function<void(ToolBindingOutcome)> finish) noexcept {
   if(!impl_->owner_.here() || !finish) return Enqueue::invalid;
   auto state = impl_->facet_owner_->access;
@@ -2548,7 +2618,9 @@ Enqueue NativeToolExecutionHost::submit_binding(ToolBindingWork work, std::funct
     if(change->base != generation() || change->generation <= generation() || change->provider.empty()) return Enqueue::invalid;
   } else if(auto probe = std::get_if<ToolBindingProbe>(&work)) {
     if(!management_ || probe->generation != generation() || probe->provider.empty()) return Enqueue::invalid;
-    if(state->active_invocations()) return Enqueue::full;
+    // Disk validation never asserts idleness. Keep existing generation pins
+    // until the subsequent retirement barrier actually joins.
+    if(probe->operation == BindingProbe::idle && state->active_invocations()) return Enqueue::full;
   } else {
     auto id = std::get<ToolBindingRelease>(work).generation;
     if(!id || id == generation() || state->pinned(id)) return Enqueue::invalid;
@@ -2650,6 +2722,10 @@ template <class Work, class Result> Enqueue NativeToolExecutionHost::Impl::submi
   return Enqueue::queued;
 }
 
+std::size_t NativeToolExecutionHost::source_width(std::string_view name) const noexcept {
+  auto found = impl_->policies_.find(name);
+  return found == impl_->policies_.end() ? 1 : found->second.source_width;
+}
 std::uint64_t NativeToolExecutionHost::parallel_generation(ReadToolCall call) const noexcept {
   if(!impl_->dispatch_ || !call->arguments.is_object() || call->check_arguments()) return 0;
   auto alias = call->name;
@@ -2719,6 +2795,9 @@ std::optional<ToolHostError> NativeToolExecutionHost::publish_routes(std::uint64
        registry->current->candidate != next->generation_)
       return ToolHostError{ToolHostCode::invalid_manifest, "unbound plugin control update"};
     auto id = registry->current->target;
+    // A late cold publication uses the exact attachment revision from
+    // the initial projection. The dispatch table still advances monotonically.
+    auto binding = registry->current->first_publication ? 1 : next->generation_;
     auto prior = registry->controls.find(id);
     std::set<std::string> seen;
     std::optional<PluginCommands> replacement;
@@ -2726,7 +2805,7 @@ std::optional<ToolHostError> NativeToolExecutionHost::publish_routes(std::uint64
       auto existing = registry->controls.find(group.owner);
       if(!seen.insert(group.owner).second) return ToolHostError{ToolHostCode::invalid_manifest, "duplicate plugin control owner"};
       if(group.owner == id) {
-        if(prior != registry->controls.end() || group.binding_generation != next->generation_)
+        if(prior != registry->controls.end() || group.binding_generation != binding)
           return ToolHostError{ToolHostCode::invalid_manifest, "unexpected plugin control generation"};
         replacement.emplace(transfer::move(group));
       } else if(existing == registry->controls.end() || existing->second.binding != group.binding_generation)
@@ -2740,7 +2819,7 @@ std::optional<ToolHostError> NativeToolExecutionHost::publish_routes(std::uint64
       auto review_slot = management_->review_slot(update.owner, update.actions);
       auto receipt = registry->ports.publish_controls(transfer::move(update), [] { return true; });
       if(receipt.code != execution::GateCode::ok) return ToolHostError{ToolHostCode::facet_error, "plugin command publication refused"};
-      if(receipt.mount) registry->controls.emplace(id, Management::State::Grant{receipt.mount, next->generation_, review_slot});
+      if(receipt.mount) registry->controls.emplace(id, Management::State::Grant{receipt.mount, binding, review_slot});
       else registry->controls.erase(id);
     }
   }
@@ -2938,7 +3017,9 @@ PluginMemberships NativeToolExecutionHost::Management::snapshot() const {
                                                 entry->attached ? revision : 0,
                                                 {entry->suspended_by.begin(), entry->suspended_by.end()},
                                                 entry->channel_version,
-                                                entry->source == pm::Source::third_party});
+                                                entry->source == pm::Source::third_party,
+                                                entry->load_error,
+                                                entry->repaired_version});
   }
   return result;
 }

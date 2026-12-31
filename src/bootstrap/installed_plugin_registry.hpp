@@ -1,6 +1,6 @@
 #pragma once
 #include "../include/pal_native/transfer.hpp"
-#include "../config/plugin_roster.hpp"
+#include "../config/channel_provider_roster.hpp"
 
 namespace pal::native_v1::bootstrap {
 enum class InstalledLanguageStage {
@@ -34,10 +34,13 @@ inline InstalledRegistryObservation observe_installed_plugin_registry(std::strin
     return InstalledLanguageFailure{InstalledLanguageStage::preferences, code};
   auto preferences = p::read_snapshot(raw, true);
   if(auto* fault = std::get_if<p::Fault>(&preferences)) return InstalledLanguageFailure{InstalledLanguageStage::preferences, fault->sqlite_code};
-  auto roster = p::observe_roster(transfer::move(root), std::get<p::Snapshot>(transfer::move(preferences)));
+  auto roster = p::inventory(root, std::get<p::Snapshot>(transfer::move(preferences)));
   if(auto* fault = std::get_if<p::RosterFault>(&roster))
     return InstalledLanguageFailure{InstalledLanguageStage::plugin_roster, static_cast<int>(fault->stage), fault->system};
   auto result = std::get<p::Roster>(transfer::move(roster));
+  auto channels = p::observe_channel_provider_roster(transfer::move(root), &result.issues);
+  if(auto* fault = std::get_if<p::RosterFault>(&channels))
+    return InstalledLanguageFailure{InstalledLanguageStage::channel_roster, static_cast<int>(fault->stage), fault->system};
   if(code = sqlite3_exec(raw, "COMMIT", nullptr, nullptr, nullptr); code != SQLITE_OK)
     return InstalledLanguageFailure{InstalledLanguageStage::preferences, code};
   if(code = sqlite3_close(database.release()); code != SQLITE_OK) {

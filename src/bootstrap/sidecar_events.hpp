@@ -2,6 +2,7 @@
 #include "../include/pal_native/transfer.hpp"
 #include "sidecar_session.hpp"
 #include "task_event.hpp"
+#include "event_wire.hpp"
 #include <list>
 #include "pal_native/read_range.hpp"
 #include <charconv>
@@ -40,9 +41,8 @@ struct EventInbox {
     return true;
   }
   TaskResponse take(bool background) {
-    auto it = read_range::first(ready.begin(), ready.end(), [background](TaskNotice const* item) {
-      return background || !std::holds_alternative<TaskObservation>(item->content);
-    });
+    auto it = read_range::first(ready.begin(), ready.end(),
+                                [background](TaskNotice const* item) { return background || !std::holds_alternative<TaskObservation>(item->content); });
     if(it == ready.end()) return {ready.empty() ? TaskPoll::empty : TaskPoll::deferred, {}};
     TaskResponse result{std::exchange(*it, {}), {}};
     ready.erase(it);
@@ -67,7 +67,9 @@ struct Origins {
     return at->second;
   }
 };
-inline TaskResponse read_event(Json value, bool selection, Origins const* origins, bool background) {
+inline TaskResponse read_event(Json value, bool selection, Origins const* origins, EventWire wire) {
+  const bool background = wire != EventWire::none;
+  if(background && (wire == EventWire::origin) != bool(origins)) return {};
   if(value.is_number_unsigned()) {
     auto code = value.get<Id>();
     if(selection) return {TaskPoll::advanced, code > 0 && code <= 3 ? static_cast<TaskDecision>(code) : TaskDecision::uncertain};
@@ -129,8 +131,9 @@ inline TaskResponse read_event(Json value, bool selection, Origins const* origin
     if(origins || !content->is_array() || !read_range::all(content->cbegin(), content->cend(), text)) return {};
     if(content->size() == 2 && ((*content)[0] == "open" || (*content)[0] == "resolve"))
       notice.content.emplace<TaskContent>(TaskCard{(*content)[0] == "open" ? TaskCardMode::open : TaskCardMode::resolve, take(&(*content)[1])});
-    else if(content->size() == 3 && (*content)[0].get_ptr<const std::string*>()->starts_with("bunshin:"))
-      notice.content.emplace<TaskProposal>(TaskProposal{take(&(*content)[0]), take(&(*content)[1]), take(&(*content)[2])});
+    else if(wire == EventWire::workflow && content->size() == 4 && (*content)[0] == "memory_proposal" && (*content)[1] != "" &&
+            (*content)[1].get_ptr<const std::string*>()->size() <= 256)
+      notice.content.emplace<TaskProposal>(TaskProposal{take(&(*content)[1]), take(&(*content)[2]), take(&(*content)[3])});
     else if(content->size() == 5)
       notice.content.emplace<TaskContent>(
           TaskAttachment{take(&(*content)[0]), take(&(*content)[1]), take(&(*content)[2]), take(&(*content)[3]), take(&(*content)[4])});
@@ -138,7 +141,9 @@ inline TaskResponse read_event(Json value, bool selection, Origins const* origin
   }
   return {transfer::move(notice), {}};
 }
-inline TaskResponse read_event(Json value, bool selection, Origins const* origins) { return read_event(transfer::move(value), selection, origins, false); }
+inline TaskResponse read_event(Json value, bool selection, Origins const* origins) {
+  return read_event(transfer::move(value), selection, origins, EventWire::none);
+}
 
 inline Json event_query(TaskQuery job) {
   if(job.selection) {

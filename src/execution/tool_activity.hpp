@@ -1,7 +1,7 @@
 #pragma once
 #include "../include/pal_native/json_write.hpp"
 #include "../include/pal_native/transfer.hpp"
-#include "pal_native/prompt_ir.hpp"
+#include "activity_projection.hpp"
 #include "pal_native/utf8_validate.hpp"
 
 namespace pal::native_v1::execution {
@@ -75,24 +75,10 @@ inline ir::Json activity_start(std::string_view name, ActivityArguments args, st
   }
   return {{"phase", "started"}, {"id", id}, {"arguments", transfer::move(text)}, {"arguments_truncated", preview.clipped}};
 }
-inline ir::Json activity_finish(std::uint64_t id, std::string_view alias, lease::access::shared_access<ir::ToolResult const> result) {
-  ir::Json facts = {{"phase", "finished"}, {"id", id}};
-  if(!result->ok || !result->structured) return facts;
-  if(alias == "edit_file" || alias == "write_file") {
-    if(auto p = result->structured->find("patch"); p != result->structured->end() && p->is_string()) {
-      std::string_view patch = p->get_ref<std::string const&>();
-      auto end = utf8::prefix_end(patch, 16384);
-      wire_json::put(&facts, "patch", patch.substr(0, end));
-      wire_json::put(&facts, "patch_truncated", end < patch.size());
-    }
-  } else if(alias == "run_shell") {
-    auto status = result->structured->find("status"), session = result->structured->find("session_id");
-    if(status != result->structured->end() && (*status == "running" || *status == "terminating") && session != result->structured->end() &&
-       session->is_number_integer()) {
-      wire_json::put(&facts, "background", true);
-      wire_json::put(&facts, "session_id", *session);
-    }
-  }
+inline ir::Json activity_finish(std::uint64_t id, ActivityProjector project, ActivityResult result) {
+  auto facts = project && result->ok && result->structured ? project(transfer::move(result)) : ir::Json::object();
+  wire_json::put(&facts, "phase", "finished");
+  wire_json::put(&facts, "id", id);
   return facts;
 }
 }

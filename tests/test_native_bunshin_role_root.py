@@ -264,6 +264,7 @@ def test_a_built_root_is_the_residents_own_storage_with_the_issued_model_and_the
     assert dict(_rows(root.database, "SELECT setting_key, setting_value FROM pal_runtime_settings")) == {
         "active_llm_endpoint_id": "openai-preferred", "think_level:openai-preferred": "high",
     }
+    assert root.channel_socket == root.path / "pal.sock"
     assert _rows(root.database, "SELECT endpoint_id, channel_kind, binding_key, enabled FROM channel_endpoints") == [("role", "socket", str(root.channel_socket), 1)]
     # The borrowed table is the plugin's own, schema and rows, as the Manager has it.
     assert _rows(root.database, "SELECT skill_id, title, manual_text FROM behavior_skills") == [
@@ -327,16 +328,33 @@ def test_a_later_attempt_builds_on_the_same_root_and_no_socket_of_the_earlier_on
     }
 
 
-def test_a_root_still_served_by_the_sessions_earlier_resident_is_refused(manager_root, monkeypatch):
+@pytest.mark.parametrize("channel_name", ["pal.sock", "role.sock"])
+def test_a_root_still_served_by_the_sessions_earlier_resident_is_refused(manager_root, monkeypatch, channel_name):
     model = _issued(manager_root, monkeypatch)
     root = _root_for(manager_root, model)
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as serving:
-        serving.bind(str(root.channel_socket))
+        channel = root.path / channel_name
+        serving.bind(str(channel))
         serving.listen(1)
         with pytest.raises(RoleRootBusy, match="earlier role resident still serves on"):
             _root_for(manager_root, model)
     # Its socket left behind is stale now: the same build retires it and passes.
-    assert _root_for(manager_root, model) == root and root.channel_socket.exists() is False
+    assert _root_for(manager_root, model) == root and not channel.exists()
+
+
+def test_a_failed_probe_without_connection_refusal_leaves_the_socket_alone(tmp_path, monkeypatch):
+    path = tmp_path / "pal.sock"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+        listener.bind(str(path))
+        listener.listen(1)
+
+        def denied(self, address):
+            raise PermissionError("probe denied")
+
+        monkeypatch.setattr(socket.socket, "connect", denied)
+        with pytest.raises(PermissionError, match="probe denied"):
+            role_root._retire_socket(path)
+        assert path.is_socket()
 
 
 def test_a_file_in_the_place_of_a_socket_is_left_alone(manager_root, monkeypatch):

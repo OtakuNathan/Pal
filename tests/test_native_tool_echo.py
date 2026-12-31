@@ -395,6 +395,23 @@ def _workspace_provider(root, conn):
 class Workspace(Provider):
     supports_tool_activity = True
 
+    async def start(self):
+        if (self.root / "hold-request").exists():
+            self.request = asyncio.create_task(self.after_registration())
+        else:
+            await super().start()
+
+    async def after_registration(self):
+        while (self.root / "hold-request").exists():
+            await asyncio.sleep(.01)
+        await super().start()
+
+    async def stop(self):
+        if hasattr(self, "request"):
+            self.request.cancel()
+            await asyncio.gather(self.request, return_exceptions=True)
+        await super().stop()
+
     async def render_tool_echo(self, handle, frame):
         assert handle.reply_target == {"peer": "only-here"}
         with (self.root / "activity").open("a") as log:
@@ -443,6 +460,34 @@ def test_installed_workspace_observes_only_its_call_pairs(tmp_path):
             socket_frames = _send_socket_turn(tmp_path / "pal.sock", "ordinary")
             ordinary, = [f for f in socket_frames if f["type"] == "tool_echo"]
             assert ordinary["tool_name"] == "read_checklist" and "activity" not in ordinary
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_workspace_gets_only_the_execution_owners_patch(tmp_path):
+    target = tmp_path / "output.txt"
+
+    def model(request):
+        if request["messages"][-1]["role"] == "tool":
+            return _text_reply("done", "done")
+        return _tool_calls_reply("write", [
+            ("create", "write_file", {"file_path": str(target), "content": "hello 世界\n"}),
+        ])
+
+    server, url = _start_model_server(model)
+    try:
+        with installed_services(tmp_path, url, execution=True, channel_fixture=_workspace_provider):
+            deadline = time.monotonic() + 8
+            while not (tmp_path / "order").exists() and time.monotonic() < deadline:
+                time.sleep(.01)
+            assert target.read_text() == "hello 世界\n"
+            start, finish = [json.loads(line) for line in (tmp_path / "activity").read_text().splitlines()]
+            activity = finish["activity"]
+            assert activity["id"] == start["activity"]["id"]
+            assert activity["phase"] == "finished" and finish["ok"]
+            assert "hello 世界" in activity["patch"] and not activity["patch_truncated"]
+            assert set(activity) == {"id", "phase", "patch", "patch_truncated"}
     finally:
         server.shutdown()
         server.server_close()

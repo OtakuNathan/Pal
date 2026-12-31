@@ -138,7 +138,7 @@ inline Decoded decode(std::string id, Endpoint endpoint, transport::Response res
     else if((*d)["kind"] != "complete" || !out.ok) return malformed(transfer::move(reservation));
     if(auto chars = d->find("session_output_chars"); chars != d->end()) {
       if(!chars->is_number_unsigned() || chars->get<std::uint64_t>() == 0) return malformed(transfer::move(reservation));
-      out.session_output_chars.emplace(execution::output_limit(chars->get<std::uint64_t>()));
+      out.receipt_output_chars.emplace(execution::output_limit(chars->get<std::uint64_t>()));
     }
     out.finalization_required = (*d)["finalize"].get<bool>();
     out.stop_after_batch = (*d)["stop"].get<bool>();

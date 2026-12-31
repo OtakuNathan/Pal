@@ -5,15 +5,15 @@
 #include <string>
 #include <utility>
 #include <portal/rpc/typed.h>
-#ifdef SOFTUSB_LIMITED_CPP
+#ifdef DOCK_LIMITED_CPP
 #include <limited_cpp/move.hpp>
 #endif
 
-namespace softusb {
+namespace dock {
 namespace wire = portal::wire;
 namespace rpc = portal::typed_rpc;
 namespace detail {
-#ifdef SOFTUSB_LIMITED_CPP
+#ifdef DOCK_LIMITED_CPP
 using ::lcpp::move;
 #else
 using ::std::move;
@@ -32,22 +32,22 @@ struct Receipt {
     bool accepted{};
     std::string body;
 };
-} // namespace softusb
-#define SOFTUSB_REPLY_FIELDS(X, T)                                                                             \
+} // namespace dock
+#define DOCK_REPLY_FIELDS(X, T)                                                                                \
     X(T, 1, attachment, portal::wire::u64)                                                                     \
-    X(T, 2, serial, portal::wire::u64) X(T, 3, accepted, portal::wire::boolean)                                \
-        X(T, 4, body, portal::wire::blob<1048576>)
-PORTAL_WIRE_RECORD(softusb::Receipt, 0x504c1101, 1, SOFTUSB_REPLY_FIELDS);
-#undef SOFTUSB_REPLY_FIELDS
+    X(T, 2, serial, portal::wire::u64)                                                                         \
+    X(T, 3, accepted, portal::wire::boolean) X(T, 4, body, portal::wire::blob<1048576>)
+PORTAL_WIRE_RECORD(dock::Receipt, 0x504c1101, 1, DOCK_REPLY_FIELDS);
+#undef DOCK_REPLY_FIELDS
 
-namespace softusb {
+namespace dock {
 template <Id Code, std::size_t Bound, std::uint32_t Revision = 1>
 using Method = rpc::method<Code, Revision, wire::record<Receipt>, wire::u64, wire::u64, wire::blob<Bound>>;
 
 namespace control {
-#define SOFTUSB_METHOD(name, code, bound) using name = Method<code, bound>;
+#define DOCK_METHOD(name, code, bound) using name = Method<code, bound>;
 #include "control.def"
-#undef SOFTUSB_METHOD
+#undef DOCK_METHOD
 } // namespace control
 
 // Descriptors are static driver contracts. No allocation or dynamic
@@ -166,4 +166,4 @@ template <class... Classes> struct Protocol {
         return row->pack(bytes, detail::move(value));
     }
 };
-} // namespace softusb
+} // namespace dock

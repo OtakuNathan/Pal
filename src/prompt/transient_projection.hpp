@@ -74,9 +74,9 @@ public:
     user.semantic_kind.assign("user_request");
     user.prompt_region = ir::Region::active_input;
     user.parts.emplace_back(ir::Text{
-        "This is a one-shot side question, not a continuing conversation. Prefer answering directly from the available context. "
-        "Only these read-only tools may be used when available: search_tools, man_tool, read_file and read_result_snapshot. "
-        "Discovery may list other tools, but call_tool is unavailable even for reads. Do not modify files, configuration or runtime state, send messages, or perform any other operation with write side effects. "
+        "This is a one-shot, read-only side question. Prefer answering from the available context. "
+        "Use direct or indirect tools only to inspect information. Do not call tools with write or uncertain effects, "
+        "modify files, configuration or runtime state, or send messages. "
         "If a change is needed, explain the recommendation and leave execution to the main conversation.\n\nUser question:\n" +
         question.body});
     return assemble(transfer::move(user), ir::StableBatchList(transfer::move(leading), transfer::move(closed).series), transfer::move(policy),

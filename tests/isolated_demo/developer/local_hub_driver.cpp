@@ -14,6 +14,7 @@
 #include "../../../src/bootstrap/task_event_watch.hpp"
 #ifdef PAL_TEST_RESIDENT_CHANNEL
 #include "../../../src/bootstrap/local_resident_text.hpp"
+#include "../../../src/bootstrap/review_interactions.hpp"
 #include "../../../src/bootstrap/attachment_file.hpp"
 #include <fcntl.h>
 #endif
@@ -35,6 +36,37 @@ namespace c = pal::native_v1::channel;
 namespace ir = pal::native_v1::ir;
 namespace n = pal::native_v1;
 namespace {
+#ifdef PAL_TEST_RESIDENT_CHANNEL
+void review_delivery() {
+  b::review::Interactions cards;
+  auto receipt = [](bool input) { return b::ReviewBinding{"batch", {{"token", b::ReviewAction{"revision", "edit", "candidate", "fact", input}}}}; };
+  auto done = c::Completed{c::CompletionKind::control, c::FinishReason::stop};
+  auto select = [owner = &cards](std::string actor, std::string token, std::optional<std::string> input) {
+    return owner->select({"batch", transfer::move(token), transfer::move(input)}, {1, transfer::move(actor)}, {});
+  };
+  assert(!b::review::present({{c::TextDelta{"ignored"}, done}, receipt(false), true}));
+  assert(!b::review::present({{c::InteractiveCard{c::InteractionMode::open, "card"}}, receipt(false), true}));
+  auto closed = b::review::present({{c::TextDelta{"closed"}, done}, b::ReviewBinding{"batch", {}}, true});
+  assert(closed && !closed->binding && std::get<std::string>(closed->content) == "closed");
+  auto opened = b::review::present({{c::InteractiveCard{c::InteractionMode::open, "card"}, done}, receipt(true), true});
+  assert(opened && opened->binding && std::get<b::TaskCard>(opened->content).projection == "card");
+  cards.publish({1, 1}, receipt(true), false, {}, "alice");
+  assert(!select("alice", "token", "answer"));
+  cards.publish({1, 2}, std::exchange(opened->binding, {}).value(), true, {}, "alice");
+  assert(!select("bob", "token", "answer") && !select("alice", "other", "answer") && !select("alice", "token", {}));
+  auto work = select("alice", "token", "answer");
+  assert(work && work->action && work->action->revision == "revision" && work->action->input == "answer");
+  c::UserRoute route{"endpoint", "channel", "target", "topic", {}};
+  cards.publish({2, 3}, receipt(false), true, route, {});
+  assert(!select("alice", "token", {}));
+  assert(cards.select({"batch", "token", {}}, {3, "alice"}, route));
+  route.scope.assign("other");
+  assert(!cards.select({"batch", "token", {}}, {3, "alice"}, route));
+  route.scope.assign("topic");
+  cards.clear();
+  assert(!cards.select({"batch", "token", {}}, {3, "alice"}, route));
+}
+#endif
 class Root {
   char path_[32] = "/tmp/pal-local-hub-XXXXXX";
 
@@ -583,7 +615,7 @@ public:
       auto token = ++sequence_;
       auto source = mode_ != AckCase::load && token == 2 ? 1 : token;
       return b::QueuedHumanInput{"topic-" + std::to_string(source), "request-" + std::to_string(token), token,
-                                  std::string(mode_ != AckCase::load && token == 4 ? "/status" : "text-" + std::to_string(token))};
+                                 std::string(mode_ != AckCase::load && token == 4 ? "/status" : "text-" + std::to_string(token))};
     }
     if(std::exchange(selection_, false))
       return b::QueuedHumanInput{
@@ -606,9 +638,7 @@ public:
         assert(p.frames.size() == 1 && std::holds_alternative<c::Completed>(p.frames.front()));
         if(mode_ == AckCase::pressure && std::exchange(blocked_, false)) return Code::busy;
       }
-      if(p.route_token == 3) {
-        assert(p.frames.size() == 2 && std::get<c::TextDelta>(p.frames.front()).text == b::interjection_ack);
-      }
+      if(p.route_token == 3) { assert(p.frames.size() == 2 && std::get<c::TextDelta>(p.frames.front()).text == b::interjection_ack); }
     }
     if(cache() || mode_ == AckCase::load || mode_ == AckCase::join || mode_ == AckCase::pressure) {
       replies_.push_back({p.ticket, Code::ok, p.extent});
@@ -662,8 +692,7 @@ struct Capture {
   b::InterjectionKeys expected() noexcept { return members; }
   bool publish(std::vector<std::string> messages, b::InterjectionKeys keys) noexcept {
     assert(messages.size() == 3);
-    assert(std::ranges::count(messages, "hello") == 1 && std::ranges::count(messages, "text-2") == 1 &&
-           std::ranges::count(messages, "text-3") == 1);
+    assert(std::ranges::count(messages, "hello") == 1 && std::ranges::count(messages, "text-2") == 1 && std::ranges::count(messages, "text-3") == 1);
     if(commit) assert(keys == members);
     else lease::access::make_rw(members).assign(transfer::move(keys));
     return commit;
@@ -770,7 +799,10 @@ void receipt_order(AckCase mode) {
   if(mode != AckCase::reorder) {
     fixture::LoopReceipt<b::ToolPluginReceipt> reload;
     owner.change_provider("provider", b::ToolPluginAction::reload, reload.callback());
-    for(unsigned i = 0; i < 1000 && !owner.poll_provider_change(); ++i) uv_run(&loop.loop, UV_RUN_NOWAIT);
+    for(unsigned i = 0; i < 1000 && !reload.ready(); ++i) {
+      owner.poll_provider_change();
+      uv_run(&loop.loop, UV_RUN_NOWAIT);
+    }
     assert(reload.ready());
     auto changed = reload.join(&loop.loop);
     assert(changed.ok && changed.attached && changed.changed);
@@ -809,7 +841,10 @@ void cache_card_detach(AckCase mode) {
   auto detach = [](auto* channel, uv_loop_t* current) {
     fixture::LoopReceipt<b::ToolPluginReceipt> done;
     channel->change_endpoint("external", b::ToolPluginAction::detach, done.callback());
-    for(unsigned i = 0; i < 1000 && !channel->poll_provider_change(); ++i) uv_run(current, UV_RUN_NOWAIT);
+    for(unsigned i = 0; i < 1000 && !done.ready(); ++i) {
+      channel->poll_provider_change();
+      uv_run(current, UV_RUN_NOWAIT);
+    }
     assert(done.ready());
     return done.join(current);
   };
@@ -1030,13 +1065,14 @@ int main() {
   attached_and_retired();
   task_notices();
 #ifdef PAL_TEST_RESIDENT_CHANNEL
+  review_delivery();
   attachment_receipts();
   observation_routing();
 #endif
   asynchronous_close_and_reuse();
   refused_bind();
   stable_resident_directory();
-  for(auto mode : {AckCase::load, AckCase::join,AckCase::pressure}) bounded_mailbox(mode);
+  for(auto mode : {AckCase::load, AckCase::join, AckCase::pressure}) bounded_mailbox(mode);
   for(auto mode : {AckCase::reorder, AckCase::duplicate, AckCase::unknown, AckCase::extent, AckCase::held_duplicate}) receipt_order(mode);
   for(auto mode : {AckCase::selection, AckCase::wrong_actor, AckCase::wrong_token, AckCase::expired, AckCase::refused}) cache_card_detach(mode);
   unresolved_delivery();

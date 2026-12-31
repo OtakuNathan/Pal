@@ -93,7 +93,7 @@ def _installed_run(tmp_path, root, mode, *, derived=False, deployment=None):
     try:
         timeout = 90 if os.environ.get("PAL_NATIVE_CACHE_OWNER_MEMCHECK") == "1" else 35
         if mode == "startup-failure":
-            result = _isolated_provider(args, env, root, timeout, expected=b"channel recovery provider=telegram ")
+            result = _isolated_provider(args, env, root, timeout, expected=b" startup refused")
         elif mode in ("cache-owner-stop", "cache-owner-early-stop", "cache-owner-unknown"):
             import time
             with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env) as child:
@@ -143,7 +143,7 @@ def test_actual_installed_telegram_physical(tmp_path, provider, mode):
     if mode == "startup-failure":
         assert not menu and not menu_button
         assert result.returncode == 0 and not seen, (messages, result.stderr)
-        assert "channel recovery provider=telegram " in result.stderr
+        assert " startup refused" in result.stderr
         assert any(item["event"] == "ready" and item["channel_endpoint"] == "fixture-socket" for item in messages)
         assert messages[-1]["event"] == "closed"
     else:

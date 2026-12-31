@@ -9,6 +9,7 @@ import sys
 from tempfile import TemporaryDirectory
 import tomllib
 
+from pal.plugins.observer_contract import observer_ports
 from pal.plugins.observer_scope import ObserverScope
 from pal.plugins.sidecar import Plugin, _encode, rpc
 from pal.plugins_builtin.emotion_contract import TOPIC, publish_renderer
@@ -22,7 +23,7 @@ class Observer(Plugin):
         declaration = tomllib.loads((directory / "plugin.toml").read_text())
         super().__init__(declaration["plugin_id"])
         self.scope = ObserverScope(state, self.name, declaration["entrypoint"], declaration["version"],
-                                   tuple(declaration.get("requires_plugins", ())), bool(declaration.get("requires_ports")))
+                                   tuple(declaration.get("requires_plugins", ())), bool(observer_ports(declaration)))
         if self.scope.emotion_port:
             self.peers.services[TOPIC] = publish_renderer(self.receivers).serve
 

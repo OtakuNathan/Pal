@@ -15,6 +15,7 @@ from tests.isolated_demo.developer.test_native_active_tools import (
     _send_socket_turn, _start_model_server, _text_reply, _tool_calls_reply,
 )
 from tests.native_service_fixture import ServiceDiagnostics, installed_services
+from tests.test_native_plugin_management import plugin_inspector  # noqa: F401
 from tests.test_native_shell_switch import _frozen_prefix
 
 FIXTURE = Path(__file__).parent / "isolated_demo/developer/sidecar_fixture.py"
@@ -22,10 +23,10 @@ FIXTURE = Path(__file__).parent / "isolated_demo/developer/sidecar_fixture.py"
 
 def test_sidecar_sdk_matches_portal_and_typing_contract():
     root = Path(__file__).resolve().parents[1]
-    subprocess.run([sys.executable, root / "scripts/native/sync_softusb.py", "--check"], check=True)
+    subprocess.run([sys.executable, root / "scripts/native/sync_dock.py", "--check"], check=True)
     index = root / "src/include/pal_native/sidecar.def"
     sources = re.findall(r'^#include "([^"]+)"$', index.read_text(), re.M)
-    contract = "".join((index.parent / name).read_text() for name in sources).replace("SOFTUSB_METHOD(", "PAL_SIDECAR(")
+    contract = "".join((index.parent / name).read_text() for name in sources).replace("DOCK_METHOD(", "PAL_SIDECAR(")
     entries = re.findall(r"^PAL_SIDECAR\((\w+), (0x[0-9a-fA-F]+), \d+\)$", contract, re.M)
     methods = {name: int(code, 16) for name, code in entries}
     assert len(set(methods.values())) == len(entries) == len(methods) == contract.count("PAL_SIDECAR(")
@@ -247,6 +248,508 @@ def test_installed_builtin_services(tmp_path, scenario):
         server.server_close()
 
 
+def _install_peers(root, sandbox, authorize, idle):
+    names = ["consumer", "supplier"]
+    prefix = Path(os.environ["PAL_NATIVE_RELEASE_TEST_PREFIX"])
+    install(root, {})
+    template = root / "plugins/community/fixture"
+    for name in names:
+        p = template.with_name(name)
+        p.mkdir()
+        (p / "plugin.toml").write_text((template / "plugin.toml").read_text().replace("fixture", name))
+        shutil.copyfile(FIXTURE.with_name("peer_fixture.py"), p / "sidecar.py")
+        (p / "identity").write_text(name)
+        (p / "sidecar.json").write_bytes(subprocess.check_output(
+            [prefix / "bin/python", "-B", p / "sidecar.py", "--describe"],
+            cwd=root, env={"PYTHONPATH": str(prefix / "lib/pal-native")}))
+    shutil.rmtree(template)
+    grants = [{"consumer": "consumer", "provider": "supplier", "service": "echo.v1"}]
+    policies = {name: {"sandbox": sandbox, "residency": "on_demand"} for name in names}
+    if idle:
+        policies["consumer"]["residency"] = "resident"
+        policies["supplier"]["idle_timeout_seconds"] = 1
+    (root / "config/native_tool_providers.json").write_text(json.dumps({
+        "protocol": "pal.sidecar.v1", "management": True,
+        "providers": policies,
+        "links": grants if authorize else [],
+    }))
+
+
+@pytest.mark.parametrize("damage", ["truncated", "missing", "wrong_identity"])
+def test_bad_community_declaration_is_repairable(plugin_inspector, damage):
+    root, url, invoke, requests = plugin_inspector
+    package = root / "plugins/community/fixture"
+    path = package / "sidecar.json"
+    original = []
+    diagnostics = []
+
+    def declare(root, _db):
+        install(root, {"residency": "resident"})
+        original.append(path.read_bytes())
+        if damage == "missing":
+            path.unlink()
+        elif damage == "wrong_identity":
+            path.write_text(json.dumps(json.loads(original[0]) | {"provider": "impostor"}))
+        else:
+            path.write_text('{"secret":"DO_NOT_LOG",')
+        script = package / "sidecar.py"
+        script.write_text("from pathlib import Path\nPath(__file__).with_name('ran').touch()\n" + script.read_text())
+
+    with installed_services(root, url, channel_fixture=declare, diagnostics=diagnostics) as resident:
+        info = json.loads(invoke("inspect_plugin", name="fixture"))
+        assert info["enabled"] and not info["attached"], info
+        assert "invalid pal.sidecar.v1 declaration" in invoke("manage_plugin", name="fixture", operation="attach")
+        assert not (package / "ran").exists()
+        path.write_bytes(original[0])
+        assert '"status":"ok"' in invoke("manage_plugin", name="fixture", operation="attach")
+        assert invoke("echo", value="pid").startswith("child=")
+        assert resident.poll() is None and (package / "ran").exists()
+        assert len({_frozen_prefix(request) for request in requests}) == 1
+    assert "invalid pal.sidecar.v1 declaration: fixture" in diagnostics[0]
+    assert "DO_NOT_LOG" not in diagnostics[0]
+
+
+def test_failed_sidecar_start_can_be_repaired_in_place(plugin_inspector):
+    root, url, invoke, _ = plugin_inspector
+    entry = root / "plugins/community/fixture/sidecar.py"
+
+    def broken(runtime, _):
+        install(runtime, {"residency": "resident"})
+        entry.write_text("raise SystemExit(43)\n")
+
+    with installed_services(root, url, channel_fixture=broken) as resident:
+        info = json.loads(invoke("inspect_plugin", name="fixture"))
+        assert info["present"] and not info["attached"] and not info["available"] and info["load_error"], info
+        assert _send_socket_turn(root / "pal.sock", "/status", "health")[-1]["type"] == "done"
+        shutil.copyfile(FIXTURE, entry)
+        repaired = json.loads(invoke("manage_plugin", name="fixture", operation="attach"))
+        assert repaired["status"] == "ok" and repaired["attached"], repaired
+        assert invoke("echo", value="restored") == "restored"
+        assert resident.poll() is None
+
+
+def _catalogue_device(root, name, *, alias=None, canonical=None, extra="", requires=(), missing_rank=False):
+    """Publish the exact declaration returned by a second, real SDK process."""
+    prefix = Path(os.environ["PAL_NATIVE_RELEASE_TEST_PREFIX"])
+    base = root / "plugins/community/fixture"
+    folder = base.with_name(name)
+    folder.mkdir(exist_ok=True)
+    manifest = (base / "plugin.toml").read_text().replace("fixture", name)
+    (folder / "plugin.toml").write_text(manifest.replace("requires_plugins=[]", f"requires_plugins={json.dumps(requires)}"))
+    script = folder / "sidecar.py"
+    source = FIXTURE.read_text().replace('Plugin("fixture")', f'Plugin("{name}")')
+    source = source.replace('alias="echo"', f'alias="{alias or name}"').replace('canonical="fixture.echo"', f'canonical="{canonical or name + ".echo"}"')
+    if missing_rank:
+        source = source.replace("service.run()", """import json
+from pal.execution.native_search_rank import build_rank_manifest
+describe = service.describe
+service.describe = lambda: json.dumps(dict(json.loads(describe()), search_rank=build_rank_manifest(1, {}))).encode()
+service.run()""")
+    script.write_text(source.replace("@service.tool(", "@service.tool(" + extra))
+    (folder / "sidecar.json").write_bytes(subprocess.check_output(
+        [prefix / "bin/python", "-B", script, "--describe"], cwd=root,
+        env={"PYTHONPATH": str(prefix / "lib/pal-native")},
+    ))
+    script.write_text("from pathlib import Path\nPath(__file__).with_name('ran').touch()\n" + script.read_text())
+    return folder / "ran"
+
+
+def _catalogue_config(root, *names, residency="resident"):
+    path = root / "config/native_tool_providers.json"
+    config = json.loads(path.read_text())
+    config["providers"].update({name: {"residency": residency} for name in names})
+    path.write_text(json.dumps(config))
+
+
+@pytest.mark.parametrize("damage,reason", [
+    ({"extra": 'next_tool_hints=["echo"], '}, "invalid next-tool hint shape"),
+    ({"extra": 'search_contract="bad", '}, "invalid discovery contract"),
+    ({"alias": "manage_plugin"}, "duplicate tool authorization"),
+    ({"canonical": "intro_module_core_observe"}, "duplicate canonical target"),
+    ({"alias": "op_reserved"}, "alias"),
+    ({"missing_rank": True}, "search rank does not cover provider tools"),
+    ({"alias": "call_tool"}, "reserved host tool alias"),
+    ({"alias": "read_result_snapshot"}, "reserved host tool alias"),
+])
+def test_catalogue_rejection_survives_restart_and_repair(plugin_inspector, damage, reason):
+    root, url, invoke, _ = plugin_inspector
+
+    def declare(root, _):
+        install(root, {"residency": "resident"})
+        _catalogue_device(root, "probe")
+        _catalogue_config(root, "probe")
+
+    with installed_services(root, url, channel_fixture=declare):
+        assert invoke("probe", value="ok") == "ok"
+        ran = _catalogue_device(root, "probe", **damage)
+        ran.unlink()
+        reply = invoke("manage_plugin", name="probe", operation="reload")
+        assert reason in reply and '"logical_unload_committed":false' in reply, reply
+        assert invoke("probe", value="previous") == "previous"
+        assert invoke("echo", value="healthy") == "healthy"
+        assert not ran.exists()
+
+    # No disk change between the failed hot operation and the next boot.
+    with installed_services(root, url, restart=True) as resident:
+        info = json.loads(invoke("inspect_plugin", name="probe"))
+        assert info["enabled"] and not info["attached"] and reason in info["load_error"], info
+        assert not ran.exists()
+        assert _send_socket_turn(root / "pal.sock", "/status", "recovery")[-1]["type"] == "done"
+        assert invoke("echo", value="healthy") == "healthy"
+        _catalogue_device(root, "probe")
+        assert '"status":"ok"' in invoke("manage_plugin", name="probe", operation="attach")
+        assert invoke("probe", value="back") == "back"
+        assert ran.exists() and resident.poll() is None
+
+
+@pytest.mark.parametrize("collision", [{"alias": "other"}, {"canonical": "other.echo"}])
+@pytest.mark.parametrize("residency", ["resident", "on_demand"])
+def test_catalogue_ambiguous_optional_owners_are_not_elected_by_name(plugin_inspector, collision, residency):
+    root, url, invoke, _ = plugin_inspector
+    markers = []
+
+    def declare(root, _):
+        install(root, {"residency": residency})
+        markers.extend([_catalogue_device(root, "other"), _catalogue_device(root, "probe", **collision),
+                        _catalogue_device(root, "consumer", requires=["probe"])])
+        _catalogue_config(root, "other", "probe", "consumer", residency=residency)
+
+    with installed_services(root, url, channel_fixture=declare):
+        for name in ("other", "probe"):
+            info = json.loads(invoke("inspect_plugin", name=name))
+            assert info["enabled"] and not info["attached"] and "duplicate" in info["load_error"], info
+        info = json.loads(invoke("inspect_plugin", name="consumer"))
+        assert not info["attached"] and info["blocked_by"] == ["probe"], info
+        assert not any(marker.exists() for marker in markers)
+        assert invoke("echo", value="ok") == "ok"
+        _catalogue_device(root, "probe")
+        for name in ("probe", "other"):
+            assert '"status":"ok"' in invoke("manage_plugin", name=name, operation="attach")
+            assert invoke(name, value="repaired") == "repaired"
+
+
+@pytest.mark.parametrize("collision", [{"alias": "echo"}, {"canonical": "fixture.echo"}])
+def test_hot_catalogue_preserves_published_peer(plugin_inspector, collision):
+    root, url, invoke, _ = plugin_inspector
+
+    def declare(root, _):
+        install(root, {"residency": "resident"})
+        _catalogue_device(root, "probe")
+        _catalogue_config(root, "probe")
+
+    with installed_services(root, url, channel_fixture=declare):
+        owner = invoke("echo", value="pid")
+        assert owner.startswith("child=")
+        ran = _catalogue_device(root, "probe", **collision)
+        ran.unlink()
+        receipt = invoke("manage_plugin", name="probe", operation="reload")
+        assert "duplicate" in receipt and '"logical_unload_committed":false' in receipt, receipt
+        assert invoke("probe", value="retained") == "retained"
+        assert not ran.exists() and invoke("echo", value="pid") == owner
+        _catalogue_device(root, "probe")
+        assert '"status":"ok"' in invoke("manage_plugin", name="probe", operation="reload")
+        assert invoke("probe", value="repaired") == "repaired"
+        assert invoke("echo", value="pid") == owner
+
+
+def test_catalogue_rejects_invalid_host_baseline(plugin_inspector):
+    root, url, _, _ = plugin_inspector
+    diagnostics = []
+
+    def damage_host(folder):
+        path = folder.parent / "execution/native_core.json"
+        core = json.loads(path.read_text())
+        core["management"]["tools"][0]["next_tool_hints"] = ["bad"]
+        path.write_text(json.dumps(core))
+
+    with pytest.raises(AssertionError, match="native_tool_facet_open"):
+        with installed_services(root, url, management=True, package_fixture=damage_host, diagnostics=diagnostics):
+            pytest.fail("the host must not drop its own invalid management contract")
+    assert "invalid next-tool hint shape" in diagnostics[0]
+
+
+def _skill_controls(folder, damage):
+    # Produce a matching disk and runtime declaration. An invalid handshake
+    # alone would not exercise catalogue admission.
+    package = folder / "skill"
+    handler = package / "sidecar.py"
+    script = handler.read_text()
+    original = 'build(Path(os.environ["PAL_PLUGIN_STATE"])).run()'
+    assert original in script
+    handler.write_text(script.replace(original, f'''service = build(Path(os.environ["PAL_PLUGIN_STATE"]))
+    describe = service.describe
+    def candidate():
+        manifest = json.loads(describe())
+        controls = manifest["controls"]
+        {damage}
+        return json.dumps(manifest).encode()
+    service.describe = candidate
+    service.run()'''))
+    prefix = Path(os.environ["PAL_NATIVE_RELEASE_TEST_PREFIX"])
+    with tempfile.TemporaryDirectory(dir=folder.parent.parent) as state:
+        (package / "sidecar.json").write_bytes(subprocess.check_output(
+            [prefix / "bin/python", "-B", handler, "--describe"],
+            env={"PAL_PLUGIN_STATE": state, "PYTHONPATH": os.pathsep.join(
+                [str(folder.parent.parent), str(prefix / "lib/pal-native")])},
+        ))
+    handler.write_text('from pathlib import Path\nPath(__file__).with_name("ran").touch()\n' + handler.read_text())
+
+
+@pytest.mark.parametrize("damage,reason", [
+    ('controls["commands"][0]["name"] = "status"', "conflict"),
+    ('controls["commands"][0]["aliases"] = ["/STATUS@Pal"]', "conflict"),
+    ('controls["commands"][0]["interaction"] = "missing"', "invalid"),
+    ('controls["interactions"].append("control.model.open")', "conflict"),
+    ('controls["actions"] *= 2', "conflict"),
+    ('controls["commands"][0]["label"] = "X" * 257', "invalid"),
+    ('controls.update(commands=[], interactions=[], actions=[])', "invalid"),
+])
+def test_command_catalogue_transaction(plugin_inspector, damage, reason):
+    root, url, invoke, _ = plugin_inspector
+    folder = root / "fixture-site/pal/plugins_builtin"
+    package = folder / "skill"
+    marker = package / "ran"
+
+    def serve(restart=False):
+        return installed_services(root, url, "skill", management=True, restart=restart, package_fixture=lambda _: None)
+
+    def inspect():
+        return json.loads(invoke("inspect_plugin", name="skill"))
+
+    def command(stamp):
+        frames = _send_socket_turn(root / "pal.sock", "/skill_review a b", stamp)
+        assert "Usage: /skill_review" in str(frames), frames
+
+    with serve():
+        before = inspect()
+        command("original")
+        saved = {p: p.read_bytes() for p in (package / "sidecar.py", package / "sidecar.json")}
+        _skill_controls(folder, damage)
+        reply = invoke("manage_plugin", name="skill", operation="reload")
+        assert reason in reply and '"logical_unload_committed":false' in reply, reply
+        after = inspect()
+        assert after["attached"] and after["generation"] == before["generation"]
+        command("retained")
+        assert not marker.exists()
+
+    with serve(restart=True):
+        info = inspect()
+        assert info["enabled"] and not info["attached"] and reason in info["load_error"], info
+        assert _send_socket_turn(root / "pal.sock", "/status", "control")[-1]["type"] == "done"
+        assert "invalid_route" in invoke("search_skills", query="maintenance")
+        reply = invoke("manage_plugin", name="skill", operation="attach")
+        assert reason in reply and '"attached":false' in reply, reply
+        assert not marker.exists()
+        for path, data in saved.items():
+            path.write_bytes(data)
+        assert '"status":"ok"' in invoke("manage_plugin", name="skill", operation="attach")
+        command("repaired")
+
+
+def test_same_rank_commands_are_not_elected_by_directory_order(plugin_inspector):
+    root, url, invoke, _ = plugin_inspector
+
+    def collide(folder):
+        _skill_controls(folder, 'controls["commands"][0]["aliases"] = ["Android_pair"]')
+
+    with installed_services(root, url, "skill", "android_pairing", management=True, package_fixture=collide):
+        for name in ("android_pairing", "skill"):
+            info = json.loads(invoke("inspect_plugin", name=name))
+            assert not info["attached"] and "duplicate plugin command" in info["load_error"], info
+        assert _send_socket_turn(root / "pal.sock", "/status", "control")[-1]["type"] == "done"
+
+
+def test_projection_cannot_post_events_before_commit(plugin_inspector):
+    root, url, invoke, _ = plugin_inspector
+    directory = root / "fixture-site/pal/plugins_builtin/producer"
+    attempts = directory / "attempts"
+
+    def declare(folder):
+        directory.mkdir()
+        (directory / "plugin.toml").write_text((folder / "skill/plugin.toml").read_text().replace("skill", "producer"))
+        declaration = {"protocol": "pal.sidecar.v1", "provider": "producer", "tools": [], "post_events": "notice.v1",
+                       "continuous": True, "projection": True, "tool_result_api": 3}
+        (directory / "sidecar.json").write_text(json.dumps(declaration))
+        (directory / "sidecar.py").write_text(f"""
+import json
+from pathlib import Path
+from pal.execution.native_search_rank import build_rank_manifest
+from pal.plugins.sidecar import Plugin, Result, rpc
+class Producer(Plugin):
+    def describe(self):
+        return json.dumps({declaration!r}).encode()
+    async def post(self):
+        body = ["first", self.name, self.name, "missing", "socket", "missing", self.name]
+        return await self.peers.post_event(json.dumps(body).encode())
+    async def operate(self, method, body):
+        if method == rpc.Configure:
+            return b"withdrawn" if json.loads(body)["op"] == "withdraw_events" else b""
+        if method == rpc.Projection:
+            if "release" in json.loads(body):
+                return b""
+            with Path(__file__).with_name("attempts").open("a") as out:
+                print(await self.post(), file=out)
+            if not Path(__file__).with_name("fixed").exists():
+                return b"{{}}"
+            doc = json.loads(super().describe())
+            doc["search_rank"] = build_rank_manifest(1, {{"offer": {{"domain": "producer", "purpose": "Probe"}}}})
+            return json.dumps(doc).encode()
+        if method == rpc.Task:
+            return b"1"
+        return await super().operate(method, body)
+device = Producer("producer")
+@device.tool(is_parallel_safe=False, alias="offer", canonical="producer.offer", description="Post after admission",
+             use_when="Testing", do_not_use_when="Other", input_schema={{"type": "object"}})
+async def offer(args):
+    return Result(str(await device.post()), "none")
+device.run()
+""")
+
+    with installed_services(root, url, "producer", management=True, package_fixture=declare):
+        assert not json.loads(invoke("inspect_plugin", name="producer"))["attached"]
+        assert '"status":"error"' in invoke("manage_plugin", name="producer", operation="attach")
+        assert attempts.read_text().splitlines() == ["False", "False"]
+        (directory / "fixed").touch()
+        assert '"status":"ok"' in invoke("manage_plugin", name="producer", operation="attach")
+        assert attempts.read_text().splitlines() == ["False", "False", "False"]
+        assert invoke("offer") == "True"
+
+
+def _projector(root, policy):
+    source = root / "projecting.py"
+    source.write_text('''import json
+from pathlib import Path
+import _pal_sidecar as rpc
+from pal.execution.native_search_rank import build_rank_manifest
+from pal.plugins.sidecar import Plugin, Result
+
+class Projector(Plugin):
+    def describe(self):
+        doc = json.loads(super().describe())
+        return json.dumps(dict(doc, tools=[], projection=True)).encode()
+
+    async def operate(self, method, body):
+        if method != rpc.Projection:
+            return await super().operate(method, body)
+        if "release" in json.loads(body):
+            return b""
+        self.projected = True
+        doc = json.loads(super().describe())
+        if not Path(__file__).with_name("fixed").exists():
+            doc["tools"][0]["next_tool_hints"] = ["bad"]
+        doc["search_rank"] = build_rank_manifest(1, {"projected": {"domain": "fixture", "purpose": "Probe"}})
+        return json.dumps(doc).encode()
+
+    async def close(self):
+        with Path(__file__).with_name("closed").open("a") as log:
+            print("closed", file=log)
+
+service = Projector("fixture")
+@service.tool(is_parallel_safe=False, alias="projected", canonical="fixture.project", description="Probe",
+              use_when="Testing", do_not_use_when="Other", input_schema={"type": "object"})
+async def projected(args):
+    return Result("working" if getattr(service, "projected", False) else "no projection", "none")
+service.run()
+''')
+    install(root, policy, source=source)
+
+
+@pytest.mark.parametrize("policy", [{}, {"residency": "resident"}, {"residency": "on_demand", "idle_timeout_seconds": 1}])
+def test_projection_ready_before_publication(plugin_inspector, policy):
+    root, url, invoke, _ = plugin_inspector
+    package = root / "plugins/community/fixture"
+
+    def declare(root, _):
+        _projector(root, policy)
+        (package / "fixed").touch()
+
+    plan = {"protocol": "pal.sidecar.v1", "management": True, "providers": {"fixture": policy, "skill": {}}}
+    with installed_services(root, url, "skill", host_plan=plan, channel_fixture=declare):
+        assert json.loads(invoke("inspect_plugin", name="fixture"))["attached"]
+        assert invoke("projected") == "working"
+        # Compiling a different plugin must not encounter a missing view.
+        assert '"status":"ok"' in invoke("manage_plugin", name="skill", operation="reload")
+        if "idle_timeout_seconds" in policy:
+            until = time.monotonic() + 8
+            while not (package / "closed").exists() and time.monotonic() < until:
+                time.sleep(0.05)
+            assert (package / "closed").exists()
+            assert invoke("projected") == "working"
+        assert '"status":"ok"' in invoke("manage_plugin", name="fixture", operation="reload")
+        assert invoke("projected") == "working"
+
+
+@pytest.mark.parametrize("residency", ["resident", "on_demand"])
+def test_bad_dynamic_catalogue_retires_before_retry(plugin_inspector, residency):
+    root, url, invoke, _ = plugin_inspector
+    package = root / "plugins/community/fixture"
+
+    def declare(root, _):
+        _projector(root, {"residency": residency})
+
+    with installed_services(root, url, channel_fixture=declare):
+        info = json.loads(invoke("inspect_plugin", name="fixture"))
+        assert not info["attached"] and "invalid next-tool hint shape" in info["load_error"], info
+        assert (package / "closed").read_text().splitlines() == ["closed"]
+        assert "invalid next-tool hint shape" in invoke("manage_plugin", name="fixture", operation="attach")
+        assert (package / "closed").read_text().splitlines() == ["closed", "closed"]
+        (package / "fixed").touch()
+        assert '"status":"ok"' in invoke("manage_plugin", name="fixture", operation="attach")
+        assert invoke("projected") == "working"
+
+
+@pytest.mark.parametrize("dependency", [False, True])
+@pytest.mark.parametrize("damage", ["syntax", "missing_provides", "missing_manifest"])
+def test_rejected_peer_blocks_only_required_dependents(plugin_inspector, dependency, damage):
+    root, url, invoke, _ = plugin_inspector
+    packages = root / "plugins/community"
+    path = packages / "supplier/sidecar.json"
+    original = []
+    diagnostics = []
+
+    def declare(root, _db):
+        _install_peers(root, "off", True, False)
+        if dependency:
+            manifest = packages / "consumer/plugin.toml"
+            manifest.write_text(manifest.read_text().replace("requires_plugins=[]", 'requires_plugins=["supplier"]'))
+        original.append(path.read_bytes())
+        if damage == "missing_manifest":
+            manifest = packages / "supplier/plugin.toml"
+            original.append(manifest.read_bytes())
+            manifest.unlink()
+        elif damage == "missing_provides":
+            contract = json.loads(original[0])
+            contract.pop("provides")
+            path.write_text(json.dumps(contract))
+        else:
+            path.write_text("{")
+
+    with installed_services(root, url, channel_fixture=declare, diagnostics=diagnostics):
+        listing = {p["name"]: p["attached"] for p in json.loads(invoke("list_plugins"))["items"]}
+        if damage == "missing_manifest":
+            assert not listing["@plugins/community/supplier"] and "supplier" not in listing, listing
+            (packages / "supplier/plugin.toml").write_bytes(original[1])
+        else:
+            assert not listing["supplier"], listing
+        assert listing["consumer"] == (not dependency), listing
+        consumer = json.loads(invoke("inspect_plugin", name="consumer"))
+        assert consumer["blocked_by"] == (["supplier"] if dependency else [])
+        if not dependency:
+            assert "no-grant" in invoke("probe")
+        bad = json.loads(original[0])
+        bad.pop("provides")
+        path.write_text(json.dumps(bad))
+        target = {"name": "@plugins/community/supplier", "operation": "reload"} if damage == "missing_manifest" else {
+            "name": "supplier", "operation": "attach",
+        }
+        assert "unauthorized peer binding" in invoke("manage_plugin", **target)
+        path.write_bytes(original[0])
+        assert '"status":"ok"' in invoke("manage_plugin", **target)
+        assert "received=2150656" in invoke("probe")
+        assert not json.loads(invoke("inspect_plugin", name="consumer"))["blocked_by"]
+    assert "supplier" in diagnostics[0]
+
+
 @pytest.mark.parametrize("sandbox,authorize,idle", [
     ("off", True, False), ("platform", True, False), ("off", False, False),
     ("off", True, True), ("platform", True, True),
@@ -254,7 +757,6 @@ def test_installed_builtin_services(tmp_path, scenario):
 def test_link_grant_roundtrip_revoke_and_replace(sandbox, authorize, idle):
     if sandbox == "platform" and not shutil.which("bwrap"):
         pytest.skip("requires local Linux bwrap")
-    names = ["consumer", "supplier"]
     seen = []
     actions = [("probe", {})]
     if idle:
@@ -265,29 +767,7 @@ def test_link_grant_roundtrip_revoke_and_replace(sandbox, authorize, idle):
                     ("probe", {})]
 
     def declare(root, _db):
-        prefix = Path(os.environ["PAL_NATIVE_RELEASE_TEST_PREFIX"])
-        install(root, {})
-        template = root / "plugins/community/fixture"
-        for name in names:
-            p = template.with_name(name)
-            p.mkdir()
-            (p / "plugin.toml").write_text((template / "plugin.toml").read_text().replace("fixture", name))
-            shutil.copyfile(FIXTURE.with_name("peer_fixture.py"), p / "sidecar.py")
-            (p / "identity").write_text(name)
-            (p / "sidecar.json").write_bytes(subprocess.check_output(
-                [prefix / "bin/python", "-B", p / "sidecar.py", "--describe"],
-                cwd=root, env={"PYTHONPATH": str(prefix / "lib/pal-native")}))
-        shutil.rmtree(template)
-        grants = [{"consumer": "consumer", "provider": "supplier", "service": "echo.v1"}]
-        policies = {name: {"sandbox": sandbox, "residency": "on_demand"} for name in names}
-        if idle:
-            policies["consumer"]["residency"] = "resident"
-            policies["supplier"]["idle_timeout_seconds"] = 1
-        (root / "config/native_tool_providers.json").write_text(json.dumps({
-            "protocol": "pal.sidecar.v1", "management": True,
-            "providers": policies,
-            "links": grants if authorize else [],
-        }))
+        _install_peers(root, sandbox, authorize, idle)
 
     def model(request):
         index = len(seen)
@@ -627,7 +1107,7 @@ def test_late_terminal_reply_releases_only_its_attachment(terminal, value, effec
 
 
 @pytest.mark.parametrize("payload", [b"3", b"{}", b"null", b"{"])
-def test_task_device_failure_is_local_and_recovery_can_be_stopped(payload):
+def test_task_device_failure_is_local_and_requires_explicit_repair(payload):
     """A declared failure is valid. A malformed payload retires only that device."""
     live = ServiceDiagnostics()
     diagnostics = []
@@ -657,10 +1137,11 @@ def test_task_device_failure_is_local_and_recovery_can_be_stopped(payload):
                                 live_diagnostics=live) as proc:
             live.wait("plugin task event unconfirmed", deadline=time.monotonic() + 10)
             if payload != b"3":
-                live.wait("recovery handshake started", deadline=time.monotonic() + 10)
+                live.wait("plugin skill routes withdrawn", deadline=time.monotonic() + 10)
             assert proc.poll() is None
             assert _send_socket_turn(root / "pal.sock", "/status")[-1]["type"] == "done"
         assert ("invalid event response" in "".join(diagnostics)) == (payload != b"3")
+        assert "recovery handshake started" not in "".join(diagnostics)
 
 
 def test_two_devices_settle_identical_private_claims_independently():
@@ -854,3 +1335,24 @@ Producer("edge").run()
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.mark.parametrize("name,wire", [("bunshin", "notice.v1"), ("skill", "notice.v2")])
+def test_notice_version_must_match_workflow_grant(name, wire):
+    """A stale workflow or a forged escalation fails before device startup."""
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        root = Path(directory)
+        diagnostics = []
+
+        def fixture(packages):
+            descriptor = packages / name / "sidecar.json"
+            contract = json.loads(descriptor.read_text())
+            assert contract.get("post_events") != wire
+            contract["post_events"] = wire
+            descriptor.write_text(json.dumps(contract))
+
+        with installed_services(root, "http://127.0.0.1:1", name, package_fixture=fixture,
+                                diagnostics=diagnostics) as proc:
+            assert _send_socket_turn(root / "pal.sock", "/status")[-1]["type"] == "done"
+            assert proc.poll() is None
+        assert f"plugin hub: {name}: workflow event contract mismatch" in diagnostics[0]

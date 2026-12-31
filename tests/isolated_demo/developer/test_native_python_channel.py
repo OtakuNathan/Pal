@@ -299,7 +299,9 @@ def test_optional_python_physical_edge(tmp_path, provider, mode, host):
         # delivery watchdog. Give normal teardown its usual independent margin.
         budget = (300 if mode == "lost-receipt" else 0) + (120 if memcheck else 30)
         isolated = mode in ("input-exception", "bad-input", "stale-token", "bad-receipt", "lost-receipt")
-        if isolated:
+        if mode == "start-failure":
+            result = _isolated_provider(args, env, root, budget, expected=b" startup refused")
+        elif isolated:
             result = _isolated_provider(args, env, root, budget)
         else:
             result = subprocess.run(args, capture_output=True, text=True, env=env, timeout=budget)
@@ -314,10 +316,10 @@ def test_optional_python_physical_edge(tmp_path, provider, mode, host):
         assert len({item["thread"] for item in observed[1:]}) == 1
         assert observed[0]["thread"] != observed[1]["thread"]
         if mode == "start-failure":
-            assert result.returncode == 1 and not seen, (messages, result.stderr)
+            assert result.returncode == 0 and not seen, (messages, result.stderr)
             assert phases == ["portal-open", "start", "quiesce", "stop"]
-            assert messages[0]["stage"] == "common_socket_start"
-            assert not any(item["event"] == "ready" for item in messages)
+            assert messages[0]["event"] == "ready" and messages[-1]["event"] == "closed"
+            assert " startup refused" in result.stderr
             return
         if mode in ("quiesce-failure", "stop-failure"):
             assert result.returncode == 1 and len(seen) == 1, (messages, result.stderr)
@@ -759,7 +761,7 @@ def _runtime_provider_manifest(root, *, provider_id="fixture-provider", version=
 @pytest.mark.parametrize("mode, expected", [
     ("installed", None), ("installed-root", None), ("archived", None),
     ("wrong-module", 6), ("wrong-version", 6), ("wrong-owner", 6),
-    ("duplicate-runtime", 3), ("duplicate-plugin", 3), ("duplicate-id", 5),
+    ("duplicate-runtime", 5), ("duplicate-plugin", 3), ("duplicate-id", 5),
     ("legacy-only", 5), ("malformed", 5), ("symlink", 5),
 ])
 def test_actual_installed_channel_provider_declaration(tmp_path, provider, mode, expected):
@@ -902,7 +904,7 @@ def test_actual_installed_physical_package_contribution(tmp_path, provider, mode
         result = subprocess.run(args, capture_output=True, text=True, env=_edge_environment(mode), timeout=30)
     else:
         result = _isolated_provider(args, _edge_environment(mode), root, 30,
-                                    expected=b"channel recovery provider=fixture-provider ")
+                                    expected=b" startup refused")
     messages = [json.loads(line) for line in result.stdout.splitlines()]
     trace = root / "physical-lifecycle.jsonl"
     if mode == "normal":
@@ -914,7 +916,7 @@ def test_actual_installed_physical_package_contribution(tmp_path, provider, mode
     else:
         assert result.returncode == 0 and not seen, (messages, result.stderr)
         assert messages[0]["channel_endpoint"] == "fixture-socket"
-        assert "channel recovery provider=fixture-provider " in result.stderr
+        assert " startup refused" in result.stderr
         assert messages[-1]["event"] == "closed"
         if mode == "start-failure":
             phases = [json.loads(line)["phase"] for line in trace.read_text().splitlines()]
@@ -1070,12 +1072,12 @@ def test_missing_required_queue_port_refuses_before_open(tmp_path, provider, mod
     with sqlite3.connect(db) as connection:
         _external_row(connection, root)
     registry = _language_registry(tmp_path / "language.json")
-    result = subprocess.run(_native_image_args(_build(), root, registry),
-                            env=_edge_environment(mode), timeout=30, text=True, capture_output=True)
-    assert result.returncode == 1, (result.stdout, result.stderr)
+    result = _isolated_provider(_native_image_args(_build(), root, registry), _edge_environment(mode),
+                                root, 30, expected=b" startup refused")
+    assert result.returncode == 0, (result.stdout, result.stderr)
     assert "Portal language operation refused" in result.stderr
     assert not seen and not (root / "physical-lifecycle.jsonl").exists()
-    assert all(json.loads(line)["event"] != "ready" for line in result.stdout.splitlines())
+    assert json.loads(result.stdout.splitlines()[0])["event"] == "ready"
 
 
 def test_installed_physical_tool_round_joins_mailbox_and_preserves_opening_route(tmp_path):
@@ -1083,7 +1085,9 @@ def test_installed_physical_tool_round_joins_mailbox_and_preserves_opening_route
     from pal.foundation import PalV2Database
     from pal.proactive import ProactiveRepository
     from tests.test_native_proactive_tools import _role_schema
-    from tempfile import TemporaryDirectory
+    import time
+    from tempfile import TemporaryDirectory, TemporaryFile
+    from tests.native_service_fixture import ServiceDiagnostics
     from tests.isolated_demo.developer.test_native_active_tools import (
         _message_texts, _start_model_server, _text_reply, _tool_calls_reply,
     )
@@ -1130,12 +1134,22 @@ def test_installed_physical_tool_round_joins_mailbox_and_preserves_opening_route
             _watch_installed_provider(folder, "interjection")
             env = _edge_environment("interjection")
             env.pop("PYTHONPATH", None)
-            result = subprocess.run(
-                [prefix / "bin/pal-native", "run", "--runtime-root", root, "--installed-language-python",
-                 python, "--installed-language-path", site], cwd=root, capture_output=True, text=True, env=env, timeout=30,
-            )
-            assert result.returncode == 0, (result.stdout, result.stderr)
-            events = [json.loads(line) for line in result.stdout.splitlines()]
+            command = [prefix / "bin/pal-native", "run", "--runtime-root", root, "--installed-language-python",
+                       python, "--installed-language-path", site]
+            with TemporaryFile() as log:
+                process = subprocess.Popen(command, cwd=root, stdout=subprocess.PIPE, stderr=log, text=True, env=env)
+                try:
+                    receipts = ServiceDiagnostics()
+                    receipts.bind(process, log)
+                    receipts.wait("plugin proactive initial registered", deadline=time.monotonic() + 15)
+                    (root / "sidecars/channel.fixture-provider/proactive-ready").touch()
+                    output, _ = process.communicate(timeout=30)
+                    assert process.returncode == 0, (output, os.pread(log.fileno(), 4096, 0))
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait()
+            events = [json.loads(line) for line in output.splitlines()]
             replies = {item["request"]: item["text"] for item in _observed_events(root) if item["event"] == "python_reply"}
             assert len(requests) == 2, replies
             assert replies["python-private-0"] == "Answer 2."
@@ -1143,6 +1157,8 @@ def test_installed_physical_tool_round_joins_mailbox_and_preserves_opening_route
             assert replies["python-private-3"] == "Message added to the active conversation. Its response will be delivered there."
             assert "Closing native dialogue" in replies["python-private-4"]
             assert events[-1]["delivered"] == 5 and events[-1]["delivery_failed"] == 0
+            inventory = next(m for m in requests[1]["messages"] if m.get("tool_call_id") == "inventory")
+            assert "Configured proactive tasks:" in _message_texts({"messages": [inventory]}), inventory
             second = _message_texts(requests[1])
             assert second.index("same actor addition one") < second.index("same actor addition two")
             assert second.index("same actor addition two") < second.index("other actor question")

@@ -1,3 +1,4 @@
+#include <pal_native/bind_once.hpp>
 #include "../include/pal_native/storage/owner.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "physical_language_image.hpp"
@@ -52,6 +53,21 @@ public:
     if(!ports_ || it == generations_.end()) return {};
     return it->second;
   }
+  bool admit(std::vector<channel::ExternalChannelKind> kinds) noexcept {
+    if(!ports_ || kinds.empty()) return false;
+    auto const* first = &kinds.front();
+    if(first->module != "pal.channel.native_installed_provider" || generations_.contains(first->provider)) return false;
+    PythonProviderRegistration candidate{first->provider, first->version, first->module, {}};
+    for(auto it = kinds.cbegin(); it != kinds.cend(); ++it) {
+      if(it->provider != candidate.provider || it->version != candidate.version || it->module != candidate.module || channel::reserved_channel_kind(it->kind))
+        return false;
+      for(auto reg = registrations_.cbegin(); reg != registrations_.cend(); ++reg)
+        if(reg->provider == candidate.provider || std::ranges::find(reg->kinds, it->kind) != reg->kinds.end()) return false;
+      candidate.kinds.push_back(it->kind);
+    }
+    registrations_.push_back(transfer::move(candidate));
+    return true;
+  }
   bool refresh_menu(channel::CommandMenu menu) noexcept {
     if(!ports_) return false;
     lease::access::make_rw(menu_).assign(transfer::move(menu));
@@ -65,6 +81,19 @@ public:
       if(entry->module == "pal.channel.native_installed_provider" && !(*ports_)->refresh_channel_menu(it->second, menu_)) ok = false;
     }
     return ok;
+  }
+  void release_async(uv_loop_t* loop, std::string provider, ChannelGeneration expected, Released done) noexcept {
+    auto it = generations_.find(provider);
+    if(!ports_ || it == generations_.end() || !it->second.matches(expected.first_ticket)) return done(ChannelRelease::stale);
+    auto record = std::ranges::find(registrations_, provider, &PythonProviderRegistration::provider);
+    if(record == registrations_.end()) return done(ChannelRelease::failed);
+    (*ports_)->release_async(loop, record->module, transfer::move(expected),
+                             Released{ff_static::bind_once(
+                                 [this, it](auto finish, ChannelRelease status) {
+                                   if(status == ChannelRelease::released) generations_.erase(it);
+                                   finish(status);
+                                 },
+                                 transfer::move(done))});
   }
   ChannelRelease release(std::string provider, ChannelGeneration expected) noexcept {
     auto it = generations_.find(provider);

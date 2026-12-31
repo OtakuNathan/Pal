@@ -203,7 +203,7 @@ public:
   }
   void quiesce() noexcept { return ops_->quiesce(this); }
 };
-// A side question is a separate, read-only native text transaction.
+// A side question is a private text transaction with read-only model guidance.
 // Its actual terminal value is consumed synchronously on the owner lane.
 struct DialogueSideNoModel {};
 using DialogueSideReceipt = std::variant<DialogueStep, Fault, DialogueSideNoModel>;

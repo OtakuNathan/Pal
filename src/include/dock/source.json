@@ -1,0 +1,12 @@
+{
+  "project": "dock",
+  "commit": "13e9f6a47f920b4168a4652e4b5a68c1c7d33c56",
+  "sha256": {
+    "control.def": "01e64b1570fe4a8e7c7da1fcca8075e5b8ae197122f972bced86100281c7751b",
+    "device.hpp": "819d25c62b49fd9b020b286bb2f9e28f766ae0b464742ff11bdce373138922a4",
+    "plugin_service_phase.inc": "5b34b769f1d5da7d85c7aca0cf414e321e6f89100345697df226a3506b4cfe3d",
+    "protocol.hpp": "c0f47aec2514fc61b348da1203b8bbf28b0c0fa4f7912c527712712a27266a37",
+    "transfer.hpp": "a45b16637ab398f96a6ddafdc837decf64eaf6570e52386e25ca366e33aae9af",
+    "LICENSE": "b52b557d7884d24e7ef6c47edeb8a06618050152201fe28f915adeba6353326a"
+  }
+}

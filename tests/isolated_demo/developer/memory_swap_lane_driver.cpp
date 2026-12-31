@@ -1,4 +1,5 @@
 #include "memory_swap_work.hpp"
+#include "pal_native/loop_commands.hpp"
 #include <uv.h>
 #include <array>
 #include <cassert>
@@ -9,21 +10,25 @@ namespace work = bootstrap::swap_work;
 
 struct Probe {
   work::Port port;
-  mutable std::array<int, 4> seen{};
-  mutable unsigned count = 0;
-  lease::access::shared_access<Probe const> ticket = lease::access::make_ro(std::as_const(*this));
+  std::array<int, 4> seen{};
+  unsigned count = 0;
+  LoopCommands<Probe> commands{lease::access::make_rw(*this)};
 
   work::Done record(unsigned i) const {
-    return [owner = ticket, i](work::Receipt receipt) { owner->observe(i, transfer::move(receipt)); };
+    return [target = commands.port(), i](work::Receipt receipt) { target->call<&Probe::observe>(i, transfer::move(receipt)); };
   }
-  void observe(unsigned i, work::Receipt receipt) const {
+  work::Done reentrant() const {
+    // Release the receiver's writer before a second synchronous rejection.
+    return [first = record(0), next = record(1), lane = port](work::Receipt receipt) {
+      first(transfer::move(receipt));
+      assert(work::submit(lane, work::Probe{"/dev/null", "test"}, next) == Enqueue::queued);
+    };
+  }
+  void observe(unsigned i, work::Receipt receipt) {
     assert(i < seen.size() && !seen[i]);
     seen[i] = 1;
     ++count;
-    if(i == 0) {
-      assert(receipt.work_error == UV_EINVAL);
-      assert(work::submit(port, work::Probe{"/dev/null", "test"}, record(1)) == Enqueue::queued);
-    } else if(i == 1) {
+    if(i < 2) {
       assert(receipt.work_error == UV_EINVAL);
     } else {
       assert(!receipt.work_error && receipt.status && std::holds_alternative<memory::l3_inventory::Fault>(*receipt.status));
@@ -35,7 +40,7 @@ void exercise_lane() {
   work::Lane rejected(nullptr);
   Probe invalid{rejected.port()};
   assert(work::submit(invalid.port, work::Probe{"/dev/null", "test"}, {}) == Enqueue::invalid);
-  assert(work::submit(invalid.port, work::Probe{"/dev/null", "test"}, invalid.record(0)) == Enqueue::queued);
+  assert(work::submit(invalid.port, work::Probe{"/dev/null", "test"}, invalid.reentrant()) == Enqueue::queued);
   assert(invalid.count == 2);
   uv_loop_t loop{};
   assert(!uv_loop_init(&loop));

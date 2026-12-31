@@ -4,9 +4,11 @@ include scripts/native/security/generate_archive_unicode.py
 include scripts/native/identity/generate_printable.py
 include scripts/native/plugins/generate_search_case.py
 include src/prompt/repository_guidance.hpp.in
+include src/plugins/observer_v1.hpp.in
+include python/pal/plugins/observer_v1.json
 include src/history/catalogue_schema.hpp.in
 include python/pal/memory/catalogue_schema.sql
 include python/pal/memory/catalogue_binding_backfill.sql
 include python/pal/shared/repository_guidance.txt
 
-include src/include/softusb/LICENSE src/include/softusb/source.json
+include src/include/dock/LICENSE src/include/dock/source.json

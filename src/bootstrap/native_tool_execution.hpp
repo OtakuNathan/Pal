@@ -122,6 +122,7 @@ public:
   using CreateResult = std::variant<std::unique_ptr<NativeToolExecutionHost>, ToolHostError>;
 
   [[nodiscard]] static CreateResult create(uv_loop_s* loop, NativeToolHostOptions options) noexcept;
+  static std::function<std::optional<std::string>(ToolFacetManifest)> route_validator(std::vector<NativeToolSpec> specs);
   ~NativeToolExecutionHost();
   using DetachedModules = std::function<std::vector<std::string>()>;
   [[nodiscard]] DetachedModules detached_modules() const;
@@ -154,10 +155,12 @@ public:
 
   // Serialized on the resident loop. A preserved instance can complete inline.
   [[nodiscard]] Enqueue manage_plugin(std::string, ToolPluginAction, std::function<void(ToolPluginReceipt)>) noexcept;
+  [[nodiscard]] bool invocations_pending() const noexcept;
   [[nodiscard]] Enqueue submit_binding(ToolBindingWork, std::function<void(ToolBindingOutcome)>) noexcept;
   // Owner loop only. The caller stages physical callbacks by generation first.
   // A refusal leaves the current routes untouched. Retirement can run inline.
-  [[nodiscard]] std::optional<ToolHostError> publish_routes(std::uint64_t expected, ToolFacetManifest candidate, std::function<void(std::uint64_t)> retired) noexcept;
+  [[nodiscard]] std::optional<ToolHostError> publish_routes(std::uint64_t expected, ToolFacetManifest candidate,
+                                                            std::function<void(std::uint64_t)> retired) noexcept;
 
   [[nodiscard]] std::uint64_t generation() const noexcept;
   [[nodiscard]] bool has_tools() const noexcept;
@@ -172,7 +175,7 @@ public:
   void end_turn(std::string turn_id) noexcept;
   void quiesce(std::function<void()> joined) noexcept;
   std::uint64_t parallel_generation(ReadToolCall) const noexcept;
-  std::size_t source_width(std::string_view name) const noexcept { return name == "read_file" ? 4 : 1; }
+  std::size_t source_width(std::string_view name) const noexcept;
   [[nodiscard]] Enqueue submit_call(ToolCallRequest request, std::function<void(ToolCallOutcome)> finish) noexcept;
 };
 

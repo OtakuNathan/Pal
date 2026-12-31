@@ -4,6 +4,7 @@
 #include "python_human_queue.hpp"
 #include "tool_failure.hpp"
 #include "review_image.hpp"
+#include "../plugins/workflow_image.hpp"
 #include "../prompt/layout.hpp"
 #include "text_exchange.hpp"
 #include "portal/backends/python_api.h"
@@ -1099,7 +1100,7 @@ public:
     return checked(
         ReviewSourceReceipt{review::FacetCode::unavailable, "Memory proposal producer verification unavailable."},
         [this](auto source) {
-          auto port = Backend::bind<portal::import_symbols::review_source_facet>("pal.bunshin.native_memory_source_facade");
+          auto port = Backend::bind<portal::import_symbols::review_source_facet>(plugins::WorkflowImage::review_facade);
           return port(root_, transfer::move(source));
         },
         transfer::move(source));
@@ -1357,6 +1358,11 @@ public:
       if(code != 0) std::fputs("Tool generation retirement submission refused\n", stderr);
     };
     if(auto* probe = std::get_if<ToolBindingProbe>(&work)) {
+      // This bridge uses a static in-process module list. Its candidate
+      // catalogue is checked by the binding change, never by an idle probe.
+      if(probe->operation == BindingProbe::validate_reload && rules_.contains(probe->generation))
+        return reply->finish(ToolBindingIdle{probe->generation, false});
+      if(probe->operation != BindingProbe::idle) return reply->finish(std::string("Unsupported in-process binding operation"));
       auto done = port::create<port::Completion<int>, Probed>(probe->generation, &reply);
       if(!done) return reply->finish(std::string("idle proof allocation failed"));
       int code = checked(

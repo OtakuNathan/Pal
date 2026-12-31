@@ -2,7 +2,7 @@
 #include "protocol.hpp"
 #include <variant>
 
-namespace softusb {
+namespace dock {
 // One owner loop per attachment. A full duplex stream has independent
 // monotonically increasing serial spaces in the two directions.
 struct TransferId {
@@ -89,4 +89,4 @@ template <class Port> class Reservation final {
     }
     ~Reservation() { release(); }
 };
-} // namespace softusb
+} // namespace dock

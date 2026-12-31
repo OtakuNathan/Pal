@@ -841,6 +841,9 @@ BunshinManagerClient.request_sync = _record
                                                        env=_edge_environment())
             ready = json.loads(await asyncio.wait_for(proc.stdout.readline(), 60))
             assert ready["event"] == "ready" and ready["review_provider_bound"] is True, ready
+            if mode not in ("disabled", "unbound"):
+                # The socket may serve before the workflow proof port registers.
+                await asyncio.wait_for(proc.stderr.readuntil(b"plugin bunshin initial registered"), 20)
             reader, writer = await asyncio.open_unix_connection(root / "pal.sock")
             serial = 0
 

@@ -46,13 +46,15 @@ def test_completed_topics_do_not_consume_admission_capacity(tmp_path, provider, 
     assert not (tmp_path / "runtime/channel/last_user_route.json").exists()
 
 
-def test_cold_open_refusal_retries_with_local_control(tmp_path, provider, request):
+def test_cold_open_refusal_repairs_with_local_control(tmp_path, provider, request):
     actual = _exercise(tmp_path, provider, "recover_cold", request, capture=True)
     assert actual["rc"] == 0, actual["stderr"]
     assert "telegram getMe rejected" in actual["stderr"]
-    assert "channel restored provider=telegram" in actual["stderr"]
+    assert actual["repairs"] == [True]
     assert actual["methods"].count("getMe") == 2
-    assert len(actual["inputs"]) == 1
+    # The Socket repair turn and first Telegram turn share the same history.
+    assert actual["rounds"] == 1
+    assert [parts[0]["text"] for parts in actual["inputs"]] == ["Repair Telegram", "hello"]
     assert actual["offsets"][:4] == [0, 0, 2, 3]
 
 
@@ -60,7 +62,7 @@ def test_cold_open_refusal_retries_with_local_control(tmp_path, provider, reques
 def test_physical_recovery(tmp_path, provider, request, mode):
     actual = _exercise(tmp_path, provider, mode, request, capture=True)
     assert actual["rc"] == 0, actual["stderr"]
-    assert "channel restored provider=telegram" in actual["stderr"], actual
+    assert actual["repairs"] == ([False, True] if mode == "recover_transient" else [True]), actual
     assert actual["methods"].count("getMe") == (3 if mode == "recover_transient" else 2)
     assert len(actual["inputs"]) == 1
     assert len(actual["sends"]) >= 2
@@ -72,7 +74,7 @@ def test_stalled_sidecar(tmp_path, provider, request):
     actual = _exercise(tmp_path, provider, "recover_stalled", request, capture=True)
     assert actual["rc"] == 0, actual
     assert "receipt_deadline" in actual["stderr"], actual
-    assert "channel restored provider=telegram" in actual["stderr"], actual
+    assert actual["repairs"][-1] is True, actual
     assert actual["methods"].count("getMe") == 2
     assert actual["rounds"] == 1
     # The unconfirmed reply is followed by /status and /quit on the new mount.
@@ -82,12 +84,48 @@ def test_stalled_sidecar(tmp_path, provider, request):
     assert closing["rich_message"]["markdown"] == "Closing native dialogue."
 
 
-def test_recovery_exhaustion_keeps_local_socket(tmp_path, provider, request):
+def test_failed_repairs_keep_local_socket(tmp_path, provider, request):
     actual = _exercise(tmp_path, provider, "recover_exhaust", request, capture=True)
     assert actual["rc"] == 0, actual
-    assert "exhausted=" in actual["stderr"], actual
+    assert actual["repairs"] == [False] * 3, actual
     assert actual["methods"].count("getMe") == 4
     assert actual["rounds"] == 1
+
+
+def _repair_from_socket(args, root, mode, repairs, resumed):
+    """Wait for a physical fault, then exercise the public repair path through a local turn."""
+    import tempfile
+    import time
+    from tests.native_service_fixture import ServiceDiagnostics
+    from tests.isolated_demo.developer.test_native_active_tools import _send_socket_turn
+
+    with tempfile.TemporaryFile() as log:
+        proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=log, text=True, env=_edge_environment())
+        try:
+            diagnostics = ServiceDiagnostics()
+            diagnostics.bind(proc, log)
+            diagnostics.wait("channel endpoint=telegram-fixture startup refused" if mode == "recover_cold"
+                             else "native channel isolated kind=telegram",
+                             deadline=time.monotonic() + (320 if mode == "recover_stalled" else 12))
+            count = {"recover_transient": 2, "recover_exhaust": 3}.get(mode, 1)
+            socket = root / "pal.sock"
+            for i in range(count):
+                assert _send_socket_turn(socket, "/status", f"health-{i}")[-1]["type"] == "done"
+                response = _send_socket_turn(socket, "Repair Telegram", f"repair-{i}")
+                assert len(repairs) == i + 1, (response, os.pread(log.fileno(), 3500, 0))
+                assert repairs[-1] == (i == count - 1 and mode != "recover_exhaust"), (response, repairs, os.pread(log.fileno(), 3500, 0))
+            resumed.set()
+            if mode == "recover_exhaust":
+                assert _send_socket_turn(socket, "/status", "last")[-1]["type"] == "done"
+                assert _send_socket_turn(socket, "/quit", "close")[-1]["type"] == "done"
+            output, _ = proc.communicate(timeout=16)
+            log.seek(0)
+            return subprocess.CompletedProcess(args, proc.returncode, output, log.read().decode())
+        finally:
+            resumed.set()
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
 
 
 def _exercise(tmp_path, provider, mode, request, *, python=False, capture=False, relay_port=None):
@@ -121,6 +159,29 @@ console.log(hello);
 ```
 
 > 引用：换了个 C++ provider 还能好好说话吗"""
+    recovery = mode.startswith("recover")
+    repairs, resumed = [], threading.Event()
+    if recovery:
+        from tests.isolated_demo.developer.test_native_active_tools import (
+            _start_model_server, _tool_calls_reply, _text_reply, _message_texts,
+        )
+
+        def repair(body):
+            last = body["messages"][-1]
+            if last.get("role") == "tool":
+                receipt = _message_texts({"messages": [last]})
+                repairs.append('"status":"ok"' in receipt)
+                return _text_reply("receipt", receipt)
+            if "Repair Telegram" in str(last):
+                return _tool_calls_reply("repair", [("r" + str(len(repairs)), "call_tool", {
+                    "alias": "manage_plugin", "arguments": {"name": "telegram", "operation": "reload"},
+                })])
+            seen.append(body)
+            return _text_reply("work", "answer 1")
+
+        model, url = _start_model_server(repair)
+        request.addfinalizer(model.server_close)
+        request.addfinalizer(model.shutdown)
     if decision or mode in ("active", "long", "display", "rich", "btw", "parse_error", "markup"):
         from tests.isolated_demo.developer.test_native_active_tools import _start_model_server, _tool_calls_reply, _text_reply
 
@@ -214,9 +275,9 @@ def register_native_tools(register, root, set_approval_policy):
 """)
         declare(root, "consent_fixture", site=site)
         settings = json.loads((root / "config/native_tool_providers.json").read_text())
-    if mode in ("display", "active"):
+    if recovery or mode in ("display", "active"):
         from tests.isolated_demo.developer.portal_candidate import declare
-        declare(root, "checklist")
+        declare(root, "checklist", **({"management": True} if recovery else {}))
         settings = json.loads((root / "config/native_tool_providers.json").read_text())
     if document:
         from pal.plugins.layout import roster
@@ -272,13 +333,6 @@ def register_native_tools(register, root, set_approval_policy):
                 result = {"is_bot": True, "id": 765, "first_name": "Pal", "username": "fixture_bot"}
                 if mode == "recover_exhaust" and methods.count("getMe") >= 2:
                     status = 502
-                    if methods.count("getMe") == 4:
-                        def local_shutdown():
-                            import asyncio
-                            from pal.socket_client import send_message
-                            asyncio.run(send_message(root / "pal.sock", "/status"))
-                            asyncio.run(send_message(root / "pal.sock", "/quit"))
-                        threading.Timer(2, local_shutdown).start()
                 if mode == "recover_cold" and methods.count("getMe") == 1:
                     status = 502
                 if mode == "recover_transient" and methods.count("getMe") == 2:
@@ -293,6 +347,8 @@ def register_native_tools(register, root, set_approval_policy):
                         threading.Timer(.5, quit_over_socket).start()
             elif self.path.endswith("/getUpdates"):
                 assert not relay_port or self.path == "/fixture/getUpdates"
+                if recovery and methods.count("getMe") > 1:
+                    assert resumed.wait(12)
                 offsets.append(req["offset"])
                 result = []
                 if mode in ("one-topic", "many-topics"):
@@ -544,10 +600,13 @@ def register_native_tools(register, root, set_approval_policy):
                         assert call(relay_port,"webhook",row).status == 204
             threading.Thread(target=feed,daemon=True).start()
         args = _installed_language_args(_build(), root, [site] if decision else [])
-        if document or decision or mode in ("display", "active"):
+        if recovery or document or decision or mode in ("display", "active"):
             args.append("--enable-tools")
         try:
-            process = subprocess.run(args, capture_output=True, text=True, timeout={"recover_stalled": 330, "recover_exhaust": 55}.get(mode, 20 if python else 15), env=_edge_environment())
+            if recovery:
+                process = _repair_from_socket(args, root, mode, repairs, resumed)
+            else:
+                process = subprocess.run(args, capture_output=True, text=True, timeout=20 if python else 15, env=_edge_environment())
         except subprocess.TimeoutExpired as error:
             pytest.fail(str((error.stdout, error.stderr, offsets[:12], sends[:4])))
         finally:
@@ -573,7 +632,7 @@ def register_native_tools(register, root, set_approval_policy):
         return
     if capture:
         calls = root / "sidecars/consent_fixture/calls"
-        return dict(rc=process.returncode, stderr=process.stderr[-4000:] if mode.startswith("recover") else process.stderr[-800:], methods=methods[:50],
+        return dict(repairs=repairs, rc=process.returncode, stderr=process.stderr[-4000:] if mode.startswith("recover") else process.stderr[-800:], methods=methods[:50],
                     offsets=offsets[:12], edits=edits, silent=silent, sends=sends, menus=menus, markers=markers, answers=answers,
                     effects=calls.read_text() if calls.exists() else "", downloads=len(downloads),
                     rounds=len(seen), typing=typing.is_set(), progress=progress.is_set(),

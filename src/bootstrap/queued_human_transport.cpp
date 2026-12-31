@@ -200,11 +200,17 @@ class QueuedTransport final {
            left, 0))
       fault("timer_start");
   }
-  void join_handle() noexcept {
-    if(--handles_to_join_) return;
-    if(port_ && !port_->close()) clean_ = false;
+  void joined(bool ok) noexcept {
+    clean_ = clean_ && ok;
     joined_ = true;
     notify();
+  }
+  void release_port() noexcept {
+    if(!port_) return joined(true);
+    port_->request_close(loop_, OpeningDone{[this](bool ok) { joined(ok); }});
+  }
+  void join_handle() noexcept {
+    if(!--handles_to_join_) release_port();
   }
   void pump() noexcept {
     if(closing_ || failure_ || !opened_) return;
@@ -364,6 +370,12 @@ public:
   ~QueuedTransport() {
     if((poll_initialized_ || deadline_initialized_) && !joined_) std::terminate();
   }
+  void cancel_open() noexcept {
+    if(port_ && !opened_) port_->isolate(nullptr);
+  }
+  bool prepare_open(std::string root, OpeningDone done) noexcept {
+    return port_ && port_->prepare(loop_, transfer::move(root), declaration_, transfer::move(done));
+  }
   bool start(std::string root, std::optional<std::string> binding) noexcept {
     if(binding || opened_ || closing_ || !port_) return false;
     if(!port_->open(transfer::move(root), declaration_)) return false;
@@ -408,7 +420,15 @@ public:
     if(!opened_ || closing_ || failure_ || reserved() || !input_.empty() || output_pending() || cache_pending()) return {};
     return port_->auth_fields();
   }
+  void request_fence(bool pause, FenceDone done) noexcept {
+    if(auto immediate = local_fence(pause)) return done(*immediate);
+    port_->request_fence(loop_, pause, transfer::move(done));
+  }
   IngressFence fence(bool pause) noexcept {
+    if(auto immediate = local_fence(pause)) return *immediate;
+    return port_->fence(pause);
+  }
+  std::optional<IngressFence> local_fence(bool pause) noexcept {
     // The broken stream has already stopped polling. The Hub acknowledges
     // isolation only if a recovery socket survives. Reload replaces the port.
     if(opened_ && !closing_ && failure_) {
@@ -418,7 +438,7 @@ public:
     }
     if(!opened_ || closing_ || failure_) return IngressFence::failed;
     if(pause && (reserved() || !input_.empty() || output_pending() || cache_pending())) return IngressFence::busy;
-    return port_->fence(pause);
+    return {};
   }
   bool reserved() const noexcept {
     for(auto it = active_.cbegin(); it != active_.cend(); ++it)
@@ -656,12 +676,7 @@ public:
     input_.clear();
     active_.clear();
     handles_to_join_ = unsigned(poll_initialized_) + unsigned(deadline_initialized_);
-    if(!handles_to_join_) {
-      if(port_ && !port_->close()) clean_ = false;
-      joined_ = true;
-      notify();
-      return;
-    }
+    if(!handles_to_join_) return release_port();
     auto closed = [](uv_handle_t* handle) { static_cast<QueuedTransport*>(handle->data)->join_handle(); };
     if(poll_initialized_) {
       if(uv_poll_stop(&poll_)) clean_ = false;

@@ -2,6 +2,7 @@
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "cold_restore.hpp"
+#include "passive_upgrades.hpp"
 #include "checkpoint.hpp"
 #include "../persistence/values.hpp"
 #include "pal_native/sqlite_helpers.hpp"
@@ -109,19 +110,16 @@ RosterChoice roster_admission(manifest::Query query, ColdRosterUpgrade upgrade, 
   // All predecessor fingerprints are built from known native schemas,
   // never selected from an arbitrary on-disk module list. The exact
   // source descriptor/payload is authenticated by the existing owner.
-  for(bool checklist : {false, true}) {
-    for(bool execution : {false, true}) {
-      manifest::Query source{query.host, declared_passive_roster(checklist), query.mode, query.stored_digest, query.stored};
-      if(!execution) source.current.pop_back();
-      for(auto schema = source.current.front().readable.cbegin(); schema != source.current.front().readable.cend(); ++schema) {
-        auto predecessor = source;
-        predecessor.current.front().schema.assign(*schema);
-        auto previous = manifest::plan(transfer::move(predecessor));
-        if(previous.code != manifest::Code::ok) return previous;
-        if(stored_digest != previous.digest) continue;
-        if(source.current == query.current) return RosterAdmission{transfer::move(query)};
-        return RosterAdmission{transfer::move(source), transfer::move(desired)};
-      }
+  for(auto modules : transfer::Drain{passive_predecessors()}) {
+    manifest::Query source{query.host, transfer::move(modules), query.mode, query.stored_digest, query.stored};
+    for(auto schema = source.current.front().readable.cbegin(); schema != source.current.front().readable.cend(); ++schema) {
+      auto predecessor = source;
+      predecessor.current.front().schema.assign(*schema);
+      auto previous = manifest::plan(transfer::move(predecessor));
+      if(previous.code != manifest::Code::ok) return previous;
+      if(stored_digest != previous.digest) continue;
+      if(source.current == query.current) return RosterAdmission{transfer::move(query)};
+      return RosterAdmission{transfer::move(source), transfer::move(desired)};
     }
   }
   // Unknown fingerprints still meet the normal exact recovery gate.
@@ -129,31 +127,30 @@ RosterChoice roster_admission(manifest::Query query, ColdRosterUpgrade upgrade, 
 }
 // The authenticated predecessor has already detached History. Known
 // passive additions create only empty state. Retirement may remove
-// only an exactly empty Checklist record, never a real saved plan.
+// only an explicitly retirable module in its exact initial state.
 manifest::RecoveryCode reconcile_passive_roster(manifest::RecoveryReceipt* receipt, manifest::Receipt const* target) {
   auto decoded = decode_value(std::exchange(receipt->snapshot, {}));
   if(!decoded.failure.ok() || !decoded.value.is_object()) return manifest::RecoveryCode::invalid_header;
   auto shell = transfer::move(decoded).value;
   auto modules = shell.find("modules");
-  if(modules == shell.end() || !modules->is_object() || !modules->contains("memory") || modules->size() > 3) return manifest::RecoveryCode::invalid_manifest;
-  const bool checklist = std::ranges::find(target->order, "checklist") != target->order.end();
-  if(checklist && !modules->contains("checklist")) modules->emplace("checklist", Json{{"schema_version", "1"}, {"payload", {{"plan", nullptr}}}});
-  else if(!checklist && modules->contains("checklist")) {
-    auto const* prior = &(*modules)["checklist"];
-    if(*prior != Json{{"schema_version", "1"}, {"payload", {{"plan", nullptr}}}}) {
+  if(modules == shell.end() || !modules->is_object() || !modules->contains("memory") || modules->size() > installed_passive_roster().size())
+    return manifest::RecoveryCode::invalid_manifest;
+  auto rules = passive_upgrades();
+  for(auto rule = rules.cbegin(); rule != rules.cend(); ++rule) {
+    auto const* id = &rule->module.id;
+    bool selected = std::ranges::find(target->order, *id) != target->order.end();
+    auto item = modules->find(*id);
+    if(selected == (item != modules->end())) continue;
+    Json empty{{"schema_version", rule->module.schema}, {"payload", rule->empty_payload()}};
+    if(selected) modules->emplace(*id, transfer::move(empty));
+    else if(rule->may_retire_empty && *item == empty) modules->erase(item);
+    else {
       receipt->manifest.code = manifest::Code::module_set;
-      receipt->manifest.module.assign("checklist");
-      receipt->manifest.extra.assign(1, "checklist");
+      receipt->manifest.module.assign(*id);
+      receipt->manifest.extra.assign(1, *id);
       return manifest::RecoveryCode::invalid_manifest;
     }
-    modules->erase("checklist");
   }
-  if(!modules->contains("execution"))
-    modules->emplace(
-        "execution",
-        Json{{"schema_version", "2"},
-             {"payload",
-              {{"logical_execution", {{"sessions", Json::object()}}}, {"turn_contexts", Json::object()}, {"result_snapshots", {{"refs", Json::array()}}}}}});
   if(modules->size() != target->order.size() ||
      read_range::any(target->order.cbegin(), target->order.cend(), [modules](auto const* id) { return !modules->contains(*id); }))
     return manifest::RecoveryCode::invalid_manifest;

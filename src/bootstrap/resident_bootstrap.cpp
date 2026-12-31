@@ -1813,10 +1813,7 @@ public:
       auto ready = std::get<InstalledLanguageReady>(transfer::move(plan));
       owners.emplace(std::exchange(ready.owners, {}));
       plugins_.discover(&owners->declarations);
-      if(!plugins_.unambiguous()) {
-        report({{"event", "error"}, {"stage", "ambiguous_device_grant"}});
-        return false;
-      }
+      lease::access::make_rw(external_factory_.validate).assign(std::exchange(installed_->validate, {}));
       if(ready.language) {
         language_.emplace(*std::exchange(ready.language, {}));
         lease::access::make_rw(external_factory_.kinds).assign(std::exchange(language_->kinds, {}));
@@ -1824,11 +1821,12 @@ public:
       }
       if(ready.tool_ports) lease::access::make_rw(tool_language_ports_).assign(std::exchange(ready.tool_ports, {}));
     }
-    const bool cache_selected = owners && owners->cache_control == CacheControlMount::configured;
+    const CommandProfile commands{true, owners ? owners->cache_control : CacheControlMount::configured};
+    const bool cache_selected = owners && commands.cache_control == CacheControlMount::configured;
     auto startup = HumanDialogueHost::open(
         root_, std::exchange(deployment_, {}), &cold.port, HumanDialogueHost::Channels{mount_mode_, external_factory_.kinds, external_factory_.source},
         HumanDialogueHost::Session{
-            .stream = true, .review = true, .tool_guidance = [port = callback_] { return port->call<&CommonTextService::active_guidance>(); }},
+            .stream = true, .review = commands.review, .tool_guidance = [port = callback_] { return port->call<&CommonTextService::active_guidance>(); }},
         transfer::move(admitted), transfer::move(owners));
     if(std::holds_alternative<HumanStartupFailure>(startup)) {
       (void)startup_error(std::get<HumanStartupFailure>(transfer::move(startup)), output_);
@@ -1953,12 +1951,13 @@ public:
       }
       declarations.sockets.push_back(std::get<channel::LocalSocketDeclaration>(transfer::move(configured)));
     }
-    auto active_socket=read_range::first(declarations.sockets.cbegin(),declarations.sockets.cend(),[](auto const* listener){return listener->opens() && listener->recovery();});
-    if(active_socket==declarations.sockets.end()){
-      report({{"event","error"},{"stage","recovery_socket_required"}});
+    auto active_socket = read_range::first(declarations.sockets.cbegin(), declarations.sockets.cend(),
+                                           [](auto const* listener) { return listener->opens() && listener->recovery(); });
+    if(active_socket == declarations.sockets.end()) {
+      report({{"event", "error"}, {"stage", "recovery_socket_required"}});
       return false;
     }
-    auto channel_id=active_socket->endpoint;
+    auto channel_id = active_socket->endpoint;
     auto unmounted = declarations.unmounted + (declarations.sockets.empty() ? 0 : declarations.sockets.front().unmounted);
     std::vector<std::string> channel_ids, sink_ids;
     for(auto declaration = declarations.sockets.cbegin(); declaration != declarations.sockets.cend(); ++declaration)
@@ -1991,7 +1990,7 @@ public:
     // A registry can contain only disabled providers. Obtaining an
     // observation port initializes the language image, so only bind one
     // for an admitted consumer. A tool facet may attach channels later.
-    bool observe_language = std::ranges::any_of(declarations.external,&channel::ExternalChannelDeclaration::opens) || review_bound();
+    bool observe_language = std::ranges::any_of(declarations.external, &channel::ExternalChannelDeclaration::opens) || review_bound();
     if(enable_tools_) {
       NativeToolHostOptions tool_options;
       std::error_code tool_ec;
@@ -2014,17 +2013,27 @@ public:
           if(!sink->installed_version.empty())
             tool_options.channel_plugins.providers.try_emplace(
                 sink->device.provider, ChannelProvider{sink->installed_version, sink->enabled, ChannelOrigin::builtin, sink->default_enabled});
-        for(auto binding = declarations.external.cbegin(); binding != declarations.external.cend(); ++binding) {
-          auto* ids = &tool_options.channel_plugins.providers;
-          if(read_range::any(external_factory_.kinds.begin(), external_factory_.kinds.end(),
-                             [provider = std::string_view(binding->provider)](auto const* kind) {
-                               return kind->provider == provider && kind->module == "pal.channel.native_installed_provider";
-                             }))
-            ids->try_emplace(binding->provider, ChannelProvider{binding->version, binding->enabled});
-        }
+        plugins_.register_channels(&tool_options.channel_plugins, &external_factory_, declarations.external);
         auto target = socket;
         lease::access::make_rw(service_routes_).assign([target] { return target->task_destinations(); });
-        if(!tool_options.channel_plugins.providers.empty())
+        lease::access::make_rw(tool_options.channel_plugins.initial).assign([target](std::string id) { return target->initial_provider(transfer::move(id)); });
+        if(!tool_options.channel_plugins.unavailable.empty())
+          lease::access::make_rw(tool_options.channel_plugins.admit).assign([this, target](ChannelAdmission candidate) -> std::optional<std::string> {
+            if(!ticket_ || !host_ || candidate.kinds.empty()) return "Channel host unavailable";
+            auto location = "channel/providers/" + candidate.kinds.front().provider;
+            if(auto reason = target->admit_provider(transfer::move(candidate))) return reason;
+            // Clear only the original inventory fault. A later rescan must
+            // still be able to report fresh damage on this live owner.
+            auto inventory = scan_catalogue_.published ? std::exchange(scan_catalogue_.published, {}) : host_->plugin_declarations(*ticket_);
+            if(inventory) {
+              auto* issues = &inventory->issues;
+              auto fault = std::ranges::find(*issues, location, &config::plugins::Issue::location);
+              if(fault != issues->end()) issues->erase(fault);
+              scan_catalogue_.commit(*transfer::move(inventory));
+            }
+            return {};
+          });
+        if(!tool_options.channel_plugins.providers.empty() || tool_options.channel_plugins.admit)
           lease::access::make_rw(tool_options.channel_plugins.change).assign([target](std::string name, ToolPluginAction action, PluginChangeDone finish) {
             target->change_provider(transfer::move(name), action, transfer::move(finish));
           });
@@ -2085,15 +2094,6 @@ public:
             }
           }
         }
-        auto mount = plugins_.prepare(&tool_options);
-        auto scope = ports->create_tool_facet(root_, transfer::move(mount));
-        if(!scope.facet || !scope.retirement) {
-          report({{"event", "error"}, {"stage", "native_tool_facet_open"}});
-          return false;
-        }
-        observe_language = true;
-        lease::access::make_rw(device_inputs).assign(std::exchange(scope.inbox, {}));
-        lease::access::make_rw(tool_options.facet).assign(std::exchange(scope.facet, {}));
         if(installed) {
           tool_options.native_tools.push_back(
               channel_observation::endpoint_declaration([target](std::string name) { return target->channel_inventory(transfer::move(name)); }, root_));
@@ -2122,8 +2122,14 @@ public:
           tool_options.native_tools.push_back(core_observation::declaration([port = callback_] { return port->call<&CommonTextService::observe>(); }));
           tool_options.native_tools.push_back(model_observation::declaration([port = callback_] { return port->call<&CommonTextService::inspect_model>(); }));
           for(auto query : {plugin_observation::Query::list, plugin_observation::Query::inspect})
-            tool_options.native_tools.push_back(
-                plugin_observation::declaration(query, [port = callback_] { return port->call<&CommonTextService::inspect_plugins>(); }, root_));
+            tool_options.native_tools.push_back(plugin_observation::declaration(
+                query,
+                [port = callback_, target] {
+                  auto snapshot = port->call<&CommonTextService::inspect_plugins>();
+                  if(snapshot) snapshot->observe_channels(target->channel_inventory());
+                  return snapshot;
+                },
+                root_));
           package_jobs_.emplace(package_runtime::Ports{
               [port = callback_](auto slot, auto jobs, auto active, auto done) {
                 return port->call<&CommonTextService::read_packages>(transfer::move(slot), transfer::move(jobs), transfer::move(active), transfer::move(done));
@@ -2174,6 +2180,21 @@ public:
         if(installed)
           tool_options.native_tools.push_back(
               failure_observation::declaration([port = callback_] { return port->call<&CommonTextService::failures>(); }, tool_options.snapshot_root));
+        auto mount = plugins_.prepare(&tool_options);
+        lease::access::make_rw(mount.validate_routes)
+            .assign([commands,
+                     tools = NativeToolExecutionHost::route_validator(tool_options.native_tools)](ToolFacetManifest manifest) -> std::optional<std::string> {
+              if(auto error = check_command_catalogue(commands, std::exchange(manifest.controls, {}))) return error;
+              return tools(transfer::move(manifest));
+            });
+        auto scope = ports->create_tool_facet(root_, transfer::move(mount));
+        if(!scope.facet || !scope.retirement) {
+          report({{"event", "error"}, {"stage", "native_tool_facet_open"}});
+          return false;
+        }
+        observe_language = true;
+        lease::access::make_rw(device_inputs).assign(std::exchange(scope.inbox, {}));
+        lease::access::make_rw(tool_options.facet).assign(std::exchange(scope.facet, {}));
         lease::access::make_rw(tool_retirement_).assign(std::exchange(scope.retirement, {}));
       }
       auto created_tools = NativeToolExecutionHost::create(loop, transfer::move(tool_options));
@@ -2245,15 +2266,15 @@ public:
         return false;
       }
     }
-    if(language_ && !language_->registrations.empty()) {
+    if(observation_ports && ((language_ && !language_->registrations.empty()) || (enable_tools_ && external_factory_.validate))) {
       auto menu = host_->text_command_menu(*ticket_);
       if(!menu) {
         report({{"event", "error"}, {"stage", "native_control_catalogue"}});
         return false;
       }
       lease::access::make_rw(external_factory_.port)
-          .assign(
-              make_registered_channel_factory(std::exchange(language_->registrations, {}), lease::access::make_rw(*language_->ports), *transfer::move(menu)));
+          .assign(make_registered_channel_factory(language_ ? std::exchange(language_->registrations, {}) : std::vector<PythonProviderRegistration>{},
+                                                  lease::access::make_rw(*observation_ports), *transfer::move(menu)));
       if(!external_factory_.port) return false;
     }
     configuration_loop_ = loop;
@@ -2379,7 +2400,7 @@ public:
     if(review_provider_ && !review_bound()) return Enqueue::closed;
     auto provider = review_bound() ? review_provider_->make() : port::Owner<ReviewProviderOperation>{};
     if(review_provider_ && !provider) return Enqueue::full;
-    auto source = provider && language_ ? plugins_.review_source(language_->ports.get(), root_) : nullptr;
+    auto source = provider && language_ ? plugins_.review_source(language_->ports.get(), root_) : WorkflowReview{};
     return run_authorized_commit(loop_work_->port(), review_receipt_, root_, transfer::move(batch), transfer::move(provider), transfer::move(source),
                                  [this, done = transfer::move(done)](CommitReply reply) {
                                    done(transfer::move(reply));
@@ -2394,9 +2415,8 @@ public:
     if(review_provider_ && !review_bound()) return Enqueue::closed;
     auto provider = !request.stage && review_bound() ? review_provider_->make() : port::Owner<ReviewProviderOperation>{};
     if(!request.stage && review_provider_ && !provider) return Enqueue::full;
-    auto source = provider && language_ && request.action && (request.action->decision == "submit" || request.action->decision == "retry")
-                      ? plugins_.review_source(language_->ports.get(), root_)
-                      : nullptr;
+    bool verify = provider && language_ && request.action && (request.action->decision == "submit" || request.action->decision == "retry");
+    auto source = plugins_.review_source(verify ? language_->ports.get() : nullptr, root_);
     return run_memory_review(loop_work_->port(), review_receipt_, root_, transfer::move(request), transfer::move(route), transfer::move(provider),
                              transfer::move(source), [this, done = transfer::move(done)](ReviewResponse response) {
                                done(transfer::move(response));

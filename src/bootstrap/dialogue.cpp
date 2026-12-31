@@ -348,7 +348,7 @@ class SideOwner {
   SideStep observed(m::ModelHostPort* model, m::Observed value) {
     auto* turn = &*current_;
     auto wave = reduce_text_observation(&turn->report, &turn->staged, transfer::move(value), turn->projection.has_tools(),
-                                        turn->kind == m::HumanGenerateKind::isolated_text);
+                                        turn->kind == m::HumanGenerateKind::isolated_text || turn->kind == m::HumanGenerateKind::tool_transform);
     return wave.more ? observe(model, transfer::move(wave).delta) : join(model);
   }
   SideStep joined(m::HumanCloseReceipt value) {
@@ -994,16 +994,15 @@ class DialogueOwner::Impl {
       return accepted;
     }
     [[nodiscard]] auto tool_echo(Current const* turn_, std::size_t position, std::string_view call_id, std::string_view tag, std::uint64_t round,
-                                 std::uint64_t activity_id, std::string_view alias) const {
+                                 std::uint64_t activity_id, execution::ActivityProjector project) const {
       auto const* state = state_.get();
       std::optional<channel::ToolEcho> value;
-      state->records->visit_tool_result(
-          turn_->input.turn, turn_->active, position, call_id,
-          [slot = &value, tag, round, activity_id, alias](lease::access::shared_access<ir::ToolResult const> result) {
-            slot->emplace(channel::capture_echo(result, tag, round));
-            if(activity_id)
-              wire_json::replace(&(*slot)->activity, execution::activity_finish(activity_id, alias.empty() ? std::string_view(result->name) : alias, result));
-          });
+      state->records->visit_tool_result(turn_->input.turn, turn_->active, position, call_id,
+                                        [slot = &value, tag, round, activity_id, project](lease::access::shared_access<ir::ToolResult const> result) {
+                                          slot->emplace(channel::capture_echo(result, tag, round));
+                                          if(activity_id)
+                                            wire_json::replace(&(*slot)->activity, execution::activity_finish(activity_id, project, transfer::move(result)));
+                                        });
       if(!value) return channel::ToolEcho{channel::EchoCode::stale};
       return transfer::move(value).value();
     }
@@ -1012,11 +1011,11 @@ class DialogueOwner::Impl {
       if(!handoff.empty()) {
         auto before = state_->metadata->read();
         if(before.code != p::memory_metadata::Code::ok) return h::TableContextPrepared{{h::TableCode::stale, "background ledger unreadable"}};
-        auto ids = std::exchange(before.background_ids,{});
+        auto ids = std::exchange(before.background_ids, {});
         if(std::binary_search(ids.begin(), ids.end(), handoff)) return h::TableContextPrepared{};
         ids.push_back(transfer::move(handoff));
         lease::access::make_rw(ledger).assign(std::make_unique<p::memory_metadata::Owner>());
-        auto ready = ledger->replace({before.context_epoch,transfer::move(ids),transfer::move(before).receipts,{}});
+        auto ready = ledger->replace({before.context_epoch, transfer::move(ids), transfer::move(before).receipts, {}});
         if(ready.code != p::memory_metadata::Code::ok) return h::TableContextPrepared{{h::TableCode::schema, "invalid background ledger"}};
       }
       auto prepared = observation ? state_->records->prepare_context(turn_->input.turn, transfer::move(observation).value(), false)
@@ -3210,10 +3209,10 @@ public:
                                    false, false, m::HumanGenerateKind::tool_transform, false));
   }
   channel::ToolEcho tool_echo(DialogueToolRecorded receipt, std::string_view call_id, std::string_view tag, std::uint64_t round, std::uint64_t activity_id,
-                              std::string_view alias) const {
+                              execution::ActivityProjector project) const {
     if(!on_owner() || !exact_completion(receipt.ticket, S::ToolBatch) || receipt.ticket.operation != DialogueOperation::record_tool)
       return {channel::EchoCode::stale};
-    return memory_->read()->tool_echo(&*turn_, receipt.position, call_id, tag, round, activity_id, alias);
+    return memory_->read()->tool_echo(&*turn_, receipt.position, call_id, tag, round, activity_id, project);
   }
   DialogueStep record_tool_result(DialogueTicket ticket, std::string call_id, ir::AuthoredToolResult result, std::string timestamp,
                                   std::function<bool()> commit_delivery, std::optional<h::ToolSuccessHint> hint, std::vector<h::ToolContextBody> contexts) {
@@ -3285,7 +3284,7 @@ public:
             h::IngressText{std::exchange(value->message, {}), std::exchange(value->text, {}), "{}", "user_request"}, std::exchange(value->timestamp, {})});
     }
     bool was_observation = observation.has_value();
-    auto handoff = was_observation ? std::exchange(values.front().handoff,{}) : std::string{};
+    auto handoff = was_observation ? std::exchange(values.front().handoff, {}) : std::string{};
     auto result = memory_->write->interject(&*turn_, transfer::move(input), transfer::move(observation), transfer::move(handoff));
     if(!result.outcome) return history_fault(result.outcome);
     if(result.changed) {
@@ -3913,8 +3912,8 @@ std::optional<DialogueFault> DialogueOwner::publish_tool_result(DialogueTicket t
                                     transfer::move(contexts));
 }
 channel::ToolEcho DialogueOwner::tool_echo(DialogueToolRecorded receipt, std::string_view call_id, std::string_view tag, std::uint64_t round,
-                                           std::uint64_t activity_id, std::string_view alias) const {
-  return impl_->tool_echo(receipt, call_id, tag, round, activity_id, alias);
+                                           std::uint64_t activity_id, execution::ActivityProjector project) const {
+  return impl_->tool_echo(receipt, call_id, tag, round, activity_id, project);
 }
 DialogueStep DialogueOwner::finish_tool_result(DialogueTicket ticket, bool committed) { return impl_->finish_tool_result(ticket, committed); }
 DialogueStep DialogueOwner::abort_batch(DialogueTicket ticket) { return impl_->abort_batch(ticket); }

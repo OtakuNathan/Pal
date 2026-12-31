@@ -1,8 +1,10 @@
+#include <lease/lease.hpp>
 #include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/drain.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "plugin_roster.hpp"
+#include "../plugins/device_declaration.hpp"
 #include "channel_provider_roster.hpp"
 #include "../history/l3_provider_id.hpp"
 #include "plugin_dependency.hpp"
@@ -133,7 +135,8 @@ ManifestRead read_manifest(fs::path path, Source source) {
     return invalid_manifest(source, transfer::move(id));
   if(table->contains("device")) {
     auto* device = (*table)["device"].as_table();
-    if(!device || device->size() != 1 || !device->contains("interfaces") || !strings((*device)["interfaces"], &result.interfaces, true))
+    if(!device || device->size() != 1 || !device->contains("interfaces") || !strings((*device)["interfaces"], &result.interfaces, true) ||
+       result.interfaces.empty())
       return invalid_manifest(source, transfer::move(id));
   }
   if(table->contains("native_memory")) {
@@ -190,7 +193,11 @@ Removal observe_removal(fs::path root, std::string id) {
   if(!status_value || !status_value->is_string()) return RosterFault{RosterStage::removal_record, Source::third_party, transfer::move(id)};
   return *status_value == "uninstalling" || *status_value == "cleanup_failed" || *status_value == "uninstalled";
 }
+// Only the scanner can issue a relative location. It never grants an identity.
+std::string location(Source source, std::string name) { return std::string(source == Source::first_party ? "plugins/_builtin/" : "plugins/community/") + name; }
 struct Scan {
+  Issues issues;
+  std::map<std::pair<Source, std::string>, std::string> origins;
   std::vector<ManifestFacts> manifests;
   std::optional<RosterFault> collect(fs::path root, Source source) {
     auto folder = root / "plugins" / (source == Source::first_party ? "_builtin" : "community");
@@ -203,24 +210,49 @@ struct Scan {
     for(; !ec && it != end; it.increment(ec)) {
       auto status = it->symlink_status(ec);
       if(ec) break;
-      if(fs::is_symlink(status)) return RosterFault{RosterStage::directory, source};
+      if(fs::is_symlink(status)) {
+        issues.push_back({location(source, it->path().filename().string()), {RosterStage::directory, source}});
+        continue;
+      }
       if(!fs::is_directory(status)) continue;
       auto manifest = it->path() / "plugin.toml";
       auto observed = fs::symlink_status(manifest, ec);
       if(absent(observed, ec)) {
         ec.clear();
+        // A staged package with an executable declaration is still visible
+        // when its manifest went missing. Ignore unrelated directories.
+        auto descriptor = fs::symlink_status(it->path() / "sidecar.json", ec);
+        if(!absent(descriptor, ec)) issues.push_back({location(source, it->path().filename().string()), {RosterStage::file, source, {}, ENOENT}});
+        ec.clear();
         continue;
       }
-      if(ec || !fs::is_regular_file(observed)) return RosterFault{RosterStage::file, source, {}, ec.value()};
+      if(ec || !fs::is_regular_file(observed)) {
+        issues.push_back({location(source, it->path().filename().string()), {RosterStage::file, source, {}, ec.value()}});
+        ec.clear();
+        continue;
+      }
       if(paths.size() >= 4096) return RosterFault{RosterStage::directory, source, {}, EFBIG};
       paths.push_back(transfer::move(manifest));
     }
     if(ec) return RosterFault{RosterStage::directory, source, {}, ec.value()};
     std::ranges::sort(paths);
     for(auto path : transfer::Drain{transfer::move(paths)}) {
+      auto path_key = location(source, path.parent_path().filename().string());
       auto parsed = read_manifest(transfer::move(path), source);
-      if(std::holds_alternative<RosterFault>(parsed)) return std::get<RosterFault>(transfer::move(parsed));
-      manifests.push_back(std::get<ManifestFacts>(transfer::move(parsed)));
+      if(std::holds_alternative<RosterFault>(parsed)) {
+        issues.push_back({transfer::move(path_key), std::get<RosterFault>(transfer::move(parsed))});
+        continue;
+      }
+      auto facts = std::get<ManifestFacts>(transfer::move(parsed));
+      if(source == Source::third_party && path_key != location(source, facts.id)) {
+        issues.push_back({transfer::move(path_key), {RosterStage::declaration, source}});
+        continue;
+      }
+      if(!origins.emplace(std::pair{source, facts.id}, path_key).second) {
+        issues.push_back({transfer::move(path_key), {RosterStage::duplicate, source, facts.id}});
+        continue;
+      }
+      manifests.push_back(transfer::move(facts));
     }
     return {};
   }
@@ -290,7 +322,7 @@ RuntimeManifestRead read_channel_manifest(fs::path path) {
   return out;
 }
 }
-RuntimeChannelRosterResult observe_channel_provider_roster(fs::path root) {
+RuntimeChannelRosterResult observe_channel_provider_roster(fs::path root, Issues* issues) {
   constexpr auto source = Source::third_party;
   for(auto folder : {root / "channel", root / "channel/providers"}) {
     auto info = directory_kind(transfer::move(folder), source);
@@ -310,31 +342,74 @@ RuntimeChannelRosterResult observe_channel_provider_roster(fs::path root) {
       return {};
     }
   } files;
-  if(auto fault = files.add(folder / "provider.toml")) return *fault;
+  if(auto fault = files.add(folder / "provider.toml")) {
+    if(!issues) return *fault;
+    issues->push_back({"channel/providers", *fault, true});
+  }
   std::error_code ec;
   fs::directory_iterator it(folder, ec), end;
   for(; !ec && it != end; it.increment(ec)) {
     if(provider_archive(it->path().filename().string())) continue;
     auto status = it->symlink_status(ec);
     if(ec) break;
-    if(fs::is_symlink(status)) return RosterFault{RosterStage::directory, source};
+    if(fs::is_symlink(status)) {
+      if(!issues) return RosterFault{RosterStage::directory, source};
+      issues->push_back({"channel/providers/" + it->path().filename().string(), {RosterStage::directory, source}, true});
+      continue;
+    }
     if(!fs::is_directory(status)) continue;
-    if(auto fault = files.add(it->path() / "provider.toml")) return *fault;
+    auto count = files.paths.size();
+    if(auto fault = files.add(it->path() / "provider.toml")) {
+      if(!issues) return *fault;
+      issues->push_back({"channel/providers/" + it->path().filename().string(), *fault, true});
+    } else if(issues && count == files.paths.size()) {
+      auto descriptor = fs::symlink_status(it->path() / "sidecar.json", ec);
+      if(!absent(descriptor, ec)) issues->push_back({"channel/providers/" + it->path().filename().string(), {RosterStage::file, source, {}, ENOENT}, true});
+      ec.clear();
+    }
   }
   if(ec) return RosterFault{RosterStage::directory, source, {}, ec.value()};
   std::ranges::sort(files.paths);
   RuntimeChannelRoster result;
-  std::set<std::string> ids;
+  std::map<std::string, std::string> ids;
+  std::map<std::string, std::string> kinds;
+  std::set<std::string> conflicts;
   for(auto path : transfer::Drain{transfer::move(files).paths}) {
+    auto key = path.parent_path().lexically_relative(root).string();
     auto parsed = read_channel_manifest(transfer::move(path));
-    if(std::holds_alternative<RosterFault>(parsed)) return std::get<RosterFault>(transfer::move(parsed));
+    if(std::holds_alternative<RosterFault>(parsed)) {
+      if(!issues) return std::get<RosterFault>(transfer::move(parsed));
+      issues->push_back({transfer::move(key), std::get<RosterFault>(transfer::move(parsed)), true});
+      continue;
+    }
     auto row = std::get<RuntimeChannelManifest>(transfer::move(parsed));
-    if(!ids.insert(row.id).second) return RosterFault{RosterStage::duplicate, source, std::exchange(row.id, {})};
+    row.location.assign(key);
+    if(!ids.emplace(row.id, key).second) {
+      if(!issues) return RosterFault{RosterStage::duplicate, source, row.id};
+      conflicts.insert(row.id);
+      issues->push_back({transfer::move(key), {RosterStage::duplicate, source, row.id}, true});
+      continue;
+    }
+    for(auto kind = row.channel_types.cbegin(); kind != row.channel_types.cend(); ++kind) {
+      auto [it, fresh] = kinds.emplace(*kind, row.id);
+      if(!fresh) {
+        conflicts.insert(it->second);
+        conflicts.insert(row.id);
+      }
+    }
     result.push_back(transfer::move(row));
+  }
+  for(auto id = conflicts.cbegin(); id != conflicts.cend(); ++id) {
+    if(!issues) return RosterFault{RosterStage::duplicate, source, *id};
+    issues->push_back({ids.at(*id), {RosterStage::duplicate, source, *id}, true});
+    auto it = std::ranges::find(result, *id, &RuntimeChannelManifest::id);
+    if(it != result.end()) result.erase(it);
   }
   return result;
 }
-RosterResult observe_roster(fs::path root, Snapshot preferences) {
+RuntimeChannelRosterResult observe_channel_provider_roster(fs::path root) { return observe_channel_provider_roster(transfer::move(root), nullptr); }
+enum class ScanPurpose { inspect, mount };
+static RosterResult scan_roster(fs::path root, Snapshot preferences, ScanPurpose purpose) {
   auto info = directory_kind(root / "plugins", Source::first_party);
   if(info.fault) return *transfer::move(info).fault;
   Scan scan;
@@ -342,10 +417,25 @@ RosterResult observe_roster(fs::path root, Snapshot preferences) {
     if(auto fault = scan.collect(root, Source::first_party)) return *fault;
     if(auto fault = scan.collect(root, Source::third_party)) return *fault;
   }
+  std::set<std::pair<Source, std::string>> duplicates;
+  for(auto issue = scan.issues.cbegin(); issue != scan.issues.cend(); ++issue)
+    if(issue->fault.stage == RosterStage::duplicate) duplicates.emplace(issue->fault.source, issue->fault.identity);
   std::vector<RosterRow> rows;
   std::map<std::string, std::size_t, std::less<>> index;
-  for(auto manifest : transfer::Drain{transfer::move(scan).manifests}) {
-    if(index.contains(manifest.id)) return RosterFault{RosterStage::duplicate, manifest.source, manifest.id};
+  for(auto manifest : transfer::Drain{std::exchange(scan.manifests, {})}) {
+    const auto key = std::pair{manifest.source, manifest.id};
+    if(index.contains(manifest.id) || duplicates.contains(key)) {
+      scan.issues.push_back({scan.origins.at(key), {RosterStage::duplicate, manifest.source, manifest.id}});
+      continue;
+    }
+    // Offline inspection can describe legacy ports without granting them.
+    // An explicit device interface is binding in both paths.
+    const bool community_service = manifest.source == Source::third_party && manifest.channel_types.empty() && !manifest.native_memory;
+    const bool require_service = !manifest.interfaces.empty() || (purpose == ScanPurpose::mount && community_service);
+    if(require_service && !::pal::native_v1::plugins::device_service(lease::access::make_ro(std::as_const(manifest)))) {
+      scan.issues.push_back({scan.origins.at(key), {RosterStage::unsupported, manifest.source, manifest.id}});
+      continue;
+    }
     RosterRow row{transfer::move(manifest)};
     auto* id = &row.manifest.id;
     row.enabled = row.manifest.enabled_default;
@@ -357,7 +447,10 @@ RosterResult observe_roster(fs::path root, Snapshot preferences) {
       }
     } else {
       auto removal = observe_removal(root, *id);
-      if(std::holds_alternative<RosterFault>(removal)) return std::get<RosterFault>(transfer::move(removal));
+      if(std::holds_alternative<RosterFault>(removal)) {
+        scan.issues.push_back({scan.origins.at(key), std::get<RosterFault>(transfer::move(removal))});
+        continue;
+      }
       row.removal_pending = std::get<bool>(removal);
       auto installed = std::ranges::find(preferences.bundles, *id, &Bundle::id);
       if(installed != preferences.bundles.end()) {
@@ -376,24 +469,38 @@ RosterResult observe_roster(fs::path root, Snapshot preferences) {
   }
   // Reuse the live dependency planner. Removed declarations are absent
   // from cold admission, just as in the previous cold graph.
-  plugin_dependency::Query graph{{}, plugin_dependency::Topological{}};
-  for(auto row = rows.cbegin(); row != rows.cend(); ++row)
-    if(!row->removal_pending) graph.nodes.push_back({row->manifest.id, row->manifest.requires_plugins, row->manifest.requires_ports});
-  auto planned = plugin_dependency::plan(transfer::move(graph));
-  if(planned.code != plugin_dependency::Code::ok) {
-    auto found = index.find(planned.diagnostic);
-    auto source = found == index.end() ? Source{} : rows[found->second].manifest.source;
-    return RosterFault{planned.code == plugin_dependency::Code::cycle ? RosterStage::dependency_cycle : RosterStage::declaration, source,
-                       std::exchange(planned.diagnostic, {})};
+  Roster result;
+  for(;;) {
+    plugin_dependency::Query graph{{}, plugin_dependency::Topological{}};
+    for(auto row = rows.cbegin(); row != rows.cend(); ++row)
+      if(!row->removal_pending) graph.nodes.push_back({row->manifest.id, row->manifest.requires_plugins, row->manifest.requires_ports});
+    auto planned = plugin_dependency::plan(transfer::move(graph));
+    if(planned.code != plugin_dependency::Code::ok) {
+      auto bad = std::ranges::find(rows, planned.diagnostic, &RosterRow::identity);
+      if(bad == rows.end()) return RosterFault{RosterStage::declaration, Source{}, std::exchange(planned.diagnostic, {})};
+      auto src = bad->manifest.source;
+      scan.issues.push_back({scan.origins.at({src, planned.diagnostic}), {RosterStage::dependency_cycle, src, planned.diagnostic}});
+      rows.erase(bad);
+      continue;
+    }
+    lease::access::make_rw(result.dependency_order).assign(std::exchange(planned.values, {}));
+    for(auto missing = planned.missing.begin(); missing != planned.missing.end(); ++missing)
+      result.missing.push_back({std::exchange(missing->plugin, {}), std::exchange(missing->dependency, {})});
+    break;
   }
-  Roster result{transfer::move(rows), std::exchange(planned.values, {}), {}, {}};
-  for(auto missing = planned.missing.begin(); missing != planned.missing.end(); ++missing)
-    result.missing.push_back({std::exchange(missing->plugin, {}), std::exchange(missing->dependency, {})});
+  lease::access::make_rw(result.rows).assign(transfer::move(rows));
+  lease::access::make_rw(result.issues).assign(std::exchange(scan.issues, {}));
   for(auto bundle = preferences.bundles.cbegin(); bundle != preferences.bundles.cend(); ++bundle) {
-    auto found = index.find(bundle->id);
-    if(found == index.end() || result.rows[found->second].manifest.source != Source::third_party) result.persisted_without_manifest.push_back(bundle->id);
+    auto found = std::ranges::find(result.rows, bundle->id, &RosterRow::identity);
+    if(found == result.rows.end() || found->manifest.source != Source::third_party) result.persisted_without_manifest.push_back(bundle->id);
   }
   std::ranges::sort(result.rows, {}, &RosterRow::identity);
   return result;
+}
+RosterResult inventory(fs::path root, Snapshot preferences) { return scan_roster(transfer::move(root), transfer::move(preferences), ScanPurpose::mount); }
+RosterResult observe_roster(fs::path root, Snapshot preferences) {
+  auto value = scan_roster(transfer::move(root), transfer::move(preferences), ScanPurpose::inspect);
+  if(auto* roster = std::get_if<Roster>(&value); roster && !roster->issues.empty()) return std::get<Roster>(transfer::move(value)).issues.front().fault;
+  return value;
 }
 }

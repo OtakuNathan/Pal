@@ -70,7 +70,7 @@ def _role_root(path: Path, url: str, *, endpoint: LLMEndpointSpec | None = None)
         connection.execute("DELETE FROM channel_endpoints")
         connection.execute(
             "INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            ("role", "socket", str(root / "role.sock"), 1, None, None, 0, 1, 0, 0, 0, "{}", "{}", "created", "original", None),
+            ("role", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0, "{}", "{}", "created", "original", None),
         )
     (root / "config.toml").write_text(
         "[budget]\ncontext_margin_min=16\nfallback_max_output_tokens=64\n[llm]\nrequest_timeout_seconds=3\n", encoding="utf-8",
@@ -89,7 +89,7 @@ def _role_root(path: Path, url: str, *, endpoint: LLMEndpointSpec | None = None)
     (root / "config" / "native_tool_providers.json").write_text(
         json.dumps({"protocol": "pal.sidecar.v1", "providers": {}, "role": ["skill"]}), encoding="utf-8",
     )
-    return root, root / "role.sock"
+    return root, root / "pal.sock"
 
 
 def test_a_role_is_the_resident_graph_with_another_channel(tmp_path, request):
@@ -132,7 +132,7 @@ def test_a_role_is_the_resident_graph_with_another_channel(tmp_path, request):
 def test_a_role_whose_root_is_not_ready_refuses_with_the_resident_diagnostic(tmp_path):
     root = tmp_path / "empty-root"
     root.mkdir(mode=0o700)
-    command = role_command(_build() / "pal-native", root, python=Path(sys.executable), language_paths=_language_paths(), socket_path=root / "role.sock")
+    command = role_command(_build() / "pal-native", root, python=Path(sys.executable), language_paths=_language_paths(), socket_path=root / "pal.sock")
     with pytest.raises(RuntimeError, match="the role resident refused to start"):
         NativeRoleProcess(command, environment=_edge_environment()).start()
 

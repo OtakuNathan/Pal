@@ -14,6 +14,7 @@ enum class ResidentBootstrapCode { clean, startup_failed, close_failed, output_f
 struct InstalledComposition {
   port::Owner<LanguagePortFactory> ports{};
   std::string python, source_root;
+  ChannelValidation validate{};
 };
 // Exactly one declaration authority supplies the resident's physical providers.
 using ResidentProviders = std::variant<ExternalChannelFactory, LanguageComposition, InstalledComposition>;

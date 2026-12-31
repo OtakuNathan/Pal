@@ -142,7 +142,7 @@ def _exercise_installed_tools(tmp_path, binary, source):
         finally:
             db.close()
 
-        sock_path = root / "resident.sock"
+        sock_path = root / "pal.sock"
         import sqlite3
         with sqlite3.connect(root / "pal.sqlite3") as conn:
             conn.execute(

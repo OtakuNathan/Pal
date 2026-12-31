@@ -4,6 +4,7 @@
 #include "../include/pal_native/stdio_line.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include "../include/pal_native/transfer.hpp"
+#include "device_lifecycle.hpp"
 #include "plugin_loop.hpp"
 #include "plugin_transport.hpp"
 #include "sidecar_launch.hpp"
@@ -47,7 +48,19 @@ class Session final {
   transport::Demand demand_;
   using Views = std::vector<std::pair<Id, Json>>;
   std::function<Views()> published_;
-  Id recovering_{};
+  lifecycle::Device service_;
+  using Event = lifecycle::Device::Event;
+  using State = lifecycle::State;
+  void transition(Event event) noexcept {
+    if(!service_.apply(event)) trace("invalid service transition", UV_EINVAL);
+  }
+  State failed_at_ = State::Present;
+  void fail_service() noexcept {
+    if(service_.state() == State::Failed) return;
+    failed_at_ = service_.state();
+    transition(Event::Fault);
+    stdio::line(stderr, {"plugin ", spec_.id.c_str(), " fault phase=", failure_stage()});
+  }
   plugin_child::Child child_;
   transport::Channel channel_;
   transport::Socket transfer_;
@@ -57,6 +70,9 @@ class Session final {
   // never uses the retiring channel. Explicit retirement revokes the queue.
   std::optional<std::vector<Notify>> after_eviction_;
   int cleanup_error_{};
+  // Preserve the cause when shutdown joins an already disconnected device.
+  // A failed Drain on an initially healthy attachment still fails cleanup.
+  int disconnected_before_retire_{};
   bool forced_{};
   std::size_t holds_{};
   // Deadline sweeps run independently of the invocation queue. A management
@@ -78,6 +94,7 @@ class Session final {
     Id attachment() const noexcept { return slot_->attachment(); }
     std::size_t pending_requests() const noexcept { return slot_->pending_requests(); }
     bool active() const noexcept { return slot_->active(); }
+    void registered() const noexcept { slot_->registered(); }
     bool in_use() const noexcept { return slot_->holds_ || !slot_->deliveries_.empty(); }
     void protocol_error(Id attachment) const noexcept {
       if(slot_->attachment() != attachment || !active()) return;
@@ -122,6 +139,7 @@ class Session final {
     if(exit.generation != child_.generation()) return trace("stale exit", UV_EINVAL);
     auto step = child_.exited(exit.generation, owner_->now());
     auto forced = std::exchange(forced_, false);
+    auto disconnected = std::exchange(disconnected_before_retire_, 0);
     auto code = (exit.status || exit.signal) && !(forced && exit.signal == SIGKILL) ? UV_EIO : 0;
     if(step.action != Action::detached) trace("unexpected exit", exit.signal ? -exit.signal : static_cast<int>(exit.status));
     auto failed = std::exchange(opening_, {});
@@ -130,24 +148,25 @@ class Session final {
     transfer_.reset();
     channel_.close();
     if(!settling.empty()) trace("unsettled deliveries", static_cast<int>(settling.size()));
-    if(step.action == Action::delay) {
-      stdio::line(stderr, {"plugin ", spec_.id.c_str(), " attachment exited, retry delay ", std::to_string(step.delay_ms), " ms"});
-      auto retry = [self = access_](Id id) {
-        auto next = self->slot_->child_.retry(id, self->slot_->owner_->now());
-        if(next.action == Action::spawn) {
-          self->slot_->recovering_ = next.generation;
-          self->slot_->spawn(next);
-        } else self->slot_->trace("retry refused", static_cast<int>(next.code));
-      };
-      auto rc = owner_->submit([this, step](uv_loop_t* loop, plugin_child::Wake wake) noexcept { return child_.delay(loop, step, transfer::move(wake)); },
-                               plugin_child::Wake{transfer::move(retry)});
-      if(rc) {
-        trace("retry timer unavailable", rc);
-        if(child_.timer_error(step.generation).action != Action::unavailable) trace("retry retirement failed", UV_EINVAL);
+    if(step.action == Action::delay || step.action == Action::unavailable) {
+      // Dock offers an optional retry. A failed installed attachment requires
+      // an explicit repair, even when its admission policy is on demand.
+      fail_service();
+      if(child_.stop(exit.generation).action != Action::detached) trace("fault cleanup refused", UV_EINVAL);
+      stdio::line(stderr, {"plugin ", spec_.id.c_str(), " faulted; inspect and attach or reload explicitly"});
+      joined(0);
+    } else if(step.action == Action::detached) {
+      if(service_.state() == State::Stopping) transition(Event::Stop);
+      if(unavailable() && settling.empty()) code = 0;
+      if(disconnected) {
+        trace("reaped disconnected attachment", disconnected);
+        if(code) trace("disconnected child exit", exit.signal ? -exit.signal : static_cast<int>(exit.status));
+        // The process is reaped. Its original transport failure belongs to
+        // the attachment. Outstanding delivery obligations are still fatal.
+        code = settling.empty() ? 0 : UV_EIO;
       }
-    } else if(step.action == Action::unavailable) trace("recovery exhausted", UV_ECONNABORTED);
-    else if(step.action == Action::detached) joined(code);
-    else trace("exit transition refused", static_cast<int>(step.code));
+      joined(code);
+    } else trace("exit transition refused", static_cast<int>(step.code));
     complete(transfer::move(failed), UV_ECONNRESET);
   }
   void terminate() noexcept { terminate(false); }
@@ -160,15 +179,14 @@ class Session final {
   void broken(int rc) noexcept {
     trace("activation failed", rc);
     auto failed = std::exchange(opening_, {});
-    if(child_.state() == S::Starting && recovering()) {
-      if(child_.pid()) {
-        auto status = child_.disconnect(child_.generation());
-        if(status && status != UV_ESRCH) trace("recovery retirement failed", status);
-      } else exited({child_.generation(), 0, 0});
-    } else if(child_.state() == S::Starting) {
+    fail_service();
+    // The caller already owns the activation error. Reaping the same
+    // failed child must not manufacture a second, cleanup error.
+    if(child_.state() == S::Starting) {
       auto id = child_.generation();
       if(child_.stop(id).action != Action::terminate) trace("failed to retire launch", UV_EINVAL);
-      if(child_.pid()) terminate();
+      // The failed handshake is already reported. Reaping our own startup cancellation is successful cleanup.
+      if(child_.pid()) terminate(true);
       else exited({id, 0, 0});
     }
     complete(transfer::move(failed), rc);
@@ -182,6 +200,7 @@ class Session final {
       if(!spec_.scoped_manifest(&live)) return broken(UV_EPROTO);
       wire_json::replace(&spec_.contract, transfer::move(live));
     } else if(live != spec_.contract) return broken(UV_EPROTO);
+    transition(Event::Initialized);
     if(spec_.setup) {
       auto wire = spec_.setup();
       if(!wire) return broken(UV_EACCES);
@@ -190,7 +209,7 @@ class Session final {
                                                            if(id != self->slot_->attachment_ || self->slot_->child_.state() != S::Starting) return;
                                                            auto* ack = std::get_if<sidecar::Receipt>(&answer);
                                                            if(!ack || !ack->accepted || !ack->body.empty()) return self->slot_->broken(UV_EPROTO);
-                                                           self->slot_->available();
+                                                           self->slot_->configured();
                                                          }});
     }
     if(spec_.contract.contains("post_events")) {
@@ -204,10 +223,15 @@ class Session final {
                                                            if(id != self->slot_->attachment_ || self->slot_->child_.state() != S::Starting) return;
                                                            auto* ack = std::get_if<sidecar::Receipt>(&answer);
                                                            if(!ack || !ack->accepted) return self->slot_->broken(UV_EPROTO);
-                                                           self->slot_->available();
+                                                           self->slot_->configured();
                                                          }});
     }
-    if(recovering() && published_) return restore(published_());
+    configured();
+  }
+  void configured() noexcept {
+    // Both crash recovery and ordinary idle eviction lose process-local
+    // revision bindings. Re-establish them before releasing queued calls.
+    if(published_) return restore(published_());
     available();
   }
   void restore(Views expected) noexcept {
@@ -228,21 +252,20 @@ class Session final {
   void available() noexcept {
     touched_ = owner_->now();
     if(child_.authenticate(child_.generation(), touched_).action != Action::available) return broken(UV_EINVAL);
-    if(recovering()) {
-      stdio::line(stderr, {"plugin ", spec_.id.c_str(), " attachment restored"});
-      recovering_ = 0;
-    }
+    transition(Event::Started);
     wake(0);
   }
   void handshake(Id id, transport::Response response) noexcept {
     if(id != attachment_ || child_.state() != S::Starting) return;
     auto* hello = std::get_if<sidecar::Receipt>(&response);
     if(!hello || !hello->accepted || hello->body != spec_.id) return broken(UV_EPROTO);
+    transition(Event::Connected);
     channel_.exchange<sidecar::Describe>({}, spec_.activation_timeout,
                                          transport::ResponsePort{[self = access_, id](auto desc) { self->slot_->authenticated(id, transfer::move(desc)); }});
   }
   void spawn(service::Step step) noexcept {
     if(step.action != Action::spawn) return wake(UV_EINVAL);
+    transition(Event::Connect);
     attachment_ = owner_->issue();
     if(!attachment_) return broken(UV_EOVERFLOW);
     auto opened = transport::open_pair();
@@ -300,9 +323,11 @@ public:
 
   bool replace(Declaration spec) noexcept {
     if(!dormant() || !opening_.empty() || !closing_.empty() || holds_ || !deliveries_.empty() || spec.id != spec_.id) return false;
+    if(service_.state() == State::Failed) transition(Event::Reset);
     lease::access::make_rw(spec_).assign(transfer::move(spec));
     return true;
   }
+  void revoke_handler(std::function<void()> handler) { lease::access::make_rw(revoke_).assign(transfer::move(handler)); }
   void listener(transport::Demand listener) { lease::access::make_rw(demand_).assign(transfer::move(listener)); }
   std::string identity() const { return spec_.id; }
   std::string provider(std::string service) const {
@@ -314,8 +339,28 @@ public:
     return it != spec_.contract.end() && std::ranges::find(*it, Json(service)) != it->end();
   }
   void published(std::function<Views()> views) { lease::access::make_rw(published_).assign(transfer::move(views)); }
-  bool recovering() const noexcept { return recovering_ && recovering_ == child_.generation(); }
-  bool unavailable() const noexcept { return recovering() || child_.state() == S::Waiting || child_.state() == S::Failed; }
+  char const* failure_stage() const noexcept {
+    switch(unavailable() ? failed_at_ : service_.state()) {
+    case State::Connecting:
+      return "handshake";
+    case State::Initializing:
+      return "init";
+    case State::Starting:
+      return "start";
+    case State::Registering:
+      return "registration";
+    case State::Active:
+      return "active";
+    case State::Stopping:
+      return "stop";
+    default:
+      return "attachment";
+    }
+  }
+  bool unavailable() const noexcept { return service_.state() == State::Failed; }
+  void registered() noexcept {
+    if(service_.state() == State::Registering) transition(Event::Register);
+  }
   void receipt(Id serial, bool accepted) noexcept {
     if(int status = channel_.event_receipt(serial, accepted)) {
       trace("event receipt unavailable", status);
@@ -329,8 +374,10 @@ public:
   bool active() const noexcept { return child_.admits(child_.generation()) && channel_.connected(); }
   bool dormant() const noexcept { return child_.state() == S::Dormant; }
   bool resident() const noexcept { return spec_.policy.residency == launch::Residency::resident; }
+  bool needs_preparation() const noexcept { return resident() || spec_.contract.contains("projection"); }
   auto port() const noexcept { return access_; }
   void activate(Notify done) noexcept {
+    if(unavailable()) return done(UV_ENOTCONN);
     if(active()) {
       touched_ = owner_->now();
       return done(0);
@@ -340,7 +387,7 @@ public:
       after_eviction_->push_back(transfer::move(done));
       return;
     }
-    if(opening_.size() >= softusb::ordinary_limit) return done(UV_EBUSY);
+    if(opening_.size() >= dock::ordinary_limit) return done(UV_EBUSY);
     if(child_.state() != S::Starting && !dormant()) return done(UV_ENOTCONN);
     opening_.push_back(transfer::move(done));
     if(dormant()) spawn(child_.launch());
@@ -349,6 +396,7 @@ public:
   // Owner-only fault path. No cooperative Drain on a broken transport.
   void isolate() noexcept {
     if(dormant() || child_.state() == S::Stopping) return;
+    fail_service();
     auto step = child_.stop(child_.generation());
     if(step.action == Action::detached) return joined(0);
     if(step.action != Action::terminate) return trace("isolation refused", UV_EINVAL);
@@ -369,13 +417,15 @@ public:
     }
     if(idle) after_eviction_.emplace();
     bool graceful = active();
+    if(!unavailable()) transition(Event::Withdraw);
     bool starting = child_.state() == S::Starting;
+    if(child_.state() == S::Ready && !graceful) disconnected_before_retire_ = channel_.disconnect_code();
     auto step = child_.stop(child_.generation());
     if(step.action == Action::detached) return joined(0);
     if(step.action != Action::terminate) return joined(UV_EINVAL);
     kill_by_ = owner_->now() + 4000;
     wake(UV_ECANCELED);
-    // The Hub may shut down during the handshake of a recovery attempt.
+    // The Hub may shut down during an attachment handshake.
     // No device was published, so no cooperative drain can be requested.
     if(!graceful) return terminate(starting);
     channel_.exchange<sidecar::Drain>({}, 1500, transport::ResponsePort{[self = access_](auto reply) { self->slot_->shutdown(transfer::move(reply)); }});
@@ -461,7 +511,7 @@ public:
 
   bool transfer(int descriptor, Id link, bool staging) noexcept {
     if((!active() && !(staging && child_.state() == S::Starting)) || !transfer_ || descriptor < 0 || !link ||
-       !softusb::can_submit(channel_.pending(), softusb::Credit::ordinary))
+       !dock::can_submit(channel_.pending(), dock::Credit::ordinary))
       return false;
     // The private datagram carries exactly one descriptor and one correlation
     // number. All capability facts travel on the authenticated Portal stream.

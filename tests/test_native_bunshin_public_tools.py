@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from tests import native_facet_calls as fixture_calls
+from tests.native_service_fixture import wait_for_initial_devices
 import json
 import os
 from pathlib import Path
@@ -138,15 +139,20 @@ def test_installed_resident_scopes_bunshin_queries_without_replacing_foreign_man
                 assert site.is_relative_to(prefix)
                 cmd = [prefix / "bin/pal-native", "dialogue-configured-socket", "--runtime-root", root,
                        "--installed-language-python", python, "--installed-language-path", site, "--enable-tools"]
-                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=root)
+                log = tempfile.TemporaryFile()
+                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log, text=True, env=env, cwd=root)
                 try:
                     _read_ready_event(proc, timeout=20)
+                    wait_for_initial_devices(proc, log, 20)
                     assert (root / "sidecars/bunshin/data/bunshin/manager.sock").is_socket()
                     frames = _send_socket_turn(root / "pal.sock", "Check my background task.")
                     assert "Queries complete." in "".join(f.get("text") or "" for f in frames), frames
                 finally:
                     proc.send_signal(signal.SIGINT)
-                    out, err = proc.communicate(timeout=25)
+                    out, _ = proc.communicate(timeout=25)
+                    log.seek(0)
+                    err = log.read().decode()
+                    log.close()
                 assert proc.returncode == 0, (out, err)
             finally:
                 owner.communicate(input="done\n", timeout=30)
@@ -369,7 +375,10 @@ def test_reload_rebinds_notifications_and_refuses_withdrawal_with_open_card(edit
                         msg = next(m for m in requests[-1]["messages"] if m.get("tool_call_id") == ("task" if n == 3 else f"op{n}"))
                         return _message_texts({"messages": [msg]})
 
-                    assert '"generation":3' in turn()
+                    reloaded = json.loads(turn())
+                    assert reloaded["status"] == "ok" and reloaded["logical_unload_committed"]
+                    generation = reloaded["generation"]
+                    assert generation > 1
                     second = client.health_sync()["manager_pid"]
                     assert second != first
                     assert "research" in turn()
@@ -377,7 +386,7 @@ def test_reload_rebinds_notifications_and_refuses_withdrawal_with_open_card(edit
                     def busy():
                         receipt = turn()
                         assert '"attached":true' in receipt and '"logical_unload_committed":false' in receipt, receipt
-                        assert '"status":"error"' in receipt and '"generation":3' in receipt, receipt
+                        assert '"status":"error"' in receipt and f'"generation":{generation}' in receipt, receipt
                         assert client.health_sync()["manager_pid"] == second
 
                     _replay_task_question(private, client, peer, stream, before_click=busy, edited=edited)
@@ -535,7 +544,7 @@ def _check_task_memory(root, store, *, stale, invalid=False):
         ]
 
 
-@pytest.mark.parametrize("scenario", ["queries", "rollback", "submit", "control", "product", "small_window", "notify", "notify_card", "notify_file", "notify_fence", "telegram", "telegram_rebind", "telegram_memory", "telegram_memory_stale", "telegram_memory_invalid", "telegram_card", "telegram_lost", "telegram_file", "telegram_file_lost", "telegram_scheduled", "telegram_scheduled_ack"])
+@pytest.mark.parametrize("scenario", ["queries", "rollback", "missing_sibling", "submit", "control", "product", "small_window", "notify", "notify_card", "notify_file", "notify_fence", "telegram", "telegram_rebind", "telegram_memory", "telegram_memory_stale", "telegram_memory_invalid", "telegram_card", "telegram_lost", "telegram_file", "telegram_file_lost", "telegram_scheduled", "telegram_scheduled_ack"])
 def test_installed_resident_owns_declared_manager(scenario):
     from pal.bunshin.ipc import BunshinManagerClient
 
@@ -679,9 +688,16 @@ def test_installed_resident_owns_declared_manager(scenario):
                                   f"sys.path.insert(0, {str(sdk.parent)!r})\n"
                                   f"os.environ['PAL_NATIVE_TELEGRAM_FIXTURE_MODE'] = {env['PAL_NATIVE_TELEGRAM_FIXTURE_MODE']!r}\n"
                                   f"sys.stdout = open({str(events)!r}, 'a', buffering=1)\n" + script.read_text())
-            if scenario == "rollback":
+            if scenario == "missing_sibling":
                 (root / "config/native_tool_providers.json").write_text(json.dumps({
                     **config, "providers": {"bunshin": {}, "missing_after_bunshin": {}},
+                }))
+            if scenario == "rollback":
+                # A malformed host binding is fatal. An absent optional device
+                # merely leaves its own grant inactive.
+                (root / "config/native_tool_providers.json").write_text(json.dumps({
+                    **config, "links": [{"consumer": "bunshin", "provider": "bunshin",
+                                         "service": "workflows.background.v1"}],
                 }))
                 failed = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=root, timeout=30)
                 assert failed.returncode == 1, (failed.stdout, failed.stderr)
@@ -692,9 +708,11 @@ def test_installed_resident_owns_declared_manager(scenario):
                 assert "Native tool rollback failed" not in failed.stderr
                 assert not requests
                 return
-            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=root)
+            log = tempfile.TemporaryFile()
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log, text=True, env=env, cwd=root)
             try:
                 _read_ready_event(proc)
+                wait_for_initial_devices(proc, log, 20)
                 client = BunshinManagerClient(private, request_timeout_seconds=5)
                 health = client.health_sync()
                 assert health["native_memory_checks"] is True and health["manager_pid"] != proc.pid
@@ -706,10 +724,13 @@ def test_installed_resident_owns_declared_manager(scenario):
                     from pal.foundation.background_inbox import BackgroundInbox
 
                     deadline = time.monotonic() + 12
-                    while store.list_pending_task_deliveries():
-                        assert time.monotonic() < deadline, store.list_pending_task_deliveries()
+                    # The pending set can be empty while a delivery is leased.
+                    while True:
+                        final = store.latest_task_delivery(task_id="__PROACTIVE__", workflow_id=wid, event_kind="workflow_terminal")
+                        if final and final["status"] == "delivered" and BackgroundInbox(root).pending():
+                            break
+                        assert time.monotonic() < deadline, final
                         time.sleep(.05)
-                    final = store.latest_task_delivery(task_id="__PROACTIVE__", workflow_id=wid, event_kind="workflow_terminal")
                     assert final["status"] == "delivered" and final["delivery_id"] == old_row["delivery_id"]
                     assert final["payload"] == old_row["payload"]
                     assert store.delivered_task_delivery_parts(final["delivery_id"]) == ("attachment:0", "primary")
@@ -734,6 +755,7 @@ def test_installed_resident_owns_declared_manager(scenario):
                     service, workflow_id = _submit_product(private, client)
                     _verify_primary(service, workflow_id)
                 elif telegram:
+                    (sdk / "workflow-ready").touch()
                     deadline = time.monotonic() + 15
                     while len(requests) < 2:
                         assert time.monotonic() < deadline, len(requests)
@@ -806,10 +828,15 @@ def test_installed_resident_owns_declared_manager(scenario):
                     assert sum(t["function"]["name"] == "start_bunshin_workflow" for t in requests[0]["tools"]) == 1
             finally:
                 proc.send_signal(signal.SIGINT)
-                out, err = proc.communicate(timeout=25)
+                out, _ = proc.communicate(timeout=25)
+                log.seek(0)
+                err = log.read().decode()
+                log.close()
                 if proc.returncode:
                     print(err)
             assert proc.returncode == 0, (out, err)
+            if scenario == "missing_sibling":
+                assert "no admitted declaration for missing_after_bunshin, grant inactive" in err
             if telegram:
                 out += events.read_text()
                 messages = [json.loads(line) for line in out.splitlines()]

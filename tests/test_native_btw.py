@@ -54,9 +54,9 @@ def test_btw_keeps_main_surface_and_private_history(provider, busy):
                         side_request = requests[-1]
                         side_input = json.dumps(side_request["messages"][-1])
                         assert "read-only" in side_input
-                        assert "search_tools, man_tool, read_file and read_result_snapshot" in side_input
-                        assert "call_tool is unavailable even for reads" in side_input
-                        assert "call_tool is unavailable" not in json.dumps(side_request["messages"][:-1])
+                        assert "direct or indirect tools" in side_input
+                        assert "write or uncertain effects" in side_input
+                        assert "write or uncertain effects" not in json.dumps(side_request["messages"][:-1])
                         assert side_request["tool_choice"] == "auto"
                     finally:
                         release.set()
@@ -78,7 +78,7 @@ def test_btw_keeps_main_surface_and_private_history(provider, busy):
 
 
 @pytest.mark.parametrize("provider", ["execution"] + (["shell"] if os.environ.get("PAL_TEST_SHELL_NATIVE") == "1" else []))
-def test_btw_reads_with_pinned_prefix_and_rejects_writes(provider):
+def test_btw_uses_normal_direct_and_indirect_routes_with_private_read_custody(provider):
     requests = []
 
     def respond(payload):
@@ -89,10 +89,10 @@ def test_btw_reads_with_pinned_prefix_and_rejects_writes(provider):
                 return _text_reply("side-final", "SIDE_ANSWER")
             return _tool_calls_reply("side-read", [
                 ("read-side", "read_file", {"file_path": str(target)}),
+                ("indirect-side", "call_tool", {"name": "list_plugins", "args": {}}),
+                # Deliberately ignore the prompt. Standard file protection
+                # still denies an overwrite without a prior read.
                 ("write-side", "write_file", {"file_path": str(other), "content": "forbidden"}),
-                ("indirect-side", "call_tool", {"name": "write_file", "args": {"file_path": str(other), "content": "bad"}}),
-                ("inspect-side", "call_tool", {"name": "inspect_llm", "args": {}}),
-                ("exec-side", "run_shell", {"command": "true"}),
             ], content="SIDE_PROGRESS")
         if "TRY_OVERWRITE" in json.dumps(messages) and messages[-1]["role"] != "tool":
             # A complete overwrite requires read custody. A targeted edit
@@ -108,14 +108,16 @@ def test_btw_reads_with_pinned_prefix_and_rejects_writes(provider):
             root = Path(directory) / "private"
             target, other = Path(directory) / "test.txt", Path(directory) / "forbidden.txt"
             target.write_text("private evidence\n")
+            other.write_text("keep me")
             sock = root / "pal.sock"
-            with installed_services(root, url, execution=provider == "execution", shell_execution=provider == "shell"):
+            with installed_services(root, url, "checklist", management=True, execution=provider == "execution",
+                                    shell_execution=provider == "shell"):
                 assert "MAIN_ANSWER" in str(_send_socket_turn(sock, "START", "start"))
                 side = _send_socket_turn(sock, "/btw SIDE_MARKER", "side")
                 assert "SIDE_ANSWER" in str(side), side
                 assert str(side).count("SIDE_PROGRESS") == 1
                 assert side[-1]["type"] == "llm_done"
-                assert not other.exists()
+                assert other.read_text() == "keep me"
                 assert target.read_text() == "private evidence\n"
                 assert "MAIN_ANSWER" in str(_send_socket_turn(sock, "TRY_OVERWRITE", "after"))
                 assert target.read_text() == "private evidence\n"
@@ -123,12 +125,11 @@ def test_btw_reads_with_pinned_prefix_and_rejects_writes(provider):
                 assert all(r["tools"] == first["tools"] and r["tool_choice"] == "auto" for r in requests)
                 assert question["messages"][:-1] == after["messages"][:-1]
                 assert continuation["messages"][:len(question["messages"])] == question["messages"]
-                results = continuation["messages"][-5:]
-                assert [m["tool_call_id"] for m in results] == ["read-side", "write-side", "indirect-side", "inspect-side", "exec-side"]
+                results = continuation["messages"][-3:]
+                assert [m["tool_call_id"] for m in results] == ["read-side", "indirect-side", "write-side"]
                 assert "private evidence" in json.dumps(results[0])
-                assert all("read-only" in json.dumps(m) for m in results[1:])
-                assert "invalid_route" in json.dumps(results[3])
-                assert "read_result_snapshot" in json.dumps(results[3])
+                assert "checklist" in json.dumps(results[1])
+                assert "NOT_READ" in json.dumps(results[2])
                 for r in (after, refused):
                     assert all(marker not in json.dumps(r) for marker in ("SIDE_MARKER", "SIDE_ANSWER", "private evidence"))
     finally:

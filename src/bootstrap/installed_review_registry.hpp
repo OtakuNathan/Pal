@@ -3,7 +3,8 @@
 #include "../include/pal_native/transfer.hpp"
 #include "review_provider.hpp"
 #include "installed_plugin_registry.hpp"
-#include <set>
+#include <map>
+#include <pal_native/stdio_line.hpp>
 #include <algorithm>
 
 namespace pal::native_v1::bootstrap {
@@ -14,15 +15,21 @@ inline constexpr std::size_t installed_review_limit = 64;
 // projection. No imports and no physical effect in this read contract.
 inline ReviewDeclarations review_declarations(config::plugins::Roster const* roster) {
   std::vector<ReviewProviderRegistration> result;
-  std::set<std::string> providers, modules;
+  std::map<std::string, unsigned> providers, modules;
   for(auto row = roster->rows.cbegin(); row != roster->rows.cend(); ++row) {
     if(!row->enabled || row->removal_pending || !row->manifest.native_memory) continue;
-    if(!row->manifest.requires_plugins.empty() ||
-       std::ranges::any_of(row->manifest.requires_ports, [](std::string_view port) { return port != "memory:memory"; }))
-      return InstalledLanguageFailure{InstalledLanguageStage::dependency};
+    ++providers[row->manifest.native_memory->provider];
+    ++modules[row->manifest.native_memory->module];
+  }
+  for(auto row = roster->rows.cbegin(); row != roster->rows.cend(); ++row) {
+    if(!row->enabled || row->removal_pending || !row->manifest.native_memory) continue;
     auto declaration = *row->manifest.native_memory;
-    if(result.size() >= installed_review_limit || !providers.insert(declaration.provider).second || !modules.insert(declaration.module).second)
-      return InstalledLanguageFailure{InstalledLanguageStage::registry};
+    if(!row->manifest.requires_plugins.empty() ||
+       std::ranges::any_of(row->manifest.requires_ports, [](std::string_view port) { return port != "memory:memory"; }) ||
+       result.size() >= installed_review_limit || providers.at(declaration.provider) != 1 || modules.at(declaration.module) != 1) {
+      stdio::line(stderr, {"plugin ", row->manifest.id.c_str(), " review declaration unavailable: incompatible, ambiguous or over capacity"});
+      continue;
+    }
     result.push_back(
         {std::exchange(declaration.provider, {}), std::exchange(declaration.module, {}), declaration.index_refresh, row->manifest.id, row->manifest.version});
   }

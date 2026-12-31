@@ -1,7 +1,7 @@
 // Shared management and class-specific Portal declarations, also consumed by the Python SDK.
-#define SOFTUSB_METHOD PAL_SIDECAR
-#include "../softusb/control.def"
-#undef SOFTUSB_METHOD
+#define DOCK_METHOD PAL_SIDECAR
+#include "../dock/control.def"
+#undef DOCK_METHOD
 #include "interfaces/tool.def"
 #include "interfaces/events.def"
 #include "interfaces/control.def"

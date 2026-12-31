@@ -7,3 +7,6 @@ module_id = "st7789_face"
 requires_plugins = ["emotion"]
 requires_ports = ["emotion:emotion"]
 subscribed_events = ["turn.start", "turn.tool_call_before", "turn.tool_call_after", "turn.tool_call_failed", "turn.end", "memory.sleep", "failure.started", "failure.finished", "failure.safe_mode_started", "failure.safe_mode_finished"]
+
+[device]
+interfaces = ["observer.v1"]

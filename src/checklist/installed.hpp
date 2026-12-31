@@ -14,10 +14,11 @@ inline std::optional<bool> installed(std::span<config::plugins::RosterRow const>
   bool present = false;
   for(auto row = rows.begin(); row != rows.end(); ++row) {
     auto const* declaration = &row->manifest;
-    if(!row->enabled || row->removal_pending || (declaration->id != "checklist" && declaration->module != "checklist")) continue;
-    if(declaration->source != config::plugins::Source::first_party || declaration->id != "checklist" || declaration->module != "checklist" ||
-       declaration->version != "1.0.0" || !declaration->requires_plugins.empty() || !declaration->requires_ports.empty() ||
-       !declaration->channel_types.empty() || declaration->native_memory || present)
+    if(declaration->source != config::plugins::Source::first_party || !row->enabled || row->removal_pending ||
+       (declaration->id != "checklist" && declaration->module != "checklist"))
+      continue;
+    if(declaration->id != "checklist" || declaration->module != "checklist" || declaration->version != "1.0.0" || !declaration->requires_plugins.empty() ||
+       !declaration->requires_ports.empty() || !declaration->channel_types.empty() || declaration->native_memory || present)
       return {};
     present = true;
   }

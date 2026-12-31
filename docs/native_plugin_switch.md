@@ -70,8 +70,9 @@ the host plan.
    base routes return as a group. Attach publishes the enhanced group.
    Rejection before withdrawal preserves the incumbent. A failed load after
    committed withdrawal leaves calls unavailable until reconciliation.
-4. A worker crash never selects the basic provider. Supervision can replace
-   the attachment within its retry budget. Never replay an ambiguous call.
+4. A worker crash never selects the basic provider. Inspect the fault and
+   explicitly attach or reload after repair. Only explicit detachment releases
+   the group to the base provider. Never replay an ambiguous call.
 
 The installed protocol uses `src/include/pal_native/sidecar.def` for
 Describe, ProbeIdle, concurrent invocations and acknowledgements. The older
@@ -96,10 +97,11 @@ The resident owns the direct Portal child and its libuv exit receipt.
 Each LSP, MCP or Bunshin provider owns the corresponding Manager and
 its private IPC. Manager health and RPCs stay local to that provider.
 The Hub qualifies routes by attachment identity. A PID grants no authority.
-A lost service withdraws its ability to receive calls. Automatic recovery
-uses 1, 5 and 30 second delays for up to three retries. Only a healthy
-interval of at least 300 seconds resets that budget. Explicit retirement
-and quiescence fence recovery. No ambiguous invocation is replayed.
+The Hub withdraws a lost service and keeps the failure available through
+`inspect_plugin`. Repair the device and run `attach` or `reload`. The Hub
+leaves a failed attachment isolated until that explicit request. It never
+replays an ambiguous invocation. Other devices and the recovery socket
+remain available.
 
 `PluginServicePhase` and `PluginServiceSafety` check the lifecycle and
 generation bounds. The native driver also checks failed launch, stale

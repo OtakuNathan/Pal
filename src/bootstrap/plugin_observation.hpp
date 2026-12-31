@@ -2,10 +2,13 @@
 #include "../include/pal_native/static_flow.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include <utility>
+#include <set>
 #include "../include/pal_native/transfer.hpp"
 #include "observation_tool.hpp"
 #include "plugin_membership.hpp"
-#include "../config/plugin_roster.hpp"
+#include "../channel/hub_directory.hpp"
+#include <pal_native/read_range.hpp>
+#include "../config/plugin_issue.hpp"
 #include "../config/package_inventory.hpp"
 #include <pal_native/text_trim.hpp>
 namespace pal::native_v1::bootstrap::plugin_observation {
@@ -14,26 +17,53 @@ struct Snapshot {
   PluginMemberships live;
   std::string scan_status = "startup";
   ir::Json scan_errors = ir::Json::array();
+
+  // Only the physical Hub knows if a configured channel actually started.
+  // A failed endpoint must not hide a working sibling.
+  void observe_channels(channel::HubObservation view) {
+    if(view.code != channel::HubCode::ok) return;
+    for(auto row = view.rows.cbegin(); row != view.rows.cend(); ++row) {
+      if(!row->details || row->details->recovery_error.empty()) continue;
+      auto plugin = live.find(row->provider);
+      if(plugin == live.end() || plugin->second.channel_version.empty()) continue;
+      if(row->details->isolated) plugin->second.load_error.assign(row->details->recovery_error);
+      if(!read_range::any(view.rows.begin(), view.rows.end(), [id = std::string_view(row->provider)](auto const* peer) {
+           return peer->provider == id && peer->published && peer->attached && peer->accepts;
+         })) {
+        if(plugin->second.load_error.empty()) plugin->second.load_error.assign(row->details->recovery_error);
+        plugin->second.attached = false;
+        plugin->second.generation = 0;
+      }
+    }
+  }
 };
 using Observe = std::function<std::optional<Snapshot>()>;
 enum class Query { list, inspect };
 inline ObservationPayload render(Snapshot data, Query query, std::string name, std::string timestamp, std::string root) {
   namespace p = config::plugins;
-  // Only a mounted channel may contribute a provider missing from the tool manifest roster.
+  // A mounted channel or a repaired package can predate the next disk scan.
   for(auto member = data.live.cbegin(); member != data.live.cend(); ++member) {
     auto id = member->first;
     if(std::ranges::find(data.roster.rows, id, &p::RosterRow::identity) != data.roster.rows.end()) continue;
     auto const* m = &member->second;
-    if(m->channel_version.empty()) return Fault{FaultKind::stale, Extent::not_applied, "plugin declaration missing"};
+    if(!m->repaired_version.empty()) {
+      auto issue = std::ranges::find(data.roster.issues, "plugins/community/" + id, &p::Issue::location);
+      if(issue != data.roster.issues.end()) data.roster.issues.erase(issue);
+    } else if(m->channel_version.empty()) {
+      if(!m->attached && std::ranges::find(data.roster.issues, "plugins/community/" + id, &p::Issue::location) != data.roster.issues.end()) continue;
+      if(!m->attached && !m->load_error.empty()) continue;
+      return Fault{FaultKind::stale, Extent::not_applied, "plugin declaration missing"};
+    }
     p::ManifestFacts facts{};
     facts.id.assign(transfer::move(id));
-    facts.version.assign(m->channel_version);
+    facts.version.assign(m->channel_version.empty() ? m->repaired_version : m->channel_version);
     facts.source = m->third_party ? p::Source::third_party : p::Source::first_party;
     data.roster.rows.push_back({transfer::move(facts), m->enabled});
   }
   std::ranges::sort(data.roster.rows, {}, &p::RosterRow::source_identity);
   ir::Json items = ir::Json::array(), missing = ir::Json::object(), detail;
   std::size_t first = 0, attached = 0, enabled = 0, cleanup = 0, generations = 0;
+  std::set<std::string> live_issues;
   for(auto row = data.roster.rows.begin(); row != data.roster.rows.end(); ++row) {
     auto* m = &row->manifest;
     bool builtin = m->source == p::Source::first_party;
@@ -51,7 +81,10 @@ inline ObservationPayload render(Snapshot data, Query query, std::string name, s
     generations += revision != 0;
     if(uncertain) wire_json::put(&missing, m->id + ".enabled", "preference_write_unconfirmed");
     if(!name.empty() && name != m->id) continue;
+    bool suspended = known && !member->second.suspended_by.empty();
     auto state = failed ? "cleanup_failed" : mounted ? "attached" : uncertain ? "unknown" : !preference ? "disabled" : known ? "detached" : "discovered";
+    if(known && !mounted && preference && !failed && !uncertain && (suspended || !member->second.load_error.empty()))
+      state = member->second.suspended_by.empty() ? "load_failed" : "suspended";
     ir::Json item = {{"plugin_id", m->id},
                      {"name", m->id},
                      {"module_id", m->module.empty() ? ir::Json(nullptr) : ir::Json(m->module)},
@@ -59,9 +92,22 @@ inline ObservationPayload render(Snapshot data, Query query, std::string name, s
                      {"version", m->version},
                      {"enabled", uncertain ? ir::Json(nullptr) : ir::Json(preference)},
                      {"attached", mounted},
+                     {"present", true},
+                     {"available", mounted && !failed},
                      {"lifecycle_state", state},
                      {"generation", revision},
                      {"cleanup_pending", failed}};
+    // A rescan may retain the last good declaration for a running owner.
+    // Report disk damage on that row without inventing a second device.
+    if(known && !data.roster.issues.empty()) {
+      auto path = (builtin ? "plugins/_builtin/" : member->second.channel_version.empty() ? "plugins/community/" : "channel/providers/") + m->id;
+      auto disk = std::ranges::find(data.roster.issues, path, &p::Issue::location);
+      if(disk != data.roster.issues.end()) {
+        live_issues.insert(path);
+        wire_json::put(&item, "disk_error", p::issue_json(&*disk));
+      }
+    }
+    if(known && !member->second.load_error.empty()) wire_json::put(&item, "load_error", member->second.load_error);
     if(!name.empty()) {
       std::vector<std::string> blocked;
       for(auto dep = m->requires_plugins.cbegin(); dep != m->requires_plugins.cend(); ++dep) {
@@ -92,6 +138,16 @@ inline ObservationPayload render(Snapshot data, Query query, std::string name, s
     }
     if(query == Query::list) items.push_back(transfer::move(item));
   }
+  if(!data.roster.issues.empty()) {
+    if(data.scan_status == "startup") data.scan_status.assign("partial");
+    if(data.scan_errors.empty()) wire_json::replace(&data.scan_errors, p::issue_list(&data.roster.issues));
+    for(auto it = data.roster.issues.cbegin(); it != data.roster.issues.cend(); ++it) {
+      auto issue = p::issue_json(&*it);
+      if(query == Query::list) {
+        if(!live_issues.contains(it->location)) items.push_back(transfer::move(issue));
+      } else if(!name.empty() && issue["name"] == name) wire_json::replace(&detail, transfer::move(issue));
+    }
+  }
   if(!name.empty() && detail.is_null()) return ObservationRejected{"unknown_plugin", "Find the plugin name with list_plugins."};
   if(query == Query::list) wire_json::replace(&detail, {{"items", transfer::move(items)}});
   else if(name.empty()) {
@@ -102,11 +158,13 @@ inline ObservationPayload render(Snapshot data, Query query, std::string name, s
                                  {"generation_count", generations},
                                  {"cleanup_pending_count", cleanup},
                                  {"scan_status", std::exchange(data.scan_status, {})},
-                                 {"scan_errors", transfer::move(data).scan_errors}});
+                                 {"scan_errors", std::exchange(data.scan_errors, {})}});
   }
-  wire_json::put(
-      &detail, "diagnostics",
-      {{"observed_at", transfer::move(timestamp)}, {"source", "resident"}, {"partial", !missing.empty()}, {"unavailable_sections", transfer::move(missing)}});
+  wire_json::put(&detail, "diagnostics",
+                 {{"observed_at", transfer::move(timestamp)},
+                  {"source", "resident"},
+                  {"partial", !missing.empty() || !data.roster.issues.empty()},
+                  {"unavailable_sections", transfer::move(missing)}});
   return detail;
 }
 inline NativeToolSpec declaration(Query query, Observe observe, std::string root) {

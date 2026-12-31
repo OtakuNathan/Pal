@@ -1,7 +1,9 @@
 #pragma once
+#include <map>
 #include "pal_native/completion_port.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "plugin_control.hpp"
+#include "plugin_change.hpp"
 #include "tool_execution_port.hpp"
 #include "task_event.hpp"
 #include "../execution/discovery_catalog.hpp"
@@ -12,6 +14,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <map>
 #include <string>
 #include <variant>
 #include <unordered_map>
@@ -36,9 +39,21 @@ inline bool scheduling_valid(ir::Json const* row) {
   }
   return true;
 }
+// Cold, owner-supplied scheduling facts. They never become model schema or plugin input.
+struct FacetPolicy {
+  std::string canonical;
+  execution::Mode mode;
+  std::size_t source_width = 1;
+  std::string limit_argument{};
+  std::size_t default_chars{};
+  bool receipt_limit{};
+  execution::ActivityProjector activity{};
+};
+using FacetPolicies = std::map<std::string, FacetPolicy, std::less<>>;
 struct ToolFacetManifest {
   std::uint64_t generation = 1;
   std::unordered_set<std::string> parallel;
+  FacetPolicies policies{};
   std::vector<ir::ToolDefinition> provider_tools;
   execution::SurfaceManifest surface;
   execution::Manifest dispatch;
@@ -50,7 +65,10 @@ struct ToolFacetManifest {
   std::vector<std::string> manageable{};
   // Startup facts only. A failed attachment leaves the operator preference
   // enabled and retains its contract for repair via manage_plugin.
-  std::vector<std::string> unavailable_on_start{}, composite_channels{};
+  std::vector<std::string> unavailable_on_start{}, composite_channels{}, startup_devices{};
+  std::map<std::string, std::function<bool()>> faults{};
+  std::map<std::string, std::string> refusal_reasons{};
+  std::string repaired_version{}, withheld_group{};
   struct BindingGroup {
     std::string id, host, offered;
     std::vector<std::string> direct;
@@ -126,7 +144,7 @@ struct ToolFacetInvokeReply {
   std::string model_metadata_json{}; // Rendered after applying the inline body budget.
   std::string meta{};
   bool offer_success_hints = true;
-  std::optional<std::size_t> session_output_chars{};
+  std::optional<std::size_t> receipt_output_chars{};
 };
 
 struct DiscoveredService {
@@ -141,23 +159,27 @@ struct ToolBindingChange {
   bool enabling = false;
   bool refresh = false;
   std::optional<DiscoveredService> discovered{};
+  bool replace = false;
 };
 struct ToolBindingRelease {
   std::uint64_t generation;
 };
+enum class BindingProbe { idle, validate_reload, prepare, cancel_prepare, repair_channel };
 struct ToolBindingProbe {
   std::uint64_t generation;
   std::string provider;
+  BindingProbe operation = BindingProbe::idle;
 };
 struct ToolBindingIdle {
   std::uint64_t generation;
   bool idle;
+  bool stage_replacement = false;
 };
 using ToolBindingWork = std::variant<ToolBindingChange, ToolBindingRelease, ToolBindingProbe>;
 struct ToolBindingReleased {
   std::uint64_t generation;
 };
-using ToolBindingOutcome = std::variant<ToolFacetManifest, ToolBindingReleased, std::string, ToolBindingIdle>;
+using ToolBindingOutcome = std::variant<ToolFacetManifest, ToolBindingReleased, std::string, ToolBindingIdle, ChannelAdmission>;
 
 // One completion per admitted invocation. Dropping the capability without
 // a receipt reports an uncertain transport failure to the original job.

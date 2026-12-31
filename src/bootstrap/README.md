@@ -10,13 +10,69 @@ runtime root while the release gates in the cutover plan remain open.
 ## Current installed composition
 
 `dialogue_main.cpp` binds `make_sidecar_ports` for an installed run.
-`sidecar_catalogue.cpp` checks the cold roster and contracts.
+`sidecar_catalogue.cpp` admits the cold roster and each candidate tool catalogue.
 `sidecar_host.cpp` owns the FF/libuv lane and dispatch directory.
 `sidecar_session.hpp` owns an attachment, including startup, live contract
-validation, idle probing, bounded recovery and cleanup. `plugin_transport.hpp`
+validation, idle probing, fault isolation and cleanup. `plugin_transport.hpp`
 correlates independent Portal receipts. `peer_links.hpp` establishes and
 revokes explicitly authorized peer streams. The invocation retains its
 generation until settlement. The host does not import plugin modules.
+
+The recovery socket and host capabilities can serve while optional devices
+are connecting. Readiness promises no external endpoint. Each configured
+device keeps its declaration even if its handshake, initialization, service
+start or registration fails. Inspect the device, repair it and explicitly
+attach or reload it. A healthy sibling keeps serving. The Hub does not retry
+a faulted attachment in the background.
+
+`dock_hub_phase.inc` governs enumeration, running and draining. Each
+`device_mount_phase.inc` instance owns one attachment. The handshake checks
+identity, Describe checks its contract, and setup starts its services.
+The publication receipt makes its routes live. A withdrawal revokes access
+before stop and release. The owner joins children before closing the Hub.
+The Socket loop advances channel changes on receipts and remains available
+during opening, fencing, closing and release. Run
+`scripts/native/spec/check_dock_lifecycle.py` for the generated relations
+and the composed model.
+
+The Hub checks declarations, prepares private attachments and publishes
+each ready device's routes together. Cold start, attach and reload all run the Execution
+route compiler and the human command registry against candidate data. The
+dialogue owner supplies the actual review and cache menu selections. The
+check builds a private command table with the same built-ins, aliases, action
+and interaction namespaces and menu limits as the live table. It receives
+no callbacks or live session handle. The physical language image ABI is 91.
+Rebuild the image with its host.
+
+Static on-demand tools can remain dormant until first use. A device with a
+dynamic projection must materialize it before publication, including when
+the process is configured to sleep. Waking after idle eviction requires the advertised revisions to be restored before
+releasing queued calls. An unrelated generation change keeps those views.
+
+A candidate snapshot keeps its predecessor until the binding receipt.
+Releasing the candidate rolls back its membership change. Releasing the
+predecessor confirms it. In the meantime, unsolicited events and optional
+peer links use the published membership. Observers join at commit. A device
+cannot acquire an event receipt by posting from its own projection builder.
+
+On a successful boot the Hub reuses the checked publication unless membership
+changes or a device supplies a dynamic projection. If composition fails, the
+Hub verifies the host alone, then isolates optional declarations against that
+baseline. Host routes are reserved. Packaged providers and the explicitly
+bound replacement precede community contributions. Two otherwise valid peers
+claiming the same tool alias, canonical target, normalized command, action
+or interaction at the same level are both refused.
+A rejected replacement keeps its group unavailable until explicit detachment.
+An invalid host catalogue still fails startup.
+
+Inspect the rejected plugin's `load_error` and its dependents' `blocked_by`.
+Repair the package, then attach it through plugin management. A conflicting
+hot candidate cannot displace another published owner. A failed static
+reload check retains the previous attachment, including its controls.
+A rejected new dynamic attachment retires before the failure receipt.
+A rejected refresh releases only the proposed view and keeps the existing
+attachment. A reload that has already committed an unload still reports
+that effect.
 
 Use [the sidecar runbook](../../docs/native_sidecar_migration.md) for policy,
 provider grants, packaging, offline cutover and rollback. See
@@ -843,10 +899,11 @@ the observer accepts only newer snapshots, so interleaved receipts
 cannot rewind the aggregate. Missing accounting remains explicit.
 
 After a physical model join, a sealed call batch can enter the generated
-Tools phase. The execution port admits resident discovery, snapshot reads
-and the canonical read_file binding. It rejects other calls including
-indirect dispatch. A read discards delivery custody so it cannot authorize
-an edit in the main conversation. Each continuation measures the pinned
+Tools phase. The private input asks the model to limit itself to inspection.
+Both direct and indirect tools use ordinary routing and authorization. The
+read-only instruction is guidance, so a model that ignores it can perform
+an otherwise authorized change. Side reads discard delivery custody and cannot authorize
+a full overwrite in the main conversation. Each continuation measures the pinned
 prefix plus the private question, assistant calls and ordered results.
 The limit is eight tool batches and 32 calls in total. Tool-free hosts,
 isolated text generation and transformations retain text-only admission.
@@ -1560,6 +1617,14 @@ unverified quiescence is reported as `role_history_unverified`. The
 status is `observed` or `blocked`, never permission to perform a
 replacement. The replacement transaction below repeats this observation
 under its own lease.
+
+The offline command uses the device-owned
+[endpoint usage adapter](../plugins/endpoint_usage.hpp) even when no
+device process is running. The bundled workflow implementation owns
+its storage layout, archive cutover marker, database inspection and
+lifecycle lock. A route-changing write holds the adapter through the
+catalogue transaction. It rechecks absence under the same lock when
+the initial read found no role store.
 
 When a separate role store exists, the read-only Native command can
 observe its passive route dependencies under the lifecycle exclusion.
@@ -2457,12 +2522,12 @@ plugin preference and HubDirectory owners as the physical local
 provider group. The ready record includes the full mounted
 `channel_endpoints` roster and `passive_channel_endpoints`; a discard
 endpoint is never allocated a human peer/request scope. A disabled
-provider retains its configuration without being attached. Normal
-configured startup and restore do not repair or write the roster, or
-create an implicit default null declaration. See
+provider retains its configuration without being attached. Configured
+startup and restore leave the persisted roster unchanged. An installed
+first-party declaration can supply a default in-memory endpoint when
+there is no persisted discard row. See the
 [physical provider group](../channel/README.md#configured-physical-provider-group)
-for the ownership and bounded verification contract. External provider
-and production composition gates remain separate and unadmitted.
+for the ownership and bounded verification contract.
 
 ### Owning normalized human body
 
@@ -3027,11 +3092,16 @@ The detached cache notice port is distinct from ordinary delivery,
 Memory cards and model-switch confirmation. A Native show has only
 an identity, three opaque choice tokens, context/remaining counts
 and a closed fallback reason. The matching withdrawal has only the
-identity. The native queued transport and the language queue retain
-the exact previously observed physical route through a genuine
-withdrawal receipt, even after a later input changes the observed
-route. Physical absence before submission may be confirmed without
-a network effect; an unknown publication cannot fabricate absence.
+identity. With negotiated `selection_ack`, the resident acknowledges
+an admitted interaction by request and route token. For a matching
+actor, card identity and choice, the channel now owns presentation
+cleanup. The reminder retires as `ChannelOwned` without requesting
+another withdrawal or claiming that a network edit succeeded. The
+ordinary reply route stays live until the terminal delivery settles.
+Expiry, invalidation without a click and legacy peers still use the
+original observed route for withdrawal. The pending delivery owns the
+receipt until settlement. Withdrawal failure remains visible without
+keeping an unusable card route alive indefinitely.
 The optional cache capability has its own negotiation and ingress
 tag; older providers retain the prior open tuples. An unmounted
 domain selection refuses explicitly, not as a Memory or model
@@ -3616,11 +3686,51 @@ keep their original admission and frozen direct tool definitions.
 The management declaration enables the exclusive indirect `rescan_plugins`
 route. FF reads manifests and preferences under the running host's lease.
 The loop rechecks the host identity before publishing a catalogue. A
-failed scan updates scan diagnostics and preserves the prior catalogue.
+failed inventory read preserves the prior catalogue. A bad package
+produces a partial scan. Healthy rows are published alongside scan errors.
 Discovery adds detached registrations for eligible first-party tools.
 It never reruns the startup dependency initializer or changes a live
 mount. An existing registration retains its admitted service contract.
 Disappearing files do not retire an owned registration.
+
+Physical language ABI 92 carries admission and repair information across
+the binding boundary. Build and install the resident and its physical
+language image together.
+
+A package can be present without an identity or a usable service. A broken
+manifest appears as `Unknown Plugin` with a null `plugin_id`, a relative
+location and a reason code. Use its exact `@plugins/community/...` name
+from `list_plugins` for inspection. No name, entrypoint or permission is
+inferred from the damaged file. A known plugin with a bad descriptor
+retains its identity and reports a load error. Required dependents wait
+for their providers. Independent plugins and the recovery socket remain
+usable. The offline `check-plugin-roster` diagnostic still rejects an
+incomplete inventory.
+
+For a damaged Channel discovered at startup, repair the original
+`provider.toml` and reload the exact `@channel/providers/<id>` location
+shown by `list_plugins`. Discovery grants no authority. The installed
+owner rechecks the package identity, configured endpoints, enablement
+and existing grants. The Hub reserves detached endpoint identities before
+starting the ordinary provider lifecycle. Composite tool routes publish
+after physical registration. Use the provider ID for subsequent actions.
+A later scan can report fresh disk damage without withdrawing the owner.
+
+A previously granted community observer can be repaired in place. After
+restoring the package, request `manage_plugin` with its listed name and
+operation `reload`. The hub checks the current manifest, host grant,
+dependencies and service contract before launching code. A disk scan
+cannot retire an active owner. Check `disk_error` separately from
+`available` when the running version still works. Independent observers
+can stage a new process before withdrawing the old one. Exclusive devices
+validate declarations before withdrawal and can still fail to start
+afterward. Inspect the returned generation and cleanup result.
+
+The host records a verified replacement group owner under
+`config/.execution-owner`. A host policy may also specify
+`execution_owner` for the initial installation. While the owner remains
+granted, damage to its package keeps the group unavailable until repaired
+or explicitly detached. The reservation grants no permission to run code.
 
 Explicit `scan_and_attach_new_first_party` submits eligible new members
 in dependency order through PluginBatchPhase and the existing attachment
@@ -4186,8 +4296,14 @@ The model has no review route or decision input. The human control owns
 approval. Both enter the same review coordinator on the FF storage worker
 and retain the admitted provider and producer bindings until completion.
 The coordinator checks for a durable provider receipt before a retry and
-checks the digest before a fresh submission. Only the admitted Bunshin
-verifier can validate a task source.
+checks the digest before a fresh submission. The Hub supplies the unique
+admitted workflow issuer. A task proposal must carry that issuer as
+`source_kind`, a batch in its `<issuer>:<id>` namespace, both task and
+workflow IDs and a dependencies object. The decoder checks the event
+shape. The review owner checks the grant at staging and uses the live
+proof port for that issuer on commit. Stored data cannot choose a module.
+The bundled [role image](../plugins/workflow_image.hpp) fixes the
+sandbox environment allowlist and the Python entry points at build time.
 
 A completed batch returns counts, references and public receipts. Neither
 the draft nor the raw provider payload is a tool result. A failed settlement

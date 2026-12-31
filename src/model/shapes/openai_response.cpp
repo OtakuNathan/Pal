@@ -19,28 +19,6 @@ namespace pal::native_v1::model::shapes {
 struct ResponsesConverter {
   static constexpr char const* shape = "openai_response";
   static constexpr SemanticFeatures features{true, true, true, true, true, false, true};
-  static bool conditional_schema(ir::Json const* schema) {
-    if(!schema->is_object()) return false;
-    if(schema->contains("if") || schema->contains("then") || schema->contains("else")) return true;
-    for(auto it = schema->begin(); it != schema->end(); ++it) {
-      auto const* key = &it.key();
-      auto const* value = &*it;
-      if(*key == "properties" || *key == "patternProperties" || *key == "$defs" || *key == "definitions" || *key == "dependentSchemas" ||
-         *key == "dependencies") {
-        if(value->is_object())
-          for(auto child = (*value).cbegin(); child != (*value).cend(); ++child)
-            if(conditional_schema(&*child)) return true;
-      } else if(*key == "items" || *key == "additionalItems" || *key == "additionalProperties" || *key == "unevaluatedProperties" ||
-                *key == "unevaluatedItems" || *key == "contains" || *key == "propertyNames" || *key == "not" || *key == "contentSchema" || *key == "allOf" ||
-                *key == "anyOf" || *key == "oneOf" || *key == "prefixItems") {
-        if(value->is_array()) {
-          for(auto child = (*value).cbegin(); child != (*value).cend(); ++child)
-            if(conditional_schema(&*child)) return true;
-        } else if(conditional_schema(value)) return true;
-      }
-    }
-    return false;
-  }
   static bool known_effort(ir::Json const* value) {
     return *value == "off" || *value == "minimal" || *value == "low" || *value == "medium" || *value == "high" || *value == "xhigh" || *value == "max";
   }
@@ -662,7 +640,8 @@ struct ResponsesConverter {
       auto tools = ir::tool_definitions(&request->tools);
       for(auto tool = tools.begin(); tool != tools.end(); ++tool) {
         ir::Json definition = {{"type", "function"}, {"name", tool->name}, {"description", tool->description}, {"parameters", tool->input_schema}};
-        if(conditional_schema(&tool->input_schema)) wire_json::put(&definition, "strict", false);
+        // Inferred strict mode can make optional parameters required. Pal validates calls locally.
+        wire_json::put(&definition, "strict", false);
         body["tools"].push_back(transfer::move(definition));
       }
       if(request->policy.tool_choice != "omit") wire_json::put(&body, "tool_choice", request->policy.tool_choice);

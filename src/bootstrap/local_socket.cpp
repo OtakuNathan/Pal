@@ -1,3 +1,4 @@
+#include <pal_native/bind_once.hpp>
 #include "../include/pal_native/stdio_line.hpp"
 #include "../include/pal_native/interop/posix/open/flags.hpp"
 #include "../include/pal_native/interop/posix/open/file.hpp"
@@ -547,15 +548,15 @@ class LocalFramedSocket {
   std::string path_;
   struct stat bound_{};
   uv_timer_t path_check_{};
-  bool checking_=false;
+  bool checking_ = false;
   void verify_binding() noexcept {
-    if(phase_.state()!=S::Reading && phase_.state()!=S::Paused) return;
+    if(phase_.state() != S::Reading && phase_.state() != S::Paused) return;
     struct stat current{};
-    if(::lstat(path_.c_str(),&current)){
-      if(errno!=EINTR) fail("recovery_path",errno,std::source_location::current());
-    } else if(!S_ISSOCK(current.st_mode) || current.st_dev!=bound_.st_dev || current.st_ino!=bound_.st_ino ||
-      current.st_uid!=::geteuid() || (current.st_mode&0777)!=0600)
-      fail("recovery_binding",ESTALE,std::source_location::current());
+    if(::lstat(path_.c_str(), &current)) {
+      if(errno != EINTR) fail("recovery_path", errno, std::source_location::current());
+    } else if(!S_ISSOCK(current.st_mode) || current.st_dev != bound_.st_dev || current.st_ino != bound_.st_ino || current.st_uid != ::geteuid() ||
+              (current.st_mode & 0777) != 0600)
+      fail("recovery_binding", ESTALE, std::source_location::current());
   }
   std::array<std::unique_ptr<Peer>, max_peers> peers_{}, retiring_{};
   bool fenced_ = false;
@@ -745,13 +746,17 @@ public:
     }
     initialized_ = true;
     uv_handle_set_data(interop::uv_handle(&poll_), this);
-    if(profile_==SocketProfile::human && path_==root+"/pal.sock") {
-      if(uv_timer_init(loop_,&path_check_)){fail(); return false;}
-      checking_=true;
-      uv_handle_set_data(interop::uv_handle(&path_check_),this);
-      if(uv_timer_start(&path_check_,[](uv_timer_t* timer){
-        static_cast<LocalFramedSocket*>(timer->data)->verify_binding();
-      },5000,5000)){fail(); return false;}
+    if(profile_ == SocketProfile::human && path_ == root + "/pal.sock") {
+      if(uv_timer_init(loop_, &path_check_)) {
+        fail();
+        return false;
+      }
+      checking_ = true;
+      uv_handle_set_data(interop::uv_handle(&path_check_), this);
+      if(uv_timer_start(&path_check_, [](uv_timer_t* timer) { static_cast<LocalFramedSocket*>(timer->data)->verify_binding(); }, 5000, 5000)) {
+        fail();
+        return false;
+      }
     }
     move<E::Start>();
     arm();
@@ -983,13 +988,13 @@ public:
     return {};
   }
   void interject(InterjectionBatch* batch, std::size_t credits) {
-    auto route=batch->opening;
-    if(profile_ != SocketProfile::human || (outstanding_ && outstanding_!=route) || immediate_route_ || side_route_ ||
-       request_>UINT64_MAX-max_peers || phase_.state()==S::Failed) return;
+    auto route = batch->opening;
+    if(profile_ != SocketProfile::human || (outstanding_ && outstanding_ != route) || immediate_route_ || side_route_ || request_ > UINT64_MAX - max_peers ||
+       phase_.state() == S::Failed)
+      return;
     struct Prefix {
       std::size_t peer, frames = 0;
       WireBatch ack;
-
     };
     std::vector<Prefix> prefixes;
 
@@ -1002,12 +1007,11 @@ public:
       Prefix prefix{index, 0, {}};
       auto collect = [prefix = &prefix, batch, this, original, peer](Parsed const* parsed) {
         auto* value = std::get_if<Request>(parsed);
-        if(!value || value->interaction || value->text.empty() ||
-           value->text.find('\0') != std::string::npos || !utf8::valid_utf8(value->text) || control::slash_candidate(value->text, false) ||
-           (original && value->id == external_id_))
+        if(!value || value->interaction || value->text.empty() || value->text.find('\0') != std::string::npos || !utf8::valid_utf8(value->text) ||
+           control::slash_candidate(value->text, false) || (original && value->id == external_id_))
           return false;
-        InterjectionKey key{peer->scope,prefix->frames,value->id};
-        if(!batch->accepts(&key,value->text.size())) return false;
+        InterjectionKey key{peer->scope, prefix->frames, value->id};
+        if(!batch->accepts(&key, value->text.size())) return false;
         std::vector<Json> frames;
         if(!original) frames.push_back({{"type", "text_delta"}, {"text", interjection_ack}});
         frames.push_back({{"type", "done"}, {"finish_reason", "stop"}});
@@ -1015,7 +1019,7 @@ public:
         auto* bytes = std::get_if<WireBatch>(&ack);
         if(!bytes || (original ? joined_ack_.size() : 0) + prefix->ack.size() + bytes->size() > max_preview) return false;
         prefix->ack.insert(prefix->ack.end(), bytes->begin(), bytes->end());
-        batch->append(transfer::move(key),value->text);
+        batch->append(transfer::move(key), value->text);
         return true;
       };
       if(peer->deferred && !collect(&*peer->deferred)) continue;
@@ -1028,31 +1032,31 @@ public:
       if(!original) --credits;
       prefixes.push_back(transfer::move(prefix));
     }
-    if(prefixes.empty())return;
+    if(prefixes.empty()) return;
     struct CommitPrefixes {
       LocalFramedSocket* owner;
       HumanReplyRoute route;
       std::vector<Prefix> prefixes;
       void operator()(InterjectionBatch* committed) {
-    for(auto prefix = prefixes.begin(); prefix != prefixes.end(); ++prefix) {
-      auto* peer = owner->peers_[prefix->peer].get();
-      peer->deferred.reset();
-      peer->deferred_control.reset();
-      for(std::size_t n = 0; n < prefix->frames; ++n)
-        if(!std::holds_alternative<std::string>(peer->ingress.take_frame())) {
-          owner->fail();
-          return;
+        for(auto prefix = prefixes.begin(); prefix != prefixes.end(); ++prefix) {
+          auto* peer = owner->peers_[prefix->peer].get();
+          peer->deferred.reset();
+          peer->deferred_control.reset();
+          for(std::size_t n = 0; n < prefix->frames; ++n)
+            if(!std::holds_alternative<std::string>(peer->ingress.take_frame())) {
+              owner->fail();
+              return;
+            }
+          if(peer->scope == route.scope) {
+            // The original peer can have an in-flight preview. Its acknowledgements
+            // share its terminal write and physical receipt, with distinct IDs.
+            owner->joined_ack_.insert(owner->joined_ack_.end(), prefix->ack.begin(), prefix->ack.end());
+          } else
+            committed->receipts.push_back(peer->outbox.begin({peer->scope, ++owner->request_}, std::exchange(prefix->ack, {}), LocalDeliveryKind::terminal));
         }
-      if(peer->scope == route.scope) {
-        // The original peer can have an in-flight preview. Its acknowledgements
-        // share its terminal write and physical receipt, with distinct IDs.
-        owner->joined_ack_.insert(owner->joined_ack_.end(), prefix->ack.begin(), prefix->ack.end());
-      } else committed->receipts.push_back(peer->outbox.begin({peer->scope, ++owner->request_}, std::exchange(prefix->ack, {}), LocalDeliveryKind::terminal));
-    }
       }
     };
     batch->commits.emplace_back(CommitPrefixes{this, route, transfer::move(prefixes)});
-
   }
   std::size_t buffered_messages() const {
     auto ordinary = [](Parsed const* parsed) {
@@ -1096,7 +1100,7 @@ public:
     }
     return {LocalDeliveryCode::wrong_route, route};
   }
-  bool failed() const noexcept {return phase_.state()==S::Failed;}
+  bool failed() const noexcept { return phase_.state() == S::Failed; }
   bool ready() const noexcept {
     if(phase_.state() != S::Reading && phase_.state() != S::Paused) return true;
     if(retired_ready() || (phase_.state() == S::Paused && vacant())) return true;
@@ -1218,9 +1222,9 @@ public:
     if(phase_.state() == S::Closed || phase_.state() == S::Closing) return;
     move<E::Close>();
     if(checking_) {
-      uv_close(interop::uv_handle(&path_check_),[](uv_handle_t* handle){
-        auto* self=static_cast<LocalFramedSocket*>(handle->data);
-        self->checking_=false;
+      uv_close(interop::uv_handle(&path_check_), [](uv_handle_t* handle) {
+        auto* self = static_cast<LocalFramedSocket*>(handle->data);
+        self->checking_ = false;
         self->notify_close();
       });
     }
@@ -1330,13 +1334,11 @@ public:
     return transport_.control_cards() ? ChannelCapabilities::interaction | control_cards : ChannelCapabilities::interaction;
   }
   bool ready() const noexcept { return transport_.ready(); }
-  bool failed() const noexcept {return transport_.failed();}
+  bool failed() const noexcept { return transport_.failed(); }
   IngressFence fence(bool pause) noexcept { return transport_.fence(pause); }
   bool reserved() const noexcept { return transport_.reserved(); }
   std::size_t buffered_messages() const noexcept { return transport_.buffered_messages(); }
-  void interject(InterjectionBatch* batch,std::size_t credits) noexcept {
-    transport_.interject(batch,credits);
-  }
+  void interject(InterjectionBatch* batch, std::size_t credits) noexcept { transport_.interject(batch, credits); }
   LocalSocketInput take() noexcept {
     return std::visit(
         [](auto value) -> LocalSocketInput {
@@ -1441,6 +1443,12 @@ class LocalHumanSocket::Impl {
     };
     std::optional<Binding> declaration;
     std::uint64_t route_slot = 0;
+    struct Opening {
+      port::Owner<HumanPhysicalTransport> transport;
+      std::optional<bool> receipt;
+    };
+    std::optional<Opening> opening;
+    std::string diagnostic;
     bool isolated = false; // physical generation remains attached for explicit reload
     Slot(port::Owner<HumanPhysicalTransport> value, std::string channel_kind) : transport(transfer::move(value)), kind(transfer::move(channel_kind)) {}
     [[nodiscard]] channel::HubReceipt lifecycle(Directory::ro_type directory) const noexcept { return hub.lifecycle(transfer::move(directory)); }
@@ -1493,90 +1501,11 @@ class LocalHumanSocket::Impl {
     PluginChangeDone finish;
     bool reconnect, unloaded;
     bool single = false, enabling = false;
+    std::size_t next{};
     std::string failure{};
+    bool waiting{};
   };
   std::optional<ProviderChange> changing_;
-  // Recovery is scoped to the physical provider, including all its endpoints.
-  // Reuse the verified plugin retry budget. A successful process handshake
-  // alone does not make a channel ready.
-  struct Recovery {
-    config::plugin_service::Lifetime life;
-    std::uint64_t due{}, attempts{};
-    std::string diagnostic;
-  };
-  std::map<std::string, Recovery> recovery_;
-  uv_timer_t* retry_timer_{};
-  void arm_recovery() {
-    std::uint64_t due = UINT64_MAX;
-    for(auto i = recovery_.begin(); i != recovery_.end(); ++i)
-      if(i->second.due) due = std::min(due, i->second.due);
-    if(due == UINT64_MAX) return;
-    if(!retry_timer_) {
-      auto timer = std::make_unique<uv_timer_t>();
-      if(uv_timer_init(loop_, timer.get())) {
-        std::fputs("channel recovery timer unavailable\n", stderr);
-        return;
-      }
-      retry_timer_ = timer.release();
-      uv_handle_set_data(interop::uv_handle(retry_timer_), this);
-    }
-    auto now = uv_now(loop_);
-    if(uv_timer_start(
-           retry_timer_,
-           [](uv_timer_t* t) {
-             auto* self = static_cast<Impl*>(t->data);
-             if(self->close_wake_) self->close_wake_();
-           },
-           due > now ? due - now : 1, 0))
-      std::fputs("channel recovery scheduling failed\n", stderr);
-  }
-  void lost(std::string id) {
-    namespace svc = config::plugin_service;
-    if(!close_wake_ || cleanup_failed_.contains(id)) return;
-    auto* entry = &recovery_[id];
-    auto* life = &entry->life;
-    auto now = uv_now(loop_);
-    if(life->state() == svc::S::Dormant) {
-      auto initial = life->launch();
-      if(life->authenticated(initial.generation, now).action != svc::Action::available) return;
-    }
-    if(life->state() != svc::S::Ready && life->state() != svc::S::Starting) return;
-    auto step = life->exited(life->generation(), now);
-    if(step.delay_ms == 1000) entry->attempts = 0;
-    if(entry->diagnostic.empty()) entry->diagnostic.assign("physical receipt failure");
-    entry->due = step.action == svc::Action::delay ? now + step.delay_ms : 0;
-    stdio::line(stderr, {"channel recovery provider=", id.c_str(), " generation=", std::to_string(step.generation),
-                         entry->due ? " retry_ms=" : " exhausted=", std::to_string(step.delay_ms)});
-    arm_recovery();
-  }
-  void recover_due() {
-    namespace svc = config::plugin_service;
-    auto now = uv_now(loop_);
-    for(auto i = recovery_.begin(); i != recovery_.end(); ++i) {
-      auto* entry = &i->second;
-      if(!entry->due || entry->due > now) continue;
-      auto id = i->first;
-      entry->due = 0;
-      auto step = entry->life.retry(entry->life.generation(), now);
-      if(step.action != svc::Action::spawn) {
-        std::fputs("channel recovery retry refused\n", stderr);
-        continue;
-      }
-      ++entry->attempts;
-      change_provider(id, ToolPluginAction::reload, [this, id, gen = step.generation](ToolPluginReceipt result) {
-        auto current = recovery_.find(id);
-        if(current == recovery_.end() || current->second.life.generation() != gen) return;
-        if(!result.ok || !result.attached) {
-          stdio::line(stderr, {"channel recovery failed provider=", id.c_str(), " reason=", result.diagnostic.c_str()});
-          current->second.diagnostic.assign(result.diagnostic);
-          lost(id);
-        } else if(current->second.life.authenticated(gen, uv_now(loop_)).action == svc::Action::available)
-          stdio::line(stderr, {"channel restored provider=", id.c_str(), " revision=", std::to_string(result.generation)});
-      });
-      break;
-    }
-    arm_recovery();
-  }
   std::map<std::string, std::uint64_t> revisions_;
   std::set<std::string> cleanup_failed_, inactive_providers_;
   std::function<void()> close_wake_;
@@ -1593,8 +1522,9 @@ class LocalHumanSocket::Impl {
   }
   [[nodiscard]] bool admitted() const noexcept {
     return on_owner() && !factory_retired_ && !transport_fault_ && !slots_.empty() &&
-           read_range::all(slots_.begin(), slots_.end(),
-                           [this](auto const* slot) { return !(*slot)->transport || (*slot)->admitted(directory_.borrow_ro()); }) &&
+           read_range::all(
+               slots_.begin(), slots_.end(),
+               [this](auto const* slot) { return !(*slot)->transport || (*slot)->transport->close_started() || (*slot)->admitted(directory_.borrow_ro()); }) &&
            read_range::all(sinks_.begin(), sinks_.end(), [this](auto const* sink) { return (*sink)->settled(directory_.borrow_ro()); });
   }
   [[nodiscard]] Slot* select(HumanReplyRoute route) const noexcept {
@@ -1626,32 +1556,8 @@ class LocalHumanSocket::Impl {
     return read_range::any(slots_.begin(), slots_.end(), [this](auto const* peer) {
       return (*peer)->socket_reader && (*peer)->transport && (*peer)->admitted(directory_.borrow_ro()) &&
              (!(*peer)->declaration || ((*peer)->declaration->accepts && !(*peer)->declaration->detached &&
-             std::get<channel::LocalSocketDeclaration>((*peer)->declaration->source).recovery()));
+                                        std::get<channel::LocalSocketDeclaration>((*peer)->declaration->source).recovery()));
     });
-  }
-  // Refused opens have not published a route. Retain the logical endpoint only
-  // when its transport has actually joined and local control remains available.
-  bool defer_open(std::string id, LocalHubFailure failure) {
-    if(failure.stage != LocalHubStage::transport_setup || failure.hub || failure.compensation || !close_wake_ || !has_recovery_socket()) return false;
-    auto* factory = &external_factory_->port;
-    auto generation = (*factory)->generation(id);
-    if(!generation) return false;
-    auto* slot = slots_.back().get();
-    slot->transport->begin_close();
-    auto joined = slot->transport->finish_close();
-    if(!joined || !*joined || slot->hub.detach(&directory_, true)) return false;
-    slot->transport.reset();
-    slot->isolated = true;
-    auto shared = read_range::any(slots_.begin(), slots_.end(), [provider = std::string_view(id)](auto const* member) {
-      return (*member)->transport && (*member)->declaration && (*member)->declaration->provider == provider;
-    });
-    if(!shared) {
-      if((*factory)->release(id, transfer::move(generation).value()) != ChannelRelease::released) return false;
-      inactive_providers_.insert(id);
-    }
-    recovery_[id].diagnostic.assign("physical startup refused");
-    lost(transfer::move(id));
-    return true;
   }
   [[nodiscard]] std::optional<LocalHubFailure> add_socket(std::string root, std::optional<channel::LocalSocketDeclaration> configured) {
     auto binding = configured ? std::optional<std::string>(configured->binding) : std::nullopt;
@@ -1734,7 +1640,13 @@ public:
     for(auto value : transfer::Drain{transfer::move(external)}) {
       channel::HubIdentity identity{value.endpoint, value.provider, value.kind, {}};
       if(!value.enabled) inactive_providers_.insert(value.provider);
-      if(!value.opens() || recovery_.contains(value.provider)) {
+      auto rejected = external_factory_->refused.find(value.provider);
+      if(rejected != external_factory_->refused.end()) {
+        if(!has_recovery_socket()) return LocalHubFailure{LocalHubStage::transport_setup, C::unavailable};
+        if(inactive_providers_.insert(value.provider).second)
+          stdio::line(stderr, {"channel provider ", value.provider.c_str(), " unavailable: ", rejected->second.c_str()});
+      }
+      if(!value.opens() || rejected != external_factory_->refused.end() || (has_recovery_socket() && close_wake_)) {
         // Retain the configured hub identity without constructing a physical provider.
         auto slot = std::make_unique<Slot>(nullptr, identity.kind);
         slot->route_slot = slots_.size();
@@ -1743,12 +1655,17 @@ public:
         auto* hub = &slots_.back()->hub;
         if(auto fault = hub->begin(&directory_, transfer::move(identity), true)) return fault;
         if(auto fault = hub->detach(&directory_, true)) return fault;
+        auto* inserted = slots_.back().get();
+        if(rejected == external_factory_->refused.end() && std::get<channel::ExternalChannelDeclaration>(inserted->declaration->source).opens()) {
+          auto transport = external_factory_->port->create(loop_, std::get<channel::ExternalChannelDeclaration>(inserted->declaration->source),
+                                                           inserted->route_slot << human_scope_bits);
+          stdio::line(stderr, {"channel endpoint=", inserted->declaration->endpoint.c_str(), " pending"});
+          launch(inserted, transfer::move(transport));
+        }
         continue;
       }
       auto transport = external_factory_->port->create(loop_, value, std::uint64_t(slots_.size()) << human_scope_bits);
-      if(auto failure = add(root, transfer::move(identity), {}, transfer::move(transport))) {
-        if(!defer_open(value.provider, *failure)) return failure;
-      }
+      if(auto failure = add(root, transfer::move(identity), {}, transfer::move(transport))) { return failure; }
       slots_.back()->declaration.emplace(transfer::move(value));
     }
     next_route_slot_ = slots_.size();
@@ -1763,10 +1680,10 @@ public:
            (!reserved() && read_range::any(slots_.begin(), slots_.end(), [](auto const* slot) { return (*slot)->transport && (*slot)->transport->ready(); }));
   }
   bool isolate(Slot* slot) {
-    if(slot->socket_reader || !has_recovery_socket() || slot->transport->fence(true)!=IngressFence::ready) return false;
-    slot->isolated=true;
-    if(slot->declaration) lost(slot->declaration->provider);
-    stdio::line(stderr, {"native channel isolated kind=",slot->kind.c_str()," reason=receipt_failure; reload provider"});
+    if(slot->socket_reader || !has_recovery_socket() || slot->transport->fence(true) != IngressFence::ready) return false;
+    slot->isolated = true;
+    slot->diagnostic.assign("Channel disconnected. Inspect the provider and reload it.");
+    stdio::line(stderr, {"native channel isolated kind=", slot->kind.c_str(), " reason=receipt_failure; reload provider"});
     return true;
   }
   [[nodiscard]] LocalSocketInput take() {
@@ -1903,13 +1820,70 @@ public:
     external.detached = false;
     return {external_factory_->port->create(loop_, transfer::move(external), prefix << human_scope_bits), {}, {}};
   }
+  void launch(Slot* slot, port::Owner<HumanPhysicalTransport> transport) {
+    auto* request = &slot->opening.emplace(Slot::Opening{transfer::move(transport), {}});
+    if(request->transport) {
+      request->transport->close_wakeup(close_wake_);
+      if(request->transport->prepare(provider_root_, OpeningDone{ff_static::bind_once(
+                                                         [wake = close_wake_](auto out, bool ok) {
+                                                           out->emplace(ok);
+                                                           if(wake) wake();
+                                                         },
+                                                         lease::access::make_rw(request->receipt))}))
+        return;
+    }
+    request->receipt.emplace(bool(request->transport));
+    if(close_wake_) close_wake_();
+  }
+  bool opening(std::string_view id) const {
+    return read_range::any(slots_.begin(), slots_.end(), [id](auto const* slot) { return (*slot)->opening && (*slot)->declaration->provider == id; });
+  }
+  void join_openings(bool shutdown) {
+    for(auto it = slots_.begin(); it != slots_.end(); ++it) {
+      auto* slot = it->get();
+      if(!slot->opening || !slot->opening->receipt) continue;
+      auto* request = &*slot->opening;
+      auto const* id = &slot->declaration->provider;
+      bool changing = changing_ && changing_->id == *id;
+      if(!request->transport || !*request->receipt || shutdown || request->transport->close_started()) {
+        if(request->transport) {
+          request->transport->begin_close();
+          auto closed = request->transport->finish_close();
+          if(!closed) continue;
+          if(!*closed) stdio::line(stderr, {"channel open cleanup refused provider=", id->c_str()});
+        }
+        slot->opening.reset();
+        slot->isolated = true;
+        slot->diagnostic.assign("Channel startup refused. Inspect and reload the provider.");
+        stdio::line(stderr, {"channel endpoint=", slot->declaration->endpoint.c_str(), " startup refused"});
+        if(changing) changing_->failure.assign("Channel provider startup failed");
+        continue;
+      }
+      auto* candidate = &request->transport;
+      if(!(*candidate)->start(provider_root_, {}) || slot->hub.reconnect(&directory_) || slot->hub.publish(&directory_, !(*candidate)->output_pending())) {
+        request->receipt.emplace(false);
+        (*candidate)->begin_close();
+        continue;
+      }
+      lease::access::make_rw(slot->transport).assign(std::exchange(request->transport, {}));
+      slot->opening.reset();
+      slot->diagnostic.clear();
+      slot->isolated = false;
+      stdio::line(stderr, {"channel endpoint=", slot->declaration->endpoint.c_str(), " registered"});
+    }
+  }
   void mount_provider() {
     auto* change = &*changing_;
-    for(auto index : change->members) {
-      auto* slot = slots_[index].get();
+    while(change->next < change->members.size()) {
+      auto* slot = slots_[change->members[change->next++]].get();
       if(!change->single && (slot->declaration->detached || !slot->declaration->accepts)) continue;
       auto prefix = next_route_slot_++;
       auto candidate = prepare_transport(slot, prefix, change->enabling);
+      if(!candidate.reader && candidate.transport) {
+        slot->route_slot = prefix;
+        launch(slot, std::exchange(candidate.transport, {}));
+        return;
+      }
       if(!candidate.transport || slot->hub.reconnect(&directory_)) {
         change->failure.assign("Channel provider mount refused");
         break;
@@ -1940,24 +1914,34 @@ public:
     // Allocation or setup may fail before a single libuv handle exists.
     if(close_wake_) close_wake_();
   }
-  bool poll_provider_change() {
+  void poll_provider_change() {
+    bool mounting = changing_ && opening(changing_->id);
+    join_openings(false);
+    if(mounting) {
+      if(!opening(changing_->id)) {
+        if(!changing_->failure.empty()) {
+          withdraw_provider();
+          if(close_wake_) close_wake_();
+        } else mount_provider();
+      }
+      return;
+    }
     if(!changing_ && !factory_retired_) {
       // A turn can be generating for minutes and take() runs only at idle.
       // Observe a dead device even while its opening reply is outstanding.
-      for(auto it=slots_.begin();it!=slots_.end();++it) {
-        auto* slot=it->get();
+      for(auto it = slots_.begin(); it != slots_.end(); ++it) {
+        auto* slot = it->get();
         if(!slot->transport || slot->isolated || slot->socket_reader || slot->transport->close_started()) continue;
-        if(slot->transport->failed() && !isolate(slot)) transport_fault(slot,"isolation_refused");
+        if(slot->transport->failed() && !isolate(slot)) transport_fault(slot, "isolation_refused");
       }
-      recover_due();
     }
-    if(!changing_) return true;
+    if(!changing_ || changing_->waiting) return;
     auto* change = &*changing_;
     for(auto index : change->members) {
       auto* slot = slots_[index].get();
       if(!slot->transport) continue;
       auto result = slot->transport->finish_close();
-      if(!result) return false;
+      if(!result) return;
       if(slot->hub.detach(&directory_, *result && slot->credits.empty())) cleanup_failed_.insert(change->id);
       slot->socket_reader.reset();
       slot->transport.reset();
@@ -1965,17 +1949,70 @@ public:
     auto* factory = &external_factory_->port;
     // A single transport never owns the provider generation, even if it was the last one.
     auto generation = change->single ? std::optional<ChannelGeneration>{} : (*factory)->generation(change->id);
-    if(!cleanup_failed_.contains(change->id) && generation && (*factory)->release(change->id, *generation) != ChannelRelease::released)
-      cleanup_failed_.insert(change->id);
+    if(!cleanup_failed_.contains(change->id) && generation) {
+      change->waiting = true;
+      (*factory)->release_async(loop_, change->id, *generation, Released{[this](ChannelRelease result) {
+                                  changing_->waiting = false;
+                                  if(result != ChannelRelease::released) cleanup_failed_.insert(changing_->id);
+                                  after_release();
+                                }});
+    } else after_release();
+  }
+  void after_release() {
+    auto* change = &*changing_;
     if(cleanup_failed_.contains(change->id)) complete_provider(false, "Channel cleanup failed; reconciliation required");
     else if(!change->failure.empty()) complete_provider(false, std::exchange(change->failure, {}));
     else if(change->reconnect) mount_provider();
     else complete_provider(false, {});
-    return !changing_;
   }
   bool refresh_menu(channel::CommandMenu menu) noexcept {
     if(!on_owner() || changing_) return false;
     return !external_factory_ || !external_factory_->port || external_factory_->port->refresh_menu(transfer::move(menu));
+  }
+  std::optional<std::string> refuse_registration(std::vector<std::unique_ptr<Slot>> group) {
+    bool clean = true;
+    for(auto it = group.begin(); it != group.end(); ++it) {
+      (*it)->begin_cleanup(&directory_);
+      if((*it)->poll_cleanup(&directory_).failure) clean = false;
+    }
+    if(!clean) return "Channel admission cleanup failed";
+    return "Channel admission refused. Check endpoint identities and provider configuration.";
+  }
+  // Reserve detached pins as a group. No factory opens, publishes, or
+  // accepts input until the ordinary provider transition runs.
+  std::optional<std::string> admit_provider(ChannelAdmission candidate) {
+    if(!on_owner() || !admitted() || changing_ || !external_factory_ || !external_factory_->port || !external_factory_->validate || candidate.kinds.empty() ||
+       candidate.endpoints.empty())
+      return "Channel registration unavailable";
+    auto const id = candidate.kinds.front().provider;
+    if(slots_.size() + sinks_.size() + candidate.endpoints.size() > channel::max_local_endpoints || cleanup_failed_.contains(id))
+      return "Channel capacity or cleanup prevents registration";
+    for(auto kind = candidate.kinds.cbegin(); kind != candidate.kinds.cend(); ++kind) {
+      if(kind->provider != id || channel::reserved_channel_kind(kind->kind) ||
+         read_range::any(external_factory_->kinds.cbegin(), external_factory_->kinds.cend(),
+                         [kind](auto const* it) { return it->provider == kind->provider || it->kind == kind->kind; }))
+        return "Channel registration conflicts with a live provider";
+    }
+    std::vector<std::unique_ptr<Slot>> pending;
+    for(auto value : transfer::Drain{std::exchange(candidate.endpoints, {})}) {
+      auto kind = std::ranges::find(candidate.kinds, value.kind, &channel::ExternalChannelKind::kind);
+      if(!value.enabled || value.provider != id || kind == candidate.kinds.end() || kind->version != value.version)
+        return refuse_registration(transfer::move(pending));
+      channel::HubIdentity identity{value.endpoint, value.provider, value.kind, {}};
+      auto slot = std::make_unique<Slot>(nullptr, identity.kind);
+      slot->declaration.emplace(transfer::move(value));
+      if(slot->hub.begin(&directory_, transfer::move(identity), true)) {
+        if(slot->hub.endpoint()) pending.push_back(transfer::move(slot));
+        return refuse_registration(transfer::move(pending));
+      }
+      pending.push_back(transfer::move(slot));
+      if(pending.back()->hub.detach(&directory_, true)) return refuse_registration(transfer::move(pending));
+    }
+    if(!external_factory_->port->admit(candidate.kinds)) return refuse_registration(transfer::move(pending));
+    for(auto kind : transfer::Drain{std::exchange(candidate.kinds, {})}) external_factory_->kinds.push_back(transfer::move(kind));
+    for(auto slot : transfer::Drain{transfer::move(pending)}) slots_.push_back(transfer::move(slot));
+    inactive_providers_.insert(id);
+    return {};
   }
   void change_provider(std::string id, ToolPluginAction action, PluginChangeDone done) {
     if(!done) return;
@@ -2066,6 +2103,7 @@ public:
     auto refuse = [done = &done, active, revision, accepts = declaration->accepts](std::string why) {
       (*done)({false, false, false, active, revision, transfer::move(why), accepts});
     };
+    if(slot->opening) return refuse("Channel endpoint still starting");
     if(inactive_providers_.contains(id) || cleanup_failed_.contains(id)) return refuse("Channel provider unavailable");
     const auto index = std::size_t(it - slots_.begin());
     if(action == A::enable || action == A::disable) {
@@ -2076,8 +2114,17 @@ public:
              return other->get() != it->get() && (*other)->transport && (!(*other)->declaration || (*other)->declaration->accepts);
            }))
           return refuse("Cannot disable the last human channel");
-        if(!slot->credits.empty() || slot->transport->fence(!enable) != IngressFence::ready)
-          return refuse("Channel endpoint could not change ingress acceptance");
+        if(!slot->credits.empty()) return refuse("Channel endpoint could not change ingress acceptance");
+        changing_.emplace(ProviderChange{id, {index}, transfer::move(done), false, false, true, enable});
+        changing_->waiting = true;
+        return slot->transport->request_fence(!enable, FenceDone{[this, revision, index, enable](IngressFence outcome) {
+          auto change = std::exchange(changing_, {}).value();
+          auto* endpoint = &*slots_[index]->declaration;
+          if(outcome != IngressFence::ready)
+            return change.finish({false, false, false, true, revision, "Channel endpoint could not change ingress acceptance", endpoint->accepts});
+          endpoint->accepts = enable;
+          change.finish({true, true, false, true, revision, {}, enable});
+        }});
       }
       if(!active && enable && !declaration->detached)
         return change_members(transfer::move(id), A::enable, transfer::move(done), {index}, revision, false, true);
@@ -2090,7 +2137,7 @@ public:
       declaration->detached = true;
       return done({true, changed, false, false, revision, {}, declaration->accepts});
     }
-    if(active && action == A::attach) return done({true, false, false, true, revision, {}, declaration->accepts});
+    if(active && !slot->isolated && action == A::attach) return done({true, false, false, true, revision, {}, declaration->accepts});
     change_members(transfer::move(id), action, transfer::move(done), {index}, revision, active, true);
   }
   void change_members(std::string id, ToolPluginAction action, PluginChangeDone done, std::vector<std::size_t> members, std::uint64_t revision, bool active,
@@ -2099,11 +2146,26 @@ public:
     if(cleanup_failed_.contains(id)) return refuse("Channel cleanup requires reconciliation");
     if(!single && (action == ToolPluginAction::disable || action == ToolPluginAction::enable))
       return refuse("Channel startup preferences require a separate configuration transaction");
-    if((active && action == ToolPluginAction::attach) || (!active && action == ToolPluginAction::detach))
+    bool failed = false;
+    for(auto index : members) {
+      if(slots_[index]->opening) return refuse("Channel provider still starting");
+      if(slots_[index]->isolated) failed = true;
+    }
+    if((active && !failed && action == ToolPluginAction::attach) || (!active && action == ToolPluginAction::detach))
       return done({true, false, false, active, revision, {}});
-    auto attempt = recovery_.find(id);
-    if(attempt != recovery_.end() && attempt->second.life.state() != config::plugin_service::S::Starting) recovery_.erase(attempt);
     bool reconnect = action != ToolPluginAction::detach;
+    // Check a new declaration before fencing the current transport. A
+    // malformed installation must not withdraw an operational generation.
+    if(reconnect && external_factory_ && external_factory_->validate) {
+      for(auto index : members) {
+        auto const* slot = slots_[index].get();
+        if(!slot->declaration || slot->kind == "socket") continue;
+        auto const* kinds = &external_factory_->kinds;
+        auto kind = std::ranges::find(*kinds, slot->kind, &channel::ExternalChannelKind::kind);
+        if(kind == kinds->end() || kind->provider != id) return refuse("Channel declaration unavailable");
+        if(auto error = external_factory_->validate(*kind)) return refuse(*transfer::move(error));
+      }
+    }
     if(reconnect && next_route_slot_ + members.size() > (std::uint64_t{1} << (64 - human_scope_bits))) return refuse("Channel route namespace exhausted");
     if(active) {
       if(!read_range::any(slots_.begin(), slots_.end(),
@@ -2113,48 +2175,61 @@ public:
                                     ((*slot)->declaration->accepts && ((*slot)->declaration->provider != id || (single && slot->get() != target))));
                           }))
         return refuse("Cannot withdraw the last human channel");
-      for(std::size_t n = 0; n < members.size(); ++n) {
-        auto* slot = slots_[members[n]].get();
-        if(!slot->transport || !slot->declaration->accepts) continue;
-        auto fence = slot->credits.empty() ? slot->transport->fence(true) : IngressFence::busy;
-        if(fence == IngressFence::ready) continue;
-        bool resumed = true;
-        while(n) {
-          auto* prior = slots_[members[--n]].get();
-          if(prior->transport && prior->declaration->accepts && prior->transport->fence(false) != IngressFence::ready) resumed = false;
-        }
-        if(!resumed) {
-          cleanup_failed_.insert(id);
-          return refuse("Channel ingress resume failed");
-        }
-        return refuse(fence == IngressFence::busy          ? "Channel provider busy with an active route or pending receipt"
-                      : fence == IngressFence::unsupported ? "Channel provider cannot fence ingress"
-                                                           : "Channel ingress fence failed");
-      }
     }
     changing_.emplace(
         ProviderChange{transfer::move(id), transfer::move(members), transfer::move(done), reconnect, active, single, action == ToolPluginAction::enable});
-    if(active) {
-      withdraw_provider();
-      if(close_wake_) close_wake_();
-    } else mount_provider();
+    if(!active) return mount_provider();
+    changing_->waiting = true;
+    fence_members(0, IngressFence::ready);
+  }
+  // Only this provider is reserved. Advance from its receipt, allowing
+  // unrelated ingress (especially the recovery socket) to keep running.
+  void fence_members(std::size_t n, IngressFence outcome) {
+    if(outcome != IngressFence::ready) return resume_members(n - 1, outcome, true);
+    while(n < changing_->members.size()) {
+      auto* slot = slots_[changing_->members[n]].get();
+      if(!slot->transport || !slot->declaration->accepts) {
+        ++n;
+        continue;
+      }
+      if(!slot->credits.empty()) return resume_members(n, IngressFence::busy, true);
+      return slot->transport->request_fence(true, FenceDone{[this, n](IngressFence result) { fence_members(n + 1, result); }});
+    }
+    changing_->waiting = false;
+    withdraw_provider();
+    if(close_wake_) close_wake_();
+  }
+  void resume_members(std::size_t count, IngressFence outcome, bool ok) {
+    while(count) {
+      auto* slot = slots_[changing_->members[--count]].get();
+      if(!slot->transport || !slot->declaration->accepts) continue;
+      return slot->transport->request_fence(
+          false, FenceDone{[this, count, outcome, ok](IngressFence result) { resume_members(count, outcome, ok && result == IngressFence::ready); }});
+    }
+    auto change = std::exchange(changing_, {}).value();
+    if(!ok) cleanup_failed_.insert(change.id);
+    auto message = !ok                                    ? "Channel ingress resume failed"
+                   : outcome == IngressFence::busy        ? "Channel provider busy with an active route or pending receipt"
+                   : outcome == IngressFence::unsupported ? "Channel provider cannot fence ingress"
+                                                          : "Channel ingress fence failed";
+    change.finish({false, false, false, true, revisions_.at(change.id), message});
   }
   [[nodiscard]] LocalHubCloseReceipt begin_cleanup() {
-    if(retry_timer_) {
-      uv_handle_set_data(interop::uv_handle(retry_timer_), retry_timer_);
-      uv_close(interop::uv_handle(std::exchange(retry_timer_, nullptr)),
-               [](uv_handle_t* h) { std::unique_ptr<uv_timer_t> timer(static_cast<uv_timer_t*>(uv_handle_get_data(h))); });
-    }
-    recovery_.clear();
     if(!on_owner()) return {true, LocalHubFailure{LocalHubStage::withdraw, C::foreign_owner}};
     if(factory_retired_) return *factory_retired_;
-    for(auto slot = slots_.begin(); slot != slots_.end(); ++slot) (*slot)->begin_cleanup(&directory_);
+    for(auto slot = slots_.begin(); slot != slots_.end(); ++slot) {
+      auto* pending = &(*slot)->opening;
+      if(*pending && !(*pending)->receipt && (*pending)->transport) (*pending)->transport->cancel_open();
+      (*slot)->begin_cleanup(&directory_);
+    }
     for(auto sink = sinks_.begin(); sink != sinks_.end(); ++sink) (void)(*sink)->close(&directory_);
     return poll_cleanup();
   }
   [[nodiscard]] LocalHubCloseReceipt poll_cleanup() {
     if(!on_owner()) return {true, LocalHubFailure{LocalHubStage::withdraw, C::foreign_owner}};
     if(factory_retired_) return *factory_retired_;
+    join_openings(true);
+    if(read_range::any(slots_.begin(), slots_.end(), [](auto const* slot) { return bool((*slot)->opening); })) return {};
     LocalHubCloseReceipt result{true, transport_fault_ ? std::optional<LocalHubFailure>{LocalHubFailure{LocalHubStage::transport_cleanup, C::invalid_snapshot}}
                                                        : std::nullopt};
     for(auto sink = sinks_.begin(); sink != sinks_.end(); ++sink) {
@@ -2226,6 +2301,20 @@ channel::HubDirectoryView LocalHumanSocket::hub_view() const {
   if(!impl_->on_owner()) return {channel::HubCode::foreign_owner};
   return impl_->directory_.borrow_ro()->list(true);
 }
+std::optional<ToolPluginReceipt> LocalHumanSocket::initial_provider(std::string id) const {
+  if(!impl_->on_owner() || impl_->factory_retired_) return {};
+  // One published endpoint proves the physical generation is ready.
+  // A slow or refused sibling cannot veto that receipt.
+  bool starting = false;
+  for(auto it = impl_->slots_.cbegin(); it != impl_->slots_.cend(); ++it) {
+    auto const* slot = it->get();
+    if(!slot->declaration || slot->declaration->provider != id) continue;
+    if(slot->transport && !slot->isolated && !slot->transport->close_started()) return ToolPluginReceipt{true, false, false, true, 1, {}};
+    if(slot->opening) starting = true;
+  }
+  if(starting) return {};
+  return ToolPluginReceipt{false, false, false, false, 1, "No active channel endpoint. Inspect and attach the provider."};
+}
 channel::HubObservation LocalHumanSocket::channel_inventory(std::string detail) const {
   using C = channel::HubCode;
   if(!impl_->on_owner()) return {C::foreign_owner};
@@ -2236,15 +2325,16 @@ channel::HubObservation LocalHumanSocket::channel_inventory(std::string detail) 
   for(auto row = view.rows.begin(); row != view.rows.end(); ++row) {
     const auto state = row->lifecycle.value;
     auto* id = &row->identity;
-    auto recovery = impl_->recovery_.find(id->provider);
-    if(!detail.empty() && (id->endpoint != detail || (!state.published && recovery == impl_->recovery_.end()))) continue;
+    auto slot =
+        read_range::first(impl_->slots_.begin(), impl_->slots_.end(), [id](auto const* candidate) { return (*candidate)->hub.endpoint() == id->endpoint; });
+    bool faulted = slot != impl_->slots_.end() && !(*slot)->diagnostic.empty();
+    bool preparing = slot != impl_->slots_.end() && (*slot)->opening.has_value();
+    if(!detail.empty() && (id->endpoint != detail || (!state.published && !faulted && !preparing))) continue;
     if(row->lifecycle.code != C::ok) return {row->lifecycle.code};
     if(row->lifecycle.ticket) return {C::busy};
     bool attached = state.transport && state.state == channel::HubState::Attached;
     channel::EndpointObservation item{id->endpoint, id->provider, id->kind, attached, state.published};
 
-    auto slot =
-        read_range::first(impl_->slots_.begin(), impl_->slots_.end(), [id](auto const* candidate) { return (*candidate)->hub.endpoint() == id->endpoint; });
     auto* sink = impl_->passive(id->endpoint);
     if(sink) {
       if(id->kind != sink->device.kind || id->provider != sink->device.provider) return {C::stale};
@@ -2262,14 +2352,13 @@ channel::HubObservation LocalHumanSocket::channel_inventory(std::string detail) 
       item.accepts = !(*slot)->isolated && (!(*slot)->declaration || (*slot)->declaration->accepts);
       item.has_destination = item.accepts && (*slot)->transport->task_default().has_value();
     }
-    if(!detail.empty()) {
+    if(!detail.empty() || faulted || preparing) {
       item.details.emplace(channel::EndpointDetails{state, row->lifecycle.epoch, {}, !row->diagnostic.empty()});
-      if(recovery != impl_->recovery_.end()) {
+      if(preparing) item.details->recovery_error.assign("Channel starting. Wait for the endpoint registration receipt.");
+      else if(faulted) {
         auto* info = &item.details.value();
-        info->attempts = recovery->second.attempts;
-        info->recovery_error.assign(recovery->second.diagnostic);
-        info->isolated = recovery->second.life.state() != config::plugin_service::S::Ready;
-        info->exhausted = recovery->second.life.state() == config::plugin_service::S::Failed;
+        info->recovery_error.assign((*slot)->diagnostic);
+        info->isolated = true;
       }
       if(sink) item.details->passive.emplace(channel::PassiveObservation{sink->device.binding, sink->device.delivery_mode});
       else if(id->kind == "socket") {
@@ -2293,31 +2382,31 @@ std::size_t LocalHumanSocket::buffered_messages() const {
 std::vector<LocalDeliveryAdmission> LocalHumanSocket::interject(HumanReplyRoute route, InterjectionAccess port) {
   auto* slot = impl_->select(route);
   if(!slot || !slot->transport || slot->isolated) return {};
-  InterjectionBatch batch{route,port->expected(),history::human_text_limit};
+  InterjectionBatch batch{route, port->expected(), history::human_text_limit};
   std::vector<InputAdmission> admissions;
   // One bounded Hub pass. Each provider contributes its eligible FIFO
   // prefix in the same order as ordinary admission. Reserve a final reply.
-  for(std::size_t n=0;n<impl_->slots_.size() && batch.keys.size()<64;++n) {
-    auto* source=impl_->slots_[(impl_->cursor_+n)%impl_->slots_.size()].get();
-    if(!source->transport || source->isolated || source->credits.size()>=63 || !source->admitted(impl_->directory_.borrow_ro())) continue;
+  for(std::size_t n = 0; n < impl_->slots_.size() && batch.keys.size() < 64; ++n) {
+    auto* source = impl_->slots_[(impl_->cursor_ + n) % impl_->slots_.size()].get();
+    if(!source->transport || source->isolated || source->credits.size() >= 63 || !source->admitted(impl_->directory_.borrow_ro())) continue;
     auto first = batch.keys.size();
-    source->transport->interject(&batch,63-source->credits.size());
+    source->transport->interject(&batch, 63 - source->credits.size());
     if(first == batch.keys.size() || batch.allowed.empty()) continue;
     auto endpoint = source->hub.endpoint();
     if(!endpoint) return {};
-    for(;first < batch.keys.size();++first) admissions.push_back({batch.keys[first].request,*endpoint});
+    for(; first < batch.keys.size(); ++first) admissions.push_back({batch.keys[first].request, *endpoint});
   }
-  if(batch.keys.empty() || !port->publish(std::exchange(batch.texts,{}),batch.keys)) return {};
-  for(auto commit:transfer::Drain{std::exchange(batch.commits,{})}) commit(&batch);
+  if(batch.keys.empty() || !port->publish(std::exchange(batch.texts, {}), batch.keys)) return {};
+  for(auto commit : transfer::Drain{std::exchange(batch.commits, {})}) commit(&batch);
   for(auto input : transfer::Drain{std::exchange(admissions, {})}) port->admitted(transfer::move(input));
-  for(auto result=batch.receipts.begin(); result!=batch.receipts.end(); ++result) {
-    auto* source=impl_->select(result->route);
-    if(!source || result->kind!=LocalDeliveryKind::terminal || !source->record(*result)){
-      impl_->transport_fault(source ? source:slot,"interject_admission");
-      result->code=LocalDeliveryCode::wrong_route;
+  for(auto result = batch.receipts.begin(); result != batch.receipts.end(); ++result) {
+    auto* source = impl_->select(result->route);
+    if(!source || result->kind != LocalDeliveryKind::terminal || !source->record(*result)) {
+      impl_->transport_fault(source ? source : slot, "interject_admission");
+      result->code = LocalDeliveryCode::wrong_route;
     }
   }
-  return std::exchange(batch.receipts,{});
+  return std::exchange(batch.receipts, {});
 }
 std::optional<LocalImmediateRequest> LocalHumanSocket::take_immediate(bool interrupt_allowed, bool side_allowed, HumanImmediateResolver resolver) {
   return impl_->take_immediate(interrupt_allowed, side_allowed, transfer::move(resolver));
@@ -2503,10 +2592,11 @@ std::string LocalHumanSocket::auth_fields(std::string name) const {
 void LocalHumanSocket::change_endpoint(std::string name, ToolPluginAction action, PluginChangeDone done) {
   impl_->change_endpoint(transfer::move(name), action, transfer::move(done));
 }
+std::optional<std::string> LocalHumanSocket::admit_provider(ChannelAdmission candidate) { return impl_->admit_provider(transfer::move(candidate)); }
 void LocalHumanSocket::change_provider(std::string id, ToolPluginAction action, PluginChangeDone done) {
   impl_->change_provider(transfer::move(id), action, transfer::move(done));
 }
-bool LocalHumanSocket::poll_provider_change() { return impl_->poll_provider_change(); }
+void LocalHumanSocket::poll_provider_change() { impl_->poll_provider_change(); }
 LocalHubCloseReceipt LocalHumanSocket::begin_close() noexcept { return impl_->begin_cleanup(); }
 LocalHubCloseReceipt LocalHumanSocket::poll_close() noexcept { return impl_->poll_cleanup(); }
 std::optional<LocalHubFailure> LocalHumanSocket::close() noexcept { return impl_->close(); }

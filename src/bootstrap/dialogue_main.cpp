@@ -609,8 +609,9 @@ int run_common_dialogue(std::string root, std::optional<std::string> deployment,
         return 1;
       }
     }
+    auto validate = channel_validation(root, {*installed_python, installed_paths});
     providers.emplace<InstalledComposition>(
-        InstalledComposition{transfer::move(installed_ports), transfer::move(installed_python).value(), transfer::move(source)});
+        InstalledComposition{transfer::move(installed_ports), transfer::move(installed_python).value(), transfer::move(source), transfer::move(validate)});
   }
 #else
   if(language || installed_python || !installed_paths.empty()) return 2;

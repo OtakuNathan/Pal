@@ -3,6 +3,7 @@
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "memory_proposals.hpp"
+#include "../persistence/legacy_review_source.hpp"
 #include "pal_native/json_tokens.hpp"
 #include <limits>
 #include <set>
@@ -107,6 +108,9 @@ inline std::optional<SourceRecord> source_record(std::string input) {
       auto value = parsed(member->value);
       if(!value || (member->key == "memory_refs" && !strings(&*value))) return {};
       wire_json::put(&source.policy, member->key, *transfer::move(value));
+    } else if(member->key == "workflow_id") {
+      // Only presence matters. Preserve the original member bytes for proof.
+      wire_json::put(&source.policy, member->key, true);
     } else if(member->key == "source_dependencies") {
       // Presence alone requires verification by the original producer.
       wire_json::put(&source.policy, member->key, true);
@@ -267,8 +271,8 @@ inline Reply requests_from_state(State state, std::string source_task) {
   if(task == source->end() || !proposal::truthy(&*task)) {
     if(!source_task.empty()) return malformed();
   } else if(source_task.empty() || (task->is_string() && *task != source_task)) return malformed();
-  if(auto kind = source->find("source_kind"); kind != source->end() && *kind == "bunshin" && source_task.empty())
-    return refused("Bunshin proposal has no authoritative Task binding.");
+  if(source_task.empty() && (source->contains("workflow_id") || persistence::legacy_review::task_bound(source)))
+    return refused("Workflow proposal has no authoritative Task binding.");
   std::string rows = "[";
   bool first = true;
   auto batch = state.value.at("batch_id").get<std::string>();

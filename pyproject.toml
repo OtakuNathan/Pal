@@ -80,6 +80,7 @@ where = ["python"]
 include = ["pal", "pal.*"]
 
 [tool.setuptools.package-data]
+"pal.plugins" = ["observer_v1.json"]
 "pal.execution" = ["native_direct.json", "native_core.json"]
 "pal" = ["tools_eval_v1.json"]
 "pal.shared" = ["repository_guidance.txt", "core_instruction_policy.json", "resident_repository_guidance.txt", "resident_tool_guidance.txt"]

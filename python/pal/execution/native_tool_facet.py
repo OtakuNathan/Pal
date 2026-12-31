@@ -226,7 +226,7 @@ class _RegisteredTool:
 
 TaskAttachment = tuple[str, str, str, str, str]  # path, filename, MIME, caption, content SHA-256
 TaskCardPacket = tuple[str, str]  # open/resolve projection JSON or private observation text
-TaskProposalPacket = tuple[str, str, str]  # stable batch, candidate JSON, source JSON
+TaskProposalPacket = tuple[Literal["memory_proposal"], str, str, str]  # stable batch, candidate JSON, source JSON
 TaskSelection = tuple[str, str, str | None, str, str, str]
 TaskEventPacket = tuple[str, str, str | TaskAttachment | TaskCardPacket | TaskProposalPacket, str, str, str, str]
 

@@ -2,7 +2,7 @@
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "dialogue_host.hpp"
-#include "plugin_storage.hpp"
+#include "../config/plugin_storage.hpp"
 #include "../channel/configured_local_endpoint.hpp"
 #include "configuration_directory.hpp"
 #include "../history/l3_inventory_lane.hpp"
@@ -680,7 +680,7 @@ HumanHostStartup HumanDialogueHost::Impl::Startup::prepare(std::string root, std
     impl->guard.emplace(std::get<RuntimeRootLease>(transfer::move(lease)));
   }
   if(auto migration = impl->guard->endpoint_migration_fence()) return fail(Stage::endpoint_migration, *migration);
-  auto artifact_state = plugin_storage_root(root, "artifact");
+  auto artifact_state = config::plugin_storage_root(root, "artifact");
   if(!artifact_state) return fail(Stage::database, {});
   auto db = root + "/pal.sqlite3";
   if(!std::filesystem::is_regular_file(db, ec) || ec) return fail(Stage::database, {});

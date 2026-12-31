@@ -10,28 +10,35 @@
 #include <unistd.h>
 #include <vector>
 
+namespace transfer = pal::native_v1::transfer;
 namespace b = pal::native_v1::bootstrap;
 namespace p = pal::native_v1::bootstrap::presentation;
 namespace c = pal::native_v1::channel;
 namespace m = pal::native_v1::model;
 using Json = p::Json;
 
-void check(bool ok, std::source_location where = std::source_location::current()) {
+#define check(condition) check_at((condition), std::source_location::current())
+void check_at(bool ok, std::source_location where) {
   if(!ok) {
-    std::fprintf(stderr, "fault presentation test failed at line %u\n", where.line());
+    std::fputs(("fault presentation test failed at line " + std::to_string(where.line()) + "\n").c_str(), stderr);
     std::abort();
   }
 }
 
 c::PresentationFailure failure_of(std::vector<p::DisplayEvent> events) {
-  auto frames = p::human_frames(std::move(events), p::DisplayResult::failed, {});
-  for(auto& frame : frames)
-    if(auto* failure = std::get_if<c::PresentationFailure>(&frame)) return *failure;
+  auto frames = p::human_frames(transfer::move(events), p::DisplayResult::failed, {});
+  for(auto it = frames.begin(); it != frames.end(); ++it)
+    if(auto* failure = std::get_if<c::PresentationFailure>(&*it)) {
+      c::PresentationFailure result{failure->kind, {}, {}};
+      result.diagnostic.assign(failure->diagnostic);
+      result.human.assign(failure->human);
+      return result;
+    }
   check(false);
   return {};
 }
 
-template <typename Body> std::string capture_stderr(Body&& body) {
+template <typename Body> std::string capture_stderr(Body body) {
   std::fflush(stderr);
   auto capture = std::tmpfile();
   check(capture != nullptr);
@@ -50,7 +57,7 @@ template <typename Body> std::string capture_stderr(Body&& body) {
   return result;
 }
 
-std::string human_of(const c::HumanFrame& frame) {
+std::string human_of(c::HumanFrame frame) {
   if(auto* text = std::get_if<c::ControlText>(&frame)) return text->human;
   if(auto* delta = std::get_if<c::TextDelta>(&frame)) return delta->text;
   return {};
@@ -145,14 +152,15 @@ int main() {
 
   // Overlong / surrogate bytes in candidate_diagnostic must be sanitized to valid UTF-8.
   b::DialogueCompactReport bad_utf8;
-  bad_utf8.run = "utf8-check";
+  bad_utf8.run.assign("utf8-check");
   bad_utf8.ready = true;
   bad_utf8.extent = m::Extent::submitted;
-  bad_utf8.candidate_failure = b::CompactCandidateFailure{pal::native_v1::history::checkpoint::Code::validation, std::string("bad:\xc0\x80\xed\xa0\x80ok", 11)};
+  bad_utf8.candidate_failure.emplace(
+      b::CompactCandidateFailure{pal::native_v1::history::checkpoint::Code::validation, std::string("bad:\xc0\x80\xed\xa0\x80ok", 11)});
   std::vector<p::DisplayEvent> emitted;
   check(p::present(
-            [&](p::DisplayKind kind, Json body) {
-              emitted.push_back({kind, std::move(body)});
+            [out = &emitted](p::DisplayKind kind, Json body) {
+              lease::access::make_rw(*out)->push_back({kind, transfer::move(body)});
               return true;
             },
             bad_utf8) == p::DisplayResult::more);
@@ -193,7 +201,7 @@ int main() {
   check(multi.human.find("More than one problem was reported.") != std::string::npos);
 
   Json compacted{{"event", "compacted"}, {"checkpoint", 3}, {"installed", true}, {"extent", 2}, {"ready", true}};
-  auto logged = capture_stderr([&] {
+  auto logged = capture_stderr([compact_candidate, compacted] {
     auto frames = p::human_frames({{p::DisplayKind::failure, compact_candidate}, {p::DisplayKind::control, compacted}}, p::DisplayResult::failed, {});
     check(frames.size() == 2 && human_of(frames.front()) == "Context compacted.");
   });
@@ -201,7 +209,7 @@ int main() {
   check(logged.find("\"candidate_code\":1") != std::string::npos);
   check(logged.find("\"event\":\"compacted\"") != std::string::npos);
 
-  auto quiet = capture_stderr([&] {
+  auto quiet = capture_stderr([] {
     auto frames =
         p::human_frames({{p::DisplayKind::control, Json{{"event", "models"}, {"entries", Json::array()}, {"selected", ""}}}}, p::DisplayResult::more, {});
     check(frames.size() == 2);

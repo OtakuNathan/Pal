@@ -4,6 +4,7 @@
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "dialogue_presentation.hpp"
+#include "../config/plugin_issue.hpp"
 #include "fault_text.hpp"
 #include "memory_inspection_presentation.hpp"
 #include "../identity/snapshot_json.hpp"
@@ -844,6 +845,7 @@ Json configuration_response(ConfigurationReply reply) {
       for(auto row = roster.missing.begin(); row != roster.missing.end(); ++row)
         missing.push_back({{"plugin", std::exchange(row->plugin, {})}, {"dependency", std::exchange(row->dependency, {})}});
       return Json{{"declarations", transfer::move(rows)},
+                  {"issues", plugins::issue_list(&roster.issues)},
                   {"dependency_order", std::exchange(roster.dependency_order, {})},
                   {"missing_dependencies", transfer::move(missing)},
                   {"persisted_without_manifest", transfer::move(roster).persisted_without_manifest}};

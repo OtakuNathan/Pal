@@ -15,5 +15,6 @@ struct ChannelRecovery {
 port::Owner<HumanQueuePort> channel_port(DevicePost post, LanguageRuntimeOptions runtime, std::string ticket, channel::CommandMenu menu,
                                          ChannelGeneration generation, ChannelRecovery* recovery) noexcept;
 bool channel_menu(DevicePost post, ChannelGeneration generation, channel::CommandMenu menu) noexcept;
+void request_release(uv_loop_t*, DevicePost, ChannelGeneration, ChannelRecovery*, Released) noexcept;
 ChannelRelease channel_release(DevicePost post, ChannelGeneration generation) noexcept;
 }

@@ -11,6 +11,8 @@
 #include <filesystem>
 #include "sidecar_result.hpp"
 #include "sidecar_events.hpp"
+#include "workflow_review.hpp"
+#include "../../../src/plugins/device_declaration.hpp"
 #include "sidecar_device.hpp"
 
 namespace native = pal::native_v1;
@@ -234,6 +236,24 @@ struct Fixture {
         seen();
       }});
       while(opened.value > 8) assert(uv_run(&owner.loop, UV_RUN_ONCE) || opened.value == 8);
+      // Stop between the transport failure and the next reap tick. The
+      // child may exit from EOF or be killed before seeing EOF.
+      for(bool unsettled : {false, true}) {
+        session.activate(host::Notify{[seen = opened.adjust(1)](int rc) {
+          assert(!rc);
+          seen();
+        }});
+        while(opened.value < 9) assert(uv_run(&owner.loop, UV_RUN_ONCE));
+        if(unsettled) assert(session.reserve("unresolved"));
+        session.port()->protocol_error(session.attachment());
+        assert(!session.active());
+        session.retire(host::Notify{[seen = opened.adjust(-1), unsettled](int rc) {
+          assert(rc == (unsettled ? UV_EIO : 0));
+          seen();
+        }});
+        while(opened.value > 8) assert(uv_run(&owner.loop, UV_RUN_ONCE) || opened.value == 8);
+        assert(session.dormant());
+      }
       wire_json::put(&plugin.contract["tools"][0], "description", "stale");
       host::Session stale(port, plugin);
       stale.activate(host::Notify{[seen = opened.adjust(-1)](int rc) {
@@ -347,25 +367,87 @@ void pressure() {
   uv_run(&loop, UV_RUN_DEFAULT);
   assert(!uv_loop_close(&loop));
 }
+void device_declarations() {
+  namespace p = native::config::plugins;
+  using enum native::plugins::DeviceService;
+  p::ManifestFacts manifest{p::Source::third_party, "device", "device", "1.0"};
+  auto service = [m = &manifest] { return native::plugins::device_service(lease::access::make_ro(std::as_const(*m))); };
+  assert(service() == observer);
+  manifest.requires_ports.assign({"core:control", "execution:extensions"});
+  assert(service() == replacement);
+  manifest.interfaces.assign({"observer.v1"});
+  assert(!service());
+  manifest.interfaces.assign({"execution.v1"});
+  assert(service() == replacement);
+  manifest.requires_ports.push_back("core:control");
+  assert(!service());
+  manifest.requires_ports.assign({"emotion:emotion", "channel:channel"});
+  manifest.interfaces.assign({"observer.v1"});
+  assert(!service());
+  manifest.requires_plugins.push_back("emotion");
+  assert(!service());
+  manifest.requires_ports.assign({"emotion:emotion"});
+  assert(service() == observer);
+  manifest.requires_plugins.push_back("emotion");
+  assert(!service());
+  manifest.requires_plugins.clear();
+  assert(!service());
+  manifest.requires_ports.assign({"channel:channel"});
+  assert(!service());
+  manifest.interfaces.assign({"observer.v2"});
+  manifest.requires_ports.clear();
+  assert(!service());
+  manifest.interfaces.assign({"workflows.background.v1"});
+  manifest.requires_plugins.clear();
+  manifest.requires_ports.assign({"core:control"});
+  assert(!service());
+  manifest.source = p::Source::first_party;
+  assert(service() == workflow);
+  manifest.interfaces.assign({"memory.maintenance.v1"});
+  manifest.requires_ports.assign({"l3.db:provider:db", "core:control", "memory:memory", "llm:llm"});
+  manifest.requires_plugins.assign({"db"});
+  assert(service() == maintenance);
+  manifest.requires_plugins.assign({"different"});
+  assert(!service());
+}
 void event_ownership() {
   namespace b = pal::native_v1::bootstrap;
   namespace host = b::sidecar_host;
   using J = host::Json;
   auto packet = J::array({"claim", "id", J::array({"observation", "ready"}), "", "", "", ""});
-  auto result = host::read_event(packet, false, nullptr, true);
+  auto result = host::read_event(packet, false, nullptr, host::EventWire::notice);
   auto notice = std::get<b::TaskNotice>(transfer::move(result).read);
   assert(std::get<b::TaskObservation>(notice.content).text == "ready");
   assert(notice.claim == "claim" && notice.id == "id" && notice.route.endpoint.empty());
   auto failed = [](b::TaskResponse response) { return std::get<b::TaskPoll>(response.read) == b::TaskPoll::failed; };
-  assert(failed(host::read_event(packet, false, nullptr, false)));
+  assert(failed(host::read_event(packet, false, nullptr, host::EventWire::none)));
   wire_json::put(&packet, 3u, "endpoint");
-  assert(failed(host::read_event(packet, false, nullptr, true)));
+  assert(failed(host::read_event(packet, false, nullptr, host::EventWire::notice)));
   wire_json::put(&packet, 4u, "chat");
   wire_json::put(&packet, 5u, "target");
   wire_json::put(&packet, 6u, "scope");
-  auto routed = host::read_event(packet, false, nullptr, true);
+  auto routed = host::read_event(packet, false, nullptr, host::EventWire::notice);
   auto to = std::get<b::TaskNotice>(transfer::move(routed).read);
   assert(to.route.endpoint == "endpoint" && to.route.reply_target == "target" && to.route.scope == "scope");
+  b::WorkflowReview grant{"other_workflow"};
+  J source = {{"source_kind", "other_workflow"}, {"task_id", "t"}, {"workflow_id", "w"}, {"source_dependencies", J::object()}};
+  wire_json::put(&packet, 2u, J::array({"other_workflow:42", "[]", source.dump()}));
+  assert(failed(host::read_event(packet, false, nullptr, host::EventWire::workflow)));
+  wire_json::put(&packet, 2u, J::array({"unknown", "other_workflow:42", "[]", source.dump()}));
+  assert(failed(host::read_event(packet, false, nullptr, host::EventWire::workflow)));
+  wire_json::put(&packet, 2u, J::array({"memory_proposal", "other_workflow:42", "[]", source.dump()}));
+  assert(failed(host::read_event(packet, false, nullptr, host::EventWire::notice)));
+  auto proposed = host::read_event(packet, false, nullptr, host::EventWire::workflow);
+  auto routed_proposal = std::get<b::TaskNotice>(transfer::move(proposed).read);
+  auto proposal = std::get<b::TaskProposal>(transfer::move(routed_proposal).content);
+  assert(proposal.source == source.dump() && grant.admits(proposal.batch, &source));
+  assert(!grant.admits("other_workflow:", &source) && !grant.admits("other_workflow_extra:42", &source));
+  assert(!b::WorkflowReview{}.owns(&source));
+  assert(!b::WorkflowReview{"other"}.owns(&source));
+  source.erase("task_id");
+  assert(!grant.admits(proposal.batch, &source));
+  wire_json::put(&packet, 2u, J::array({"memory_proposal", "", "[]", "{}"}));
+  assert(failed(host::read_event(packet, false, nullptr, host::EventWire::workflow)));
   host::Origins origins;
   origins.values.emplace(32, to.route);
   auto data = J::array({"claim", "id", "body", "32", "untrusted", "untrusted", "untrusted"});
@@ -456,6 +538,7 @@ void scoped_model_selection() {
 }
 int main(int argc, char** argv) {
   scoped_model_selection();
+  device_declarations();
   event_ownership();
   device_completion();
   assert(argc == 4 || argc == 5);

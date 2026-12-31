@@ -17,13 +17,13 @@ from tests.isolated_demo.developer.test_native_python_channel import _installed_
 @pytest.mark.parametrize("mode,stage", [
     ("missing-memory", "review_provider_binding"),
     ("disabled-memory", "review_provider_binding"),
-    ("malformed", "installed_language_registry"),
-    ("dependency", "installed_language_registry"),
-    ("duplicate", "installed_language_registry"),
+    ("malformed", None),
+    ("dependency", None),
+    ("duplicate", None),
     ("locked", "installed_language_root_lock"),
     ("migration", "endpoint_migration"),
 ])
-def test_installed_language_refuses_unadmitted_native_graph(tmp_path, provider, mode, stage):
+def test_installed_language_distinguishes_optional_peers_from_mandatory_bindings(tmp_path, provider, mode, stage):
     root = tmp_path / "runtime"
     url, seen = provider
     db = _seed(root, url)
@@ -68,6 +68,10 @@ print(json.dumps({"created":True}))
     with (root / "packages/.runtime.lock").open("a") as guard:
         if mode == "locked":
             fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if stage is None:
+            _installed_checklist_cycle(root, None, 0)
+            assert not seen
+            return
         result = subprocess.run(_installed_language_args(_build(), root), capture_output=True, text=True,
                                 env=_edge_environment(), timeout=30)
         if mode == "locked":
@@ -90,10 +94,10 @@ print(json.dumps({"created":True}))
     ("enabled-memory", "installed_language_unavailable"),
     ("enabled-channel", "installed_language_unavailable"),
     ("missing-committed-memory", "review_provider_binding"),
-    ("missing-enabled-checklist", "installed_passive_declaration"),
-    ("missing-enabled-cache", "installed_cache_declaration"),
-    ("incompatible-cache", "installed_cache_declaration"),
-    ("malformed", "installed_language_registry"),
+    ("missing-enabled-checklist", None),
+    ("missing-enabled-cache", None),
+    ("incompatible-cache", None),
+    ("malformed", None),
 ])
 def test_native_installed_composition_without_language_image(tmp_path, provider, mode, stage):
     import select
@@ -315,14 +319,11 @@ def test_installed_checklist_owner_tracks_exact_declared_state(tmp_path, provide
         "first declared graph question", "second declared graph question", "third declared graph question",
     ))
 
-    # An incompatible enabled installed declaration is a cold rejection,
-    # never replaced by a default phantom module.
+    # An incompatible optional module remains absent, preserving the journal.
     with sqlite3.connect(db) as connection:
         connection.execute("UPDATE pal_runtime_settings SET setting_value='true' WHERE setting_key='plugin.enabled:checklist'")
     manifest.write_text(source.replace('version = "1.0.0"', 'version = "9.9.9"'))
-    result = subprocess.run([str(_build() / "native_resident_bootstrap_driver"), "dialogue-installed-native",
-                             "--runtime-root", str(root)], env=_edge_environment(), text=True, capture_output=True, timeout=30)
-    assert result.returncode == 1 and json.loads(result.stdout.splitlines()[0])["stage"] == "installed_passive_declaration"
+    _installed_checklist_cycle(root, None, third["sequence"])
     assert open_resident_journal(root, read_only=True).read() == third and len(seen) == 3
 
 
@@ -499,7 +500,11 @@ def test_live_native_plugin_inventory_distinguishes_declarations_and_mounts(tmp_
     # An unsupported declaration is observable, not imported or presented
     # as a live native owner. Its missing dependency remains explicit.
     manifest(root, "fixture-unmounted", dependencies=("missing-fixture",))
-    manifest(root, "fixture-disabled", source="community", enabled=False)
+    def community(name, enabled=True):
+        path = manifest(root, name, source="community", enabled=enabled)
+        path.write_text(path.read_text().replace('["fixture:port"]', '[]'))
+
+    community("fixture-disabled", enabled=False)
     with sqlite3.connect(db) as connection:
         for plugin in ("checklist", "cache_reminder"):
             connection.execute("INSERT INTO pal_runtime_settings VALUES(?,?,?)",
@@ -557,7 +562,7 @@ def test_live_native_plugin_inventory_distinguishes_declarations_and_mounts(tmp_
         with sqlite3.connect(db) as connection:
             connection.execute("UPDATE pal_runtime_settings SET setting_value=? WHERE setting_key='plugin.enabled:checklist'",
                                (json.dumps(not selected),))
-        manifest(root, "fixture-later", source="community")
+        community("fixture-later")
         changed = inspect()
         assert {k: v for k, v in changed.items() if k != "current"} == {
             k: v for k, v in observed.items() if k != "current"}
@@ -567,10 +572,16 @@ def test_live_native_plugin_inventory_distinguishes_declarations_and_mounts(tmp_
         assert current["cache_reminder"] == rows["cache_reminder"]
         checklist.write_text("not valid toml [")
         try:
-            failed = request()
-            assert failed.returncode == 2, (failed.stdout, failed.stderr)
-            assert "observation refused" in failed.stdout
-            assert "state" not in json.loads(failed.stdout)
+            damaged = inspect()
+            assert damaged["declarations"] == observed["declarations"]
+            assert damaged["native_bindings"] == observed["native_bindings"]
+            assert not damaged["issues"]
+            issue, = damaged["current"]["issues"]
+            assert issue["location"] == "plugins/_builtin/checklist"
+            assert issue["present"] and not issue["available"]
+            assert issue["display_name"] == "Unknown Plugin"
+            assert issue["code"] == "manifest_syntax"
+            assert {item["plugin_id"] for item in damaged["current"]["declarations"]} == set(current) - {"checklist"}
         finally:
             checklist.write_text(source)
         assert inspect() == changed
